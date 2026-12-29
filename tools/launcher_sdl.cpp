@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Linux launcher: build the game from your Disc 2 ISO and pick resolution,
-// display mode, anti-aliasing, SMAA, sharpening, ambient occlusion, lighting,
+// display mode, anti-aliasing, SMAA, sharpening, lighting,
 // widescreen, frame rate, VRR, 5.1 surround, DOA4 hit voices, the intro skip,
 // unlocks, costumes, swimsuits, the free camera, texture dumping, keyboard
 // bindings, updates and unified Import Disc, then exit 0 so run_game.py
@@ -73,7 +73,7 @@ const char *const kGames[] = {"doa2u", "doa1u"};
 const char *const kGameLabels[] = {"DOA2 Ultimate", "DOA1 Ultimate"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, WIDESCREEN, FPS, VRR,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, LIGHTING, UI_UPSCALE, WIDESCREEN, FPS, VRR,
     SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT,
     SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, ADDED_COSTUMES, CHRISTIE, FREE_CAMERA, SWIMSUITS, START_FAVORITE,
     DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS,
@@ -90,7 +90,6 @@ Row kRows[] = {
     {"MSAA", static_cast<int>(std::size(kSamples)), false, "Image Quality", "Smooths polygon edges; falls back to the GPU's highest supported sample count"},
     {"SMAA", 2, true, nullptr, "Applies SMAA Ultra post-process anti-aliasing after MSAA"},
     {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing"},
-    {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves the picture as originally rendered"},
     {"Lighting", 2, false, nullptr, "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting"},
     {"UI Upscaling", 2, true, nullptr, "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the game's camera; 16:9 menus keep their original proportions"},
@@ -130,7 +129,7 @@ static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 // The rows' keys in tools/launcher_settings_schema.json, and the choice labels it supplies.
 const std::pair<Item, const char *> kSchemaKeys[] = {
     {GAME, "game"}, {CHOOSE_ISO, "game_source"}, {RESOLUTION, "height"}, {DISPLAY_MODE, "displayMode"}, {WIDESCREEN, "screen"}, {FPS, "fps"},
-    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {AO, "ambientOcclusion"}, {LIGHTING, "lighting"},
+    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {LIGHTING, "lighting"},
     {UI_UPSCALE, "uiUpscale"}, {VRR, "vrr"}, {SURROUND, "surround"}, {HIT_VOICES, "hitVoiceVolume"},
     {VOICE_CHAT, "voiceChat"}, {TEXT_CHAT, "textChat"},
     {SKIP_INTRO, "skipIntro"}, {MAIN_MENU, "menuCategories"}, {UNLOCKS, "unlockAll"},
@@ -144,7 +143,7 @@ struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows;
 const Page kPages[] = {
     {"Game", "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs", false, {PLAY, GAME, CHOOSE_ISO, IMPORT_DISC}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings", true,
-        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, VRR}},
+        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, LIGHTING, UI_UPSCALE, VRR}},
     {"Audio", "Surround output, DOA4 hit voice volume and online chat", true,
         {SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT}},
     {"Gameplay", kGameplayHint, true,
@@ -165,7 +164,6 @@ struct Settings {
     int msaa = 8;
     bool smaa = true;
     std::string sharpen = "off"; // "off", "low", "medium" or "high"
-    bool ao = false;
     bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
     bool ui_upscale = true;
     bool menu_categories = true;
@@ -596,7 +594,6 @@ Settings loadSettings(const std::string &path, SettingEntries *out_entries = nul
     settings.msaa = entryInt(entries, "msaa", 8);
     settings.smaa = entryBool(entries, "smaa", true);
     settings.sharpen = entryStr(entries, "sharpen", "off");
-    settings.ao = entryBool(entries, "ambientOcclusion", false);
     settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
     settings.ui_upscale = entryBool(entries, "uiUpscale", true);
     settings.menu_categories = entryBool(entries, "menuCategories", true);
@@ -673,7 +670,6 @@ bool saveSettings(const std::string &path, const Settings &settings,
     put("msaa", std::to_string(settings.msaa));
     put("smaa", settings.smaa ? "true" : "false");
     put("sharpen", std::string("\"") + settings.sharpen + "\"");
-    put("ambientOcclusion", settings.ao ? "true" : "false");
     put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
     put("uiUpscale", settings.ui_upscale ? "true" : "false");
     put("menuCategories", settings.menu_categories ? "true" : "false");
@@ -1147,7 +1143,6 @@ struct Launcher {
         case DISPLAY_MODE: return kDisplayLabels[value];
         case MSAA: return kSamples[value] == 1 ? "Off" : std::to_string(kSamples[value]) + "x";
         case SHARPEN: return kSharpenLabels[value];
-        case AO: return value ? "On" : "Off";
         case LIGHTING: return value ? "Per-pixel" : "Original";
         case WIDESCREEN: return kScreens[value];
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
@@ -3460,7 +3455,7 @@ bool expectedSchemaChoices(Item item, std::vector<SchemaChoiceSpec> &out)
         out.push_back({SchemaValue::makeBool(true), {}});
         out.push_back({SchemaValue::makeBool(false), {}});
         return true;
-    case SMAA: case AO: case UI_UPSCALE: case VRR: case SURROUND: case SKIP_INTRO:
+    case SMAA: case UI_UPSCALE: case VRR: case SURROUND: case SKIP_INTRO:
     case CPU_COSTUMES: case ADDED_COSTUMES: case CHRISTIE: case STAGE_SELECT: case FREE_CAMERA: case SWIMSUITS:
     case START_FAVORITE: case CHECK_UPDATES:
         out.push_back({SchemaValue::makeBool(false), {}});
@@ -3696,7 +3691,6 @@ int main(int argc, char **argv)
     launcher.defaults[MSAA] = static_cast<int>(std::size(kSamples)) - 1;
     launcher.defaults[SMAA] = 1;
     launcher.defaults[SHARPEN] = 0;
-    launcher.defaults[AO] = 0;
     launcher.defaults[LIGHTING] = 0;
     launcher.defaults[UI_UPSCALE] = 1;
     launcher.defaults[MAIN_MENU] = 0; // grouped
@@ -3733,7 +3727,6 @@ int main(int argc, char **argv)
     launcher.choice[LIGHTING] = settings.per_pixel_lighting ? 1 : 0;
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i)
         if (settings.sharpen == kSharpens[i]) launcher.choice[SHARPEN] = i;
-    launcher.choice[AO] = settings.ao ? 1 : 0;
     launcher.choice[WIDESCREEN] = 3; // a saved 21:9 "W:H"
     for (int i = 0; i < static_cast<int>(std::size(kScreens)); ++i)
         if (settings.screen == kScreens[i]) launcher.choice[WIDESCREEN] = i;
@@ -3935,7 +3928,6 @@ int main(int argc, char **argv)
         settings.msaa = kSamples[launcher.choice[MSAA]];
         settings.smaa = launcher.choice[SMAA] != 0;
         settings.sharpen = kSharpens[launcher.choice[SHARPEN]];
-        settings.ao = launcher.choice[AO] != 0;
         settings.per_pixel_lighting = launcher.choice[LIGHTING] != 0;
         settings.ui_upscale = launcher.choice[UI_UPSCALE] != 0;
         settings.menu_categories = launcher.choice[MAIN_MENU] == 0;

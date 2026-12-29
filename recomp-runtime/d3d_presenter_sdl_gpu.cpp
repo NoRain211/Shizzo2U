@@ -11,7 +11,7 @@
 #include "d3d_presenter_backend.h"
 #include "d3d_presenter_common.h"
 #include "runtime.h"
-#include "d3d_ao.h"
+#include "d3d_scene.h"
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
 #include "d3d_coverage.h"
@@ -300,8 +300,6 @@ struct QueuedDraw {
     bool pixel_lighting = false;
     bool extra_vs = false;
     bool extra_ps = false;
-    SDL_GPUGraphicsPipeline *replay_pipeline = nullptr;  // its depth into ao_replay_depth (aoReplayDepth)
-    bool replay_fragment = true;  // the replay fragment reads samplers and uniforms (alpha discard)
     SDL_FColor blend_constants{};
     float sampler_bias[4]{};  // Metal applies sampler LOD bias in the shader
     uint8_t stencil_ref = 0u;
@@ -319,8 +317,7 @@ using StagingBytes = std::vector<uint8_t, NoInitAllocator<uint8_t>>;
 struct Segment {
     SDL_GPUTexture *color = nullptr;
     SDL_GPUTexture *depth = nullptr;
-    SDL_GPUTexture *depth_copy = nullptr;  // a second color target: aoDepthCopy
-    SDL_GPUTexture *replay_depth = nullptr;  // a depth-only pass after it: aoReplayDepth
+    SDL_GPUTexture *depth_copy = nullptr;  // a second color target: msaaDepthCopy
     StagingBytes vertex_data;
     StagingBytes index_data;
     std::vector<float> uniform_data;
@@ -356,16 +353,14 @@ struct ResolvedDraw {
     uint64_t serial = 0u;      // the replay serial it was resolved in; 0 holds nothing
     uint64_t generation = 0u;  // RecompD3dPresenter::resource_generation then
     bool per_pixel_lighting = false;
-    SDL_GPUTexture *color = nullptr, *depth = nullptr, *depth_copy = nullptr, *replay_depth = nullptr;
+    SDL_GPUTexture *color = nullptr, *depth = nullptr, *depth_copy = nullptr;
     uint32_t host_width = 0u, host_height = 0u;
     float scale_x = 1.0f, scale_y = 1.0f;
     SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
-    bool ao_done = false;
     RecompD3dVertexLayout layout{};
     bool scaled_slope = false, scaled_bias = false, has_texture = false;
     ShaderPair drawn{};
-    SDL_GPUGraphicsPipeline *pipeline = nullptr, *replay_pipeline = nullptr;
-    bool replay_fragment = true;
+    SDL_GPUGraphicsPipeline *pipeline = nullptr;
     DrawBindings bindings{};
     uint8_t merge_mode = 0u;
     bool writes_ds = false;
@@ -415,13 +410,13 @@ struct LastDraw {
 enum PerfCount : unsigned {
     kReplayHits, kGeometryHits, kGeometryOverflows, kConsecutiveHits, kConstantsHits, kReplayCounts,
     kResolves = kReplayCounts, kDraws, kScaledBiasDraws, kScaledBiasIndices, kSegments, kQueuedDraws,
-    kGeometryBytes, kInterpolatedVertices, kAoDraws, kVertexPushes, kFragmentPushes, kSamplerBinds, kReleases,
+    kGeometryBytes, kInterpolatedVertices, kVertexPushes, kFragmentPushes, kSamplerBinds, kReleases,
     kPipelines, kSlowPipelines, kPerfCounts
 };
 // CPU time per stage, under RECOMP_PERF_COUNTER (PerfTimer).
 enum PerfStage : unsigned {
     kCpuNs, kGpuWaitNs, kSleepNs, kPresentSubmitNs, kSubmitHitNs, kSubmitMissNs, kCopyNs, kMainPassNs,
-    kAoReplayNs, kPostNs, kCommandSubmitNs, kFlushNs, kReleaseNs, kPipelineNs, kPerfStages
+    kPostNs, kCommandSubmitNs, kFlushNs, kReleaseNs, kPipelineNs, kPerfStages
 };
 
 struct PresenterPerf {
@@ -458,7 +453,6 @@ struct QualityRequest {
     uint32_t msaa = 1u;
     bool smaa = false;
     float sharpen = 0.0f;
-    bool ao = false;
     unsigned generation = 0u;
 };
 
@@ -586,12 +580,12 @@ struct RecompD3dPresenter {
     std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline *, PipelineKeyHash, PipelineKeyEqual> warm_pipelines;
     const PipelineKey *warming_pipeline = nullptr;
     // Owner-thread 1-entry-per-slot fast caches (precompileDrawShaders bypasses last_shader_*).
-    bool last_shader_valid[5]{};
-    ShaderKey last_shader_key[5]{};
-    ShaderPair last_shader_pair[5]{};
-    bool last_pipeline_valid[3]{};  // shaded, count, depth only
-    PipelineKey last_pipeline_key[3]{};
-    SDL_GPUGraphicsPipeline *last_pipeline[3]{};
+    bool last_shader_valid[4]{};
+    ShaderKey last_shader_key[4]{};
+    ShaderPair last_shader_pair[4]{};
+    bool last_pipeline_valid[2]{};  // shaded, count
+    PipelineKey last_pipeline_key[2]{};
+    SDL_GPUGraphicsPipeline *last_pipeline[2]{};
     std::thread precompile;
     std::atomic<bool> precompile_stop{false};
 
@@ -617,41 +611,18 @@ struct RecompD3dPresenter {
     uint32_t packed_gamma_ramp[256]{};
     bool smaa = false;  // RECOMP_D3D_SMAA: post-process the output
     float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
-    /* RECOMP_D3D_AO: screen-space ambient occlusion (d3d_ao.h). SDL_GPU cannot
-       sample or resolve a multisampled depth target, so with MSAA the main
-       target's draws also write their depth to ao_copy (aoDepthCopy). */
-    bool ao = false;
-    bool ao_scene = false;   // this frame drew depth-tested geometry into the main target
-    bool ao_done = false;    // the frame's occlusion has been baked into the main target
-    bool ao_reported = false;
-    float ao_projection[16]{};
-    RecompAoFog ao_fog{};
-    SDL_GPUGraphicsPipeline *ao_linear_z_pipeline = nullptr;  // half-res linear view depth
-    SDL_GPUTexture *ao_linear_z_texture = nullptr;             // R16_FLOAT, read by the occlusion pass
-    SDL_GPUGraphicsPipeline *ao_occlusion_pipeline = nullptr;
-    SDL_GPUGraphicsPipeline *ao_blur_pipeline = nullptr;
-    SDL_GPUGraphicsPipeline *ao_apply_pipeline = nullptr;
-    SDL_GPUTexture *ao_texture[2]{};  // half size: occlusion, blurred
-    SDL_GPUTexture *ao_copy = nullptr;           // R16_FLOAT (reversed) or R32_FLOAT at main samples
-    SDL_GPUTexture *ao_copy_resolved = nullptr;  // ao_copy resolved, what occlusion reads
-    SDL_GPUTextureFormat ao_copy_format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
-    bool ao_copy_reversed = false;
-    bool ao_depth_reversed = false;
-    bool ao_copy_failed = false;
-    DepthCopyState depth_copy_state = DepthCopyState::Discarded;  // ao_copy's
+    /* SDL_GPU cannot sample or resolve a multisampled depth target, so with MSAA
+       the main target's draws also write their depth to msaa_depth_copy (msaaDepthCopy) for
+       motion vectors. */
+    SDL_GPUTexture *msaa_depth_copy = nullptr;           // R16_FLOAT (reversed) or R32_FLOAT at main samples
+    SDL_GPUTexture *msaa_depth_copy_resolved = nullptr;  // msaa_depth_copy resolved, what they read
+    SDL_GPUTextureFormat msaa_depth_copy_format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
+    bool msaa_depth_copy_reversed = false;
+    bool msaa_depth_copy_failed = false;
+    DepthCopyState depth_copy_state = DepthCopyState::Discarded;  // msaa_depth_copy's
     float last_depth_clear = 1.0f;
-    /* RECOMP_D3D_AO_DEPTH_REPLAY (default on): with MSAA and no motion vectors,
-       scene draws are drawn again, depth only, into this 1x depth at the
-       occlusion size instead of writing ao_copy (aoReplayDepth). */
-    bool ao_depth_replay = true;
-    SDL_GPUTexture *ao_replay_depth = nullptr;
-    SDL_GPUTextureFormat ao_replay_format = SDL_GPU_TEXTUREFORMAT_INVALID;
-    bool ao_replay_failed = false;
-    bool ao_replay_started = false;  // ao_replay_depth holds the frame's depth or its queued clear
-    uint32_t ao_width = 0u, ao_height = 0u;
-    SDL_GPUSampleCount ao_samples = SDL_GPU_SAMPLECOUNT_1;  // the apply pipeline's
     /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h).
-       With MSAA they read ambient occlusion's depth copy. */
+       With MSAA they read the depth copy. */
     RecompMotionSettings motion;
     bool motion_scene = false;  // this frame drew a scene draw into the main target
     bool motion_done = false;   // the frame's vectors are written
@@ -1044,19 +1015,12 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
 void applyQuality(RecompD3dPresenter *presenter);
 void applyDisplayMode(RecompD3dPresenter *presenter);
 void setWindowMode(RecompD3dPresenter *presenter, unsigned mode);
-/* d3d_ao.h: runs before the frame's 2D layers and at PRESENT. */
-void aoDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
-    const RecompD3dVertexLayout &layout);
-bool runAo(RecompD3dPresenter *presenter);
-// d3d_ao_sdl.h: the single-sample depth ambient occlusion reads with MSAA.
-enum class AoDepthSink : uint8_t { None, Copy, Replay };
-void releaseAoDepthSinks(RecompD3dPresenter *presenter);
-AoDepthSink aoDepthSink(const RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth);
-SDL_GPUTexture *aoDepthCopy(RecompD3dPresenter *presenter);
-SDL_GPUTexture *aoReplayDepth(RecompD3dPresenter *presenter);
-bool aoDepthCopySource(std::string &hlsl, bool reversed);
-void dropAoDepthSink(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth, AoDepthSink sink);
-void aoPrecompile(RecompD3dPresenter *presenter);
+// d3d_depth_copy_sdl.h: the single-sample depth motion vectors read with MSAA.
+void releaseMsaaDepthCopy(RecompD3dPresenter *presenter);
+bool msaaDepthSink(const RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth);
+SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter);
+bool msaaDepthCopySource(std::string &hlsl, bool reversed);
+void dropMsaaDepthSink(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth);
 /* d3d_motion_sdl.h: records the camera, and writes the vectors at the first 2D draw. */
 void releaseMotion(RecompD3dPresenter *presenter);
 void motionDrawBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
@@ -1295,8 +1259,6 @@ RecompD3dPresenterError submitCopyMainColor(RecompD3dPresenter *presenter, const
 {
     if (destination.width != presenter->config.width || destination.height != presenter->config.height)
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-    // The snapshot keeps what the frame shows, so the scene is occluded first.
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
@@ -1798,16 +1760,12 @@ SDL_GPUGraphicsPipeline *createFullscreenPipeline(RecompD3dPresenter *presenter,
 void useTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth)
 {
     Segment &segment = presenter->segment;
-    const AoDepthSink sink = aoDepthSink(presenter, color, depth);
-    SDL_GPUTexture *const copy = sink == AoDepthSink::Copy ? aoDepthCopy(presenter) : nullptr;
-    SDL_GPUTexture *const replay = sink == AoDepthSink::Replay ? aoReplayDepth(presenter) : nullptr;
-    if (segment.color != color || segment.depth != depth || segment.depth_copy != copy ||
-        segment.replay_depth != replay) {
+    SDL_GPUTexture *const copy = msaaDepthSink(presenter, color, depth) ? msaaDepthCopy(presenter) : nullptr;
+    if (segment.color != color || segment.depth != depth || segment.depth_copy != copy) {
         flushSegment(presenter);
         segment.color = color;
         segment.depth = depth;
         segment.depth_copy = copy;
-        segment.replay_depth = replay;
     }
 }
 
@@ -1848,8 +1806,6 @@ RecompD3dPresenterError submitClear(RecompD3dPresenter *presenter, const RecompD
     }
     // A main-target clear starts the frame's scene again.
     if (clear.clear_color && !clear.target.offscreen) {
-        presenter->ao_scene = presenter->ao_done = false;
-        presenter->ao_fog = {};
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
     }
@@ -1872,18 +1828,14 @@ RecompD3dPresenterError submitClear(RecompD3dPresenter *presenter, const RecompD
     SDL_GPUTexture *depth = (clear.clear_depth || clear.clear_stencil) ? bound.depth : nullptr;
     if (clear.clear_color) queueColorClear(presenter, bound.color, color);
     if (depth != nullptr) queueDepthClear(presenter, depth, clear.clear_depth, z, clear.clear_stencil, stencil);
-    // Ambient occlusion's depth copy follows the main depth.
+    // The depth copy follows the main depth.
     if (clear.clear_depth && depth != nullptr && depth == presenter->main_depth) {
         presenter->last_depth_clear = z;
-        if (presenter->ao_copy != nullptr) {
-            const float copy_val = presenter->ao_copy_reversed ? (1.0f - z) : z;
+        if (presenter->msaa_depth_copy != nullptr) {
+            const float copy_val = presenter->msaa_depth_copy_reversed ? (1.0f - z) : z;
             const SDL_FColor copy = {copy_val, copy_val, copy_val, copy_val};
-            queueColorClear(presenter, presenter->ao_copy, copy);
+            queueColorClear(presenter, presenter->msaa_depth_copy, copy);
             presenter->depth_copy_state = DepthCopyState::Dirty;
-        }
-        if (presenter->ao_replay_depth != nullptr) {
-            queueDepthClear(presenter, presenter->ao_replay_depth, true, z, false, 0u);
-            presenter->ao_replay_started = true;
         }
     }
     if (clear.clear_color) markWritten(presenter, bound);
@@ -2132,8 +2084,6 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         : recompD3dValidateDrawCommon(draw, kMipLodBiasMin, kMipLodBiasMax, layout);
     if (valid != RECOMP_D3D_PRESENTER_OK) return valid;
     if (lookup.cached != nullptr) layout = lookup.cached->layout;
-    // Before the layer this draw starts, so ambient occlusion cannot touch it.
-    aoDrawBoundary(presenter, draw, layout);
     motionDrawBoundary(presenter, draw, layout);
     if (draw.primitive_type == 2u && (draw.index_count < 2u || draw.index_count % 2u != 0u))
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
@@ -2164,8 +2114,6 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
 
     SegmentDraw queued;
     queued.pipeline = resolved.pipeline;
-    queued.replay_pipeline = resolved.replay_pipeline;
-    queued.replay_fragment = resolved.replay_fragment;
     queued.merge_mode = resolved.merge_mode;
     queued.constants = constants.values;
     queued.bindings = &resolved.bindings;
@@ -2188,8 +2136,6 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         count_seg.depth_copy = nullptr;
         SegmentDraw counted = queued;
         counted.pipeline = resolved.count_pipeline;
-        counted.replay_pipeline = nullptr;
-        counted.replay_fragment = true;
         counted.ps_buffers = resolved.count_ps_buffers;
         queueDraw(count_seg, counted);
     }
@@ -2594,7 +2540,7 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
     return picture;
 }
 
-#include "d3d_ao_sdl.h"
+#include "d3d_depth_copy_sdl.h"
 #include "d3d_hdr_sdl.h"
 #include "d3d_motion_sdl.h"
 
@@ -2775,11 +2721,6 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     // Sleeps, GPU waits and the submit below are outside the frame's CPU time.
     const int64_t outside_cpu_ns = perf.ns[kSleepNs] + perf.ns[kGpuWaitNs] + perf.ns[kPresentSubmitNs];
     PerfTimer post_timer(perf, kPostNs);
-    /* A frame that never drew a 2D layer ends with the scene; occlude it now,
-       before the resolve and the output read the picture. */
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
-    presenter->ao_scene = presenter->ao_done = false;
-    presenter->ao_fog = {};
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
@@ -2972,8 +2913,7 @@ void releasePresenter(RecompD3dPresenter *presenter)
     }
     releaseGamma(presenter);
     releaseMsaaCopy(presenter);
-    releaseAo(presenter);
-    releaseAoDepthSinks(presenter);
+    releaseMsaaDepthCopy(presenter);
     releaseMotion(presenter);
     releaseSmaa(presenter);
     if (presenter->hdr.pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->hdr.pipeline);
@@ -3142,27 +3082,23 @@ void applyQuality(RecompD3dPresenter *presenter)
     ++presenter->resource_generation;  // targets, depth copies and samples may all change
     const bool old_smaa = presenter->smaa;
     const float old_sharpen = presenter->sharpen;
-    const bool old_ao = presenter->ao;
     presenter->smaa = want.smaa;
     presenter->sharpen = want.sharpen;
-    presenter->ao = want.ao;
     const float scale = std::isfinite(want.scale) ? std::clamp(want.scale, 1.0f, 8.0f) : 1.0f;
     const SDL_GPUSampleCount msaa = supportedSamples(presenter->device, presenter->depth_format,
         std::clamp(want.msaa, 1u, 32u));
     if (scale == presenter->scale && msaa == presenter->msaa) {
-        if (!presenter->ao && !presenter->motion.vectors) {
+        if (!presenter->motion.vectors) {
             flushAllSegments(presenter);
-            releaseAoDepthSinks(presenter);
+            releaseMsaaDepthCopy(presenter);
         }
         if (!presenter->smaa) releaseSmaa(presenter);
-        if (!presenter->ao) releaseAo(presenter);
         if (!presenter->motion.vectors) releaseMotion(presenter);
         if (!presenter->gamma_enabled && presenter->sharpen <= 0.0f) releaseGamma(presenter);
         if (scale == 1.0f && presenter->present_texture != nullptr) {
             SDL_ReleaseGPUTexture(presenter->device, presenter->present_texture);
             presenter->present_texture = nullptr;
         }
-        if (presenter->ao && !old_ao && presenter->msaa_count > 1u) aoPrecompile(presenter);
         return;
     }
 
@@ -3193,7 +3129,6 @@ void applyQuality(RecompD3dPresenter *presenter)
         presenter->msaa_count = sampleCount(old_msaa);
         presenter->smaa = old_smaa;
         presenter->sharpen = old_sharpen;
-        presenter->ao = old_ao;
         submitCommands(presenter);
         return;
     }
@@ -3240,7 +3175,7 @@ void applyQuality(RecompD3dPresenter *presenter)
     SDL_WaitForGPUIdle(presenter->device);
     for (SDL_GPUTexture *texture : old_textures) SDL_ReleaseGPUTexture(presenter->device, texture);
 
-    if ((scale > 1.0f) != (old_scale > 1.0f) || msaa != old_msaa) aoPrecompile(presenter);
+    if ((scale > 1.0f) != (old_scale > 1.0f) || msaa != old_msaa) restartPrecompile(presenter);
 
     // Depths sized by the scale are made again when bound.
     for (auto it = presenter->depth_targets.begin(); it != presenter->depth_targets.end();) {
@@ -3257,8 +3192,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         if (*texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, *texture);
         *texture = nullptr;
     }
-    releaseAo(presenter);
-    releaseAoDepthSinks(presenter);
+    releaseMsaaDepthCopy(presenter);
     releaseMotion(presenter);
     presenter->motion_previous = {};  // its viewport is in the old target's pixels
     releaseGamma(presenter);
@@ -3345,7 +3279,7 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
                         enqueue(std::move(hlsl), std::move(defines), target, false);
                     };
                     build(output);
-                    // Ambient occlusion's MSAA depth copy (R16F reversed depth) draws each shaded key again.
+                    // The MSAA depth copy (R16F reversed depth) draws each shaded key again.
                     if (samples > 1u && output == kOutputShaded) build(kOutputDepthCopyR16);
                     return true;
                 });
@@ -3433,9 +3367,7 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
     created->draw_log_trigger = std::getenv("RECOMP_D3D_DRAW_LOG");
     created->smaa = recompD3dEnvFlag("RECOMP_D3D_SMAA");
     created->sharpen = recomp_cas_env_sharpness();
-    created->ao = recomp_ao_env_enabled();
     created->motion = recomp_motion_env();
-    created->ao_depth_replay = recompD3dEnvFlag("RECOMP_D3D_AO_DEPTH_REPLAY", true);
     if (created->motion.jitter) recomp_motion_jitter(0u, created->motion_jitter);
     if (created->motion.vectors) {
         std::fprintf(stderr, "recomp d3d presenter: motion vectors on jitter=%d debug=%d\n",
@@ -3531,15 +3463,7 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
     std::fprintf(stderr, "recomp d3d presenter: %s target=%ux%u msaa=%u window=%ux%u\n",
         SDL_GetGPUDeviceDriver(created->device), main_width, main_height, created->msaa_count,
         fit.width, fit.height);
-    try {
-        created->precompile = std::thread([created, scale = created->scale, msaa = created->msaa_count,
-                depth_copy = (created->ao || created->motion.vectors) && created->msaa_count > 1u] {
-            precompileDrawShaders(created, scale != 1.0f && !created->native_depth_bias, msaa, depth_copy);
-            precompilePipelines(created, scale, msaa);
-        });
-    } catch (const std::system_error &) {
-        // Shaders then compile on first use.
-    }
+    restartPrecompile(created);
     {
         std::lock_guard<std::mutex> lock(pending_quality_lock);
         if (pending_quality_set) {
@@ -3675,8 +3599,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
         }
     }
     // The segments and last_bound no longer name a released target.
-    presenter->segment.color = presenter->segment.depth = presenter->segment.depth_copy =
-        presenter->segment.replay_depth = nullptr;
+    presenter->segment.color = presenter->segment.depth = presenter->segment.depth_copy = nullptr;
     presenter->count_segment.color = presenter->count_segment.depth = presenter->count_segment.depth_copy = nullptr;
     presenter->last_bound = {};
     releaseRetiredResources(presenter);
@@ -3708,7 +3631,7 @@ RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter)
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao)
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen)
 {
     std::lock_guard<std::mutex> lock(pending_quality_lock);
     if (active_presenter != nullptr) {
@@ -3717,19 +3640,17 @@ void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpe
         active_presenter->quality_request.msaa = msaa;
         active_presenter->quality_request.smaa = smaa;
         active_presenter->quality_request.sharpen = sharpen;
-        active_presenter->quality_request.ao = ao;
         ++active_presenter->quality_request.generation;
     } else {
         pending_quality_request.scale = scale;
         pending_quality_request.msaa = msaa;
         pending_quality_request.smaa = smaa;
         pending_quality_request.sharpen = sharpen;
-        pending_quality_request.ao = ao;
         ++pending_quality_request.generation;
         pending_quality_set = true;
     }
-    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f ao=%d\n",
-        scale, msaa, smaa ? 1 : 0, sharpen, ao ? 1 : 0);
+    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f\n",
+        scale, msaa, smaa ? 1 : 0, sharpen);
 }
 
 bool d3d_backend_quality_live()
@@ -3772,12 +3693,9 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
     flushAllSegments(presenter);
     // The game's front buffer is this frame, shown or not (submitPresent).
     if (presenter->previous_frame != nullptr) {
-        if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
         copyGuestBuffer(presenter, presenter->previous_frame, false);
         presenter->previous_frame_mips_valid = false;
     }
-    presenter->ao_scene = presenter->ao_done = false;
-    presenter->ao_fog = {};
     presenter->motion_scene = presenter->motion_done = false;
     presenter->motion_camera = {};
     presenter->fingerprint_memo.clear();

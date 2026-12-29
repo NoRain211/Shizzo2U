@@ -1266,7 +1266,7 @@ if(WIN32)
     recomp_use_shader_compiler(recomp_d3d_presenter_vulkan_test)
     add_test(NAME recomp-runtime-d3d-presenter-vulkan COMMAND recomp_d3d_presenter_vulkan_test)
     # The two presenter tests share the GPU; side by side they pass their timeouts,
-    # which boot shader precompile, AO and 240 fps replay-cache checks make most of.
+    # which boot shader precompile and 240 fps replay-cache checks make most of.
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)

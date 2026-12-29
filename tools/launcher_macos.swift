@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // macOS launcher: build the game from your Disc 2 ISO and pick resolution, display mode,
-// anti-aliasing, sharpening, ambient occlusion, lighting, widescreen, VRR, 5.1 surround,
+// anti-aliasing, sharpening, lighting, widescreen, VRR, 5.1 surround,
 // DOA4 hit voices, the free camera, the intro skip, unlocks, costumes, the staff-roll dedication
 // card, texture dumping and keyboard bindings, plus Jukebox imports; remember them in
 // private/launcher.json, then exit 0 so launcher.sh starts the game. Mirrors tools/launcher.cs,
@@ -249,7 +249,7 @@ func expectedSchemaChoices(_ key: String) -> [(SchemaValue, [String: SchemaValue
     case "keyboardPort": return (0...3).map { (.int($0), [:]) }
     case "menuCategories", "unlockAll", "dedicationCard":
         return [(.bool(true), [:]), (.bool(false), [:])]
-    case "smaa", "ambientOcclusion", "uiUpscale", "vrr", "surround", "skipIntro",
+    case "smaa", "uiUpscale", "vrr", "surround", "skipIntro",
          "randomCpuCostumes", "addedCostumes", "christie", "classicStageSelect", "freeCamera", "swimsuits",
          "swimsuit_start_favorite", "checkUpdates":
         return [(.bool(false), [:]), (.bool(true), [:])]
@@ -444,8 +444,6 @@ final class LauncherView: NSView {
                    boolSetting("smaa", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let sharpen = Row("Sharpening", "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
                       ["Off", "Low", "Medium", "High"], sharpens.firstIndex(of: stringSetting("sharpen", "off")) ?? 0, defaultIndex: 0)
-    let ao = Row("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered",
-                 ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
     let lighting = Row("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0, defaultIndex: 0)
     let uiUpscale = Row("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", ["Off", "On"],
@@ -514,7 +512,7 @@ final class LauncherView: NSView {
         Page(name: "Game", info: "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs",
              rows: [playRow, gameRow, chooseGame, importDiscRow], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
-             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting, uiUpscale, vrr], hasDefaults: true),
+             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, lighting, uiUpscale, vrr], hasDefaults: true),
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume and online chat",
              rows: [surround, hitVoices, voiceChat, textChat], hasDefaults: true),
         Page(name: "Gameplay", info: gameplayHint,
@@ -623,7 +621,7 @@ final class LauncherView: NSView {
         }
         let schemaRows: [String: Row] = [
             "game": gameRow, "game_source": chooseGame, "height": resolution, "displayMode": displayMode, "screen": screen, "fps": fps,
-            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "ambientOcclusion": ao, "lighting": lighting,
+            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "lighting": lighting,
             "uiUpscale": uiUpscale, "vrr": vrr, "surround": surround, "hitVoiceVolume": hitVoices,
             "voiceChat": voiceChat, "textChat": textChat,
             "skipIntro": intro, "menuCategories": mainMenu, "unlockAll": unlock, "randomCpuCostumes": cpuCostumes,
@@ -714,7 +712,6 @@ final class LauncherView: NSView {
             "msaa": samples[msaa.index],
             "smaa": smaa.index == 1,
             "sharpen": sharpens[sharpen.index],
-            "ambientOcclusion": ao.index == 1,
             "lighting": lighting.index == 1 ? "per-pixel" : "original",
             "uiUpscale": uiUpscale.index == 1,
             "menuCategories": mainMenu.index == 0,

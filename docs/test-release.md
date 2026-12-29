@@ -29,9 +29,9 @@ Build (once, about 10 minutes):
    it open until it finishes.
 
 Play: open Launcher.exe, choose DOA2 Ultimate or DOA1 Ultimate under Title on
-the GAME page, pick resolution, MSAA, SMAA, sharpening, ambient
-occlusion, lighting, widescreen, the renderer and VRR on
-VIDEO, stereo or 5.1 on AUDIO and the intro skip, unlocks and free
+the GAME page, pick resolution, MSAA, SMAA, sharpening, lighting, widescreen,
+the renderer and VRR on VIDEO, stereo or 5.1 on AUDIO and the intro skip,
+unlocks and free
 camera on GAMEPLAY, then choose START GAME on
 the GAME page. Settings that apply only to DOA2 Ultimate are hidden while
 DOA1 Ultimate is selected. Direct3D 11 is the default renderer; Vulkan and

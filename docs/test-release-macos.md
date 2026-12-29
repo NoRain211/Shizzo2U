@@ -61,7 +61,7 @@ private/import.log for details.
 Play: ./launcher.sh opens a menu mirroring the Windows launcher: Start Game,
 DOA2 Ultimate or DOA1 Ultimate under Title, Disc 2 ISO and Import Disc on GAME;
 resolution, display mode, VRR, aspect ratio, frame rate, MSAA, SMAA,
-sharpening, ambient occlusion and lighting on VIDEO; stereo or 5.1 and Hit
+sharpening and lighting on VIDEO; stereo or 5.1 and Hit
 Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, Stage
 Select layout, free camera, swimsuits, texture dump, keyboard player and Key
 Bindings on GAMEPLAY; and Music Folder on JUKEBOX. Disc images or folders can

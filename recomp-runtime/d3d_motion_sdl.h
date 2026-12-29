@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDL_GPU presenter's motion vector passes, included inside its anonymous
-   namespace after ambient occlusion's (d3d_motion.h has the HLSL). They match
+   namespace after the depth copy (d3d_depth_copy_sdl.h; d3d_motion.h has the HLSL). They match
    the Direct3D 11 presenter's. The depth input must be single-sampled: the
-   main depth at 1x, and with MSAA ambient occlusion's resolved depth copy,
+   main depth at 1x, and with MSAA the resolved MSAA depth copy,
    which the scene draws also write while motion vectors are on. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_SDL_H
 #define DOA2U_RECOMP_D3D_MOTION_SDL_H
@@ -74,7 +74,7 @@ bool runMotion(RecompD3dPresenter *presenter)
 {
     presenter->motion_done = true;
     const bool copy = presenter->msaa_count > 1u;
-    if ((copy && (presenter->ao_copy == nullptr || presenter->ao_copy_failed)) || !ensureMotion(presenter)) {
+    if ((copy && (presenter->msaa_depth_copy == nullptr || presenter->msaa_depth_copy_failed)) || !ensureMotion(presenter)) {
         std::fprintf(stderr, "recomp d3d presenter: motion vectors cannot read this depth buffer;"
             " they and the jitter stay off\n");
         presenter->motion = {};
@@ -82,14 +82,14 @@ bool runMotion(RecompD3dPresenter *presenter)
         return false;
     }
     flushSegment(presenter);
-    if (!presenter->ao || presenter->ao_done) presenter->segment.depth_copy = nullptr;
+    presenter->segment.depth_copy = nullptr;
     SDL_GPUCommandBuffer *commands = commandBuffer(presenter);
     if (commands == nullptr) return false;
     if (copy) resolveDepthCopy(presenter);
     else flushPendingClearFor(presenter, presenter->main_depth);
     const RecompMotionConstants constants =
         recomp_motion_constants(presenter->motion_camera, presenter->motion_previous);
-    const SDL_GPUTextureSamplerBinding depth = {copy ? presenter->ao_copy_resolved : presenter->main_depth,
+    const SDL_GPUTextureSamplerBinding depth = {copy ? presenter->msaa_depth_copy_resolved : presenter->main_depth,
         presenter->point_sampler};
     SDL_GPUColorTargetInfo target{};
     target.texture = presenter->motion_texture;

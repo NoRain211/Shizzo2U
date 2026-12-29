@@ -1,7 +1,7 @@
 #include "d3d_presenter_backend.h"
 #include "d3d_presenter_common.h"
 #include "runtime.h"
-#include "d3d_ao.h"
+#include "d3d_scene.h"
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
 #include "d3d_coverage.h"
@@ -385,31 +385,7 @@ struct RecompD3dPresenter {
     float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
     RecompOutputPass gamma_constants{};       // what gamma_uploaded holds
     ID3D11Buffer *gamma_uploaded = nullptr;   // gamma_buffer when gamma_constants went to it
-    /* RECOMP_D3D_AO: screen-space ambient occlusion (d3d_ao.h). */
-    bool ao = false;
-    bool ao_scene = false;   // this frame drew depth-tested geometry into the main target
-    bool ao_done = false;    // the frame's occlusion has been baked into the main target
-    float ao_projection[16]{};  // the last scene draw's projection
-    RecompAoFog ao_fog{};       // table fog captured from the scene's draws
     ID3D11ShaderResourceView *depth_sample = nullptr;  // main depth, sampleable
-    ID3D11VertexShader *ao_vertex_shader = nullptr;
-    ID3D11PixelShader *ao_occlusion_pixel = nullptr;
-    ID3D11PixelShader *ao_blur_pixel = nullptr;
-    ID3D11PixelShader *ao_apply_pixel = nullptr;
-    ID3D11Buffer *ao_buffer = nullptr;
-    ID3D11SamplerState *ao_sampler = nullptr;
-    ID3D11RasterizerState *ao_raster = nullptr;
-    ID3D11BlendState *ao_blend = nullptr;
-    ID3D11DepthStencilState *ao_depth_state = nullptr;
-    ID3D11Texture2D *ao_texture[2]{};        // half size: occlusion, blurred
-    ID3D11RenderTargetView *ao_target[2]{};
-    ID3D11ShaderResourceView *ao_view[2]{};
-    ID3D11PixelShader *ao_linear_z_pixel = nullptr;
-    ID3D11Texture2D *ao_linear_z_texture = nullptr;  // half-res view depth, R16_FLOAT
-    ID3D11RenderTargetView *ao_linear_z_target = nullptr;
-    ID3D11ShaderResourceView *ao_linear_z_view = nullptr;
-    uint32_t ao_width = 0u, ao_height = 0u;
-    uint32_t ao_samples = 0u;  // main depth samples the occlusion shaders were built for
     /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h). */
     RecompMotionSettings motion;
     bool motion_scene = false;  // this frame drew a scene draw into the main target
@@ -548,8 +524,6 @@ RecompD3dPresenter *active_presenter;
 static bool immediate_present;
 static bool release_device;
 
-/* d3d_ao.h: runs before the frame's 2D layers and at PRESENT. */
-bool runAo(RecompD3dPresenter *presenter);
 /* d3d_motion.h: writes the vectors at the first 2D draw and at PRESENT. */
 bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
@@ -608,7 +582,6 @@ struct QualityRequest {
     uint32_t msaa = 1u;
     bool smaa = false;
     float sharpen = 0.0f;
-    bool ao = false;
     unsigned generation = 0u;
 };
 static std::mutex quality_lock;
@@ -952,27 +925,6 @@ void releaseSmaa(RecompD3dPresenter *presenter)
     releaseCom(presenter->smaa_ds_test);
 }
 
-void releaseAo(RecompD3dPresenter *presenter)
-{
-    releaseCom(presenter->ao_vertex_shader);
-    releaseCom(presenter->ao_occlusion_pixel);
-    releaseCom(presenter->ao_blur_pixel);
-    releaseCom(presenter->ao_apply_pixel);
-    releaseCom(presenter->ao_buffer);
-    releaseCom(presenter->ao_sampler);
-    releaseCom(presenter->ao_raster);
-    releaseCom(presenter->ao_blend);
-    releaseCom(presenter->ao_depth_state);
-    for (auto &texture : presenter->ao_texture) releaseCom(texture);
-    for (auto &target : presenter->ao_target) releaseCom(target);
-    for (auto &view : presenter->ao_view) releaseCom(view);
-    releaseCom(presenter->ao_linear_z_pixel);
-    releaseCom(presenter->ao_linear_z_view);
-    releaseCom(presenter->ao_linear_z_target);
-    releaseCom(presenter->ao_linear_z_texture);
-    presenter->ao_width = presenter->ao_height = presenter->ao_samples = 0u;
-}
-
 void releaseMotion(RecompD3dPresenter *presenter)
 {
     releaseCom(presenter->motion_texture);
@@ -1019,7 +971,6 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseCom(presenter->gamma_pixel_shader);
     releaseCom(presenter->gamma_buffer);
     releaseSmaa(presenter);
-    releaseAo(presenter);
     releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
@@ -1517,7 +1468,7 @@ HRESULT createColorTarget(RecompD3dPresenter *presenter, UINT width, UINT height
    its depth. They replace the presenter's only once all of them exist. The
    window blit picks the output's mip by its own scale, so a CRT mode below the
    render resolution averages the pixels it drops. The depth is typeless so
-   ambient occlusion can sample the values it holds. */
+   motion vectors can sample the values it holds. */
 HRESULT createMainTargets(RecompD3dPresenter *presenter)
 {
     const UINT width = mainWidth(presenter), height = mainHeight(presenter);
@@ -1537,7 +1488,7 @@ HRESULT createMainTargets(RecompD3dPresenter *presenter)
         desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
         desc.SampleDesc.Count = presenter->msaa;
         desc.Usage = D3D11_USAGE_DEFAULT;
-        // Feature level 10.0 cannot read multisampled depth; ambient occlusion then stays off.
+        // Feature level 10.0 cannot read multisampled depth; the passes that sample it then stay off.
         const bool readable = presenter->msaa == 1u ||
             presenter->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_10_1;
         desc.BindFlags = D3D11_BIND_DEPTH_STENCIL | (readable ? D3D11_BIND_SHADER_RESOURCE : 0u);
@@ -1557,7 +1508,7 @@ HRESULT createMainTargets(RecompD3dPresenter *presenter)
                 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
             view.Texture2D.MostDetailedMip = 0u;
             view.Texture2D.MipLevels = 0xffffffffu;
-            // Without the view the renderer draws on; only ambient occlusion needs it.
+            // Without the view the renderer draws on; only the depth-sampling passes need it.
             if (FAILED(presenter->device->CreateShaderResourceView(depth_texture, &view, &depth_sample)))
                 depth_sample = nullptr;
         }
@@ -2019,8 +1970,6 @@ RecompD3dPresenterError submitCopyMainColor(
         destination.height != presenter->config.height) {
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     }
-    // The snapshot keeps what the frame shows, so the scene is occluded first.
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
@@ -2056,8 +2005,6 @@ RecompD3dPresenterError submitClear(
     }
     // A main-target clear starts the frame's scene again.
     if (clear.clear_color && !clear.target.offscreen) {
-        presenter->ao_scene = presenter->ao_done = false;
-        presenter->ao_fog = {};
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
     }
@@ -3835,249 +3782,6 @@ bool gammaPassOn(RecompD3dPresenter *presenter)
     return true;
 }
 
-/* Ambient occlusion (d3d_ao.h): builds the half-resolution targets, shaders
-   and states for the current main target size and sample count. */
-bool ensureAo(RecompD3dPresenter *presenter)
-{
-    uint32_t width = 0u, height = 0u;
-    recomp_ao_target_size(mainWidth(presenter), mainHeight(presenter), width, height);
-    if (presenter->ao_occlusion_pixel != nullptr && presenter->ao_width == width &&
-        presenter->ao_height == height && presenter->ao_samples == presenter->msaa) return true;
-    releaseAo(presenter);
-#define RECOMP_AO_DEPTH_DECLARATION "#ifdef RECOMP_AO_MSAA\nTexture2DMS<float4> ao_depth : register(t0);\n" \
-    "#else\nTexture2D<float4> ao_depth : register(t0);\n#endif\n"
-    static const char linear_z_source[] =
-        RECOMP_AO_DEPTH_DECLARATION
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        RECOMP_AO_DEPTH_HLSL
-        RECOMP_AO_LINEAR_Z_HLSL
-        "float ps(float4 p : SV_Position) : SV_Target { return recompAoLinearZ(p); }\n";
-    // Occlusion reads the half-res linear depth from its own R16_FLOAT texture.
-    static const char occlusion_source[] =
-        "Texture2D<float4> ao_linear_z : register(t0);\n"
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        "float recompAoLinearZAt(int2 p) { return ao_linear_z.Load(int3(p, 0)).x; }\n"
-        RECOMP_AO_KERNEL_HLSL
-        RECOMP_AO_HALF_OCCLUSION_HLSL
-        "float4 ps(float4 p : SV_Position) : SV_Target { return recompAoHalfOcclusion(p); }\n";
-    static const char blur_source[] =
-        "Texture2D<float4> ao_value : register(t0);\n"
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        "float2 recompAoSampleAt(int2 p) { return ao_value.Load(int3(p, 0)).xy; }\n"
-        RECOMP_AO_BLUR_HLSL
-        "float4 ps(float4 p : SV_Position) : SV_Target { return recompAoBlur(p); }\n";
-    static const char apply_source[] =
-        "Texture2D<float4> ao_value : register(t0);\n"
-        "SamplerState ao_sampler : register(s0);\n"
-        "cbuffer Ao : register(b0) { " RECOMP_AO_FIELDS " };\n"
-        RECOMP_AO_APPLY_HLSL
-        "float4 ps(float4 p : SV_Position) : SV_Target { return recompAoApply(p.xy / ao_screen.xy); }\n";
-    const D3D_SHADER_MACRO msaa_macro[] = {{"RECOMP_AO_MSAA", "1"}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO *macros = presenter->msaa > 1u ? msaa_macro : nullptr;
-    // An unsized Texture2DMS needs shader model 4.1, as does sampling a multisampled depth.
-    const char *const depth_profile = presenter->msaa > 1u ? "ps_4_1" : "ps_4_0";
-    HRESULT result = createCachedShader(presenter->device,
-        kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
-        "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-        &presenter->ao_vertex_shader);
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            linear_z_source, sizeof linear_z_source - 1u,
-            "ps", depth_profile, macros, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_linear_z_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            occlusion_source, sizeof occlusion_source - 1u,
-            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_occlusion_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            blur_source, sizeof blur_source - 1u,
-            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_blur_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        result = createCachedShader(presenter->device,
-            apply_source, sizeof apply_source - 1u,
-            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "ambient occlusion",
-            &presenter->ao_apply_pixel);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_TEXTURE2D_DESC desc{};
-        desc.Width = width;
-        desc.Height = height;
-        desc.MipLevels = desc.ArraySize = 1u;
-        desc.Format = DXGI_FORMAT_R16G16_FLOAT;
-        desc.SampleDesc.Count = 1u;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        for (unsigned i = 0u; i < 2u && SUCCEEDED(result); ++i) {
-            result = presenter->device->CreateTexture2D(&desc, nullptr, &presenter->ao_texture[i]);
-            if (SUCCEEDED(result)) result = presenter->device->CreateRenderTargetView(
-                presenter->ao_texture[i], nullptr, &presenter->ao_target[i]);
-            if (SUCCEEDED(result)) result = presenter->device->CreateShaderResourceView(
-                presenter->ao_texture[i], nullptr, &presenter->ao_view[i]);
-        }
-        // The half-res linear depth the occlusion pass samples.
-        desc.Format = DXGI_FORMAT_R16_FLOAT;
-        if (SUCCEEDED(result)) result = presenter->device->CreateTexture2D(
-            &desc, nullptr, &presenter->ao_linear_z_texture);
-        if (SUCCEEDED(result)) result = presenter->device->CreateRenderTargetView(
-            presenter->ao_linear_z_texture, nullptr, &presenter->ao_linear_z_target);
-        if (SUCCEEDED(result)) result = presenter->device->CreateShaderResourceView(
-            presenter->ao_linear_z_texture, nullptr, &presenter->ao_linear_z_view);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_BUFFER_DESC buffer{};
-        buffer.ByteWidth = sizeof(RecompAoConstants);
-        buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        result = presenter->device->CreateBuffer(&buffer, nullptr, &presenter->ao_buffer);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_SAMPLER_DESC sampler{};
-        sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sampler.MaxLOD = D3D11_FLOAT32_MAX;
-        result = presenter->device->CreateSamplerState(&sampler, &presenter->ao_sampler);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_RASTERIZER_DESC raster{};
-        raster.FillMode = D3D11_FILL_SOLID;
-        raster.CullMode = D3D11_CULL_NONE;
-        raster.ScissorEnable = TRUE;
-        result = presenter->device->CreateRasterizerState(&raster, &presenter->ao_raster);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_BLEND_DESC blend{};
-        D3D11_RENDER_TARGET_BLEND_DESC &target = blend.RenderTarget[0];
-        target.BlendEnable = TRUE;
-        target.SrcBlend = D3D11_BLEND_ZERO;
-        target.DestBlend = D3D11_BLEND_SRC_COLOR;  // dst * occlusion
-        target.BlendOp = D3D11_BLEND_OP_ADD;
-        target.SrcBlendAlpha = D3D11_BLEND_ZERO;
-        target.DestBlendAlpha = D3D11_BLEND_ONE;
-        target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
-        target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-        result = presenter->device->CreateBlendState(&blend, &presenter->ao_blend);
-    }
-    if (SUCCEEDED(result)) {
-        D3D11_DEPTH_STENCIL_DESC depth{};
-        depth.DepthEnable = FALSE;
-        depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-        depth.StencilEnable = FALSE;
-        result = presenter->device->CreateDepthStencilState(&depth, &presenter->ao_depth_state);
-    }
-    if (FAILED(result)) {
-        std::fprintf(stderr, "recomp d3d presenter: ambient occlusion unavailable hr=0x%08lX\n",
-            static_cast<unsigned long>(result));
-        releaseAo(presenter);
-        return false;
-    }
-    presenter->ao_width = width;
-    presenter->ao_height = height;
-    presenter->ao_samples = presenter->msaa;
-    std::fprintf(stderr, "recomp d3d presenter: ambient occlusion %ux%u\n", width, height);
-    return true;
-}
-
-/* Applies one frame's occlusion to the main target's RGB. The main depth is
-   read with sample 0, so MSAA edges stay as the scene drew them. */
-bool runAo(RecompD3dPresenter *presenter)
-{
-    presenter->ao_done = true;
-    if (!recomp_ao_projection(presenter->ao_projection)) {
-        static bool reported;
-        if (!reported) {
-            reported = true;
-            std::fprintf(stderr, "recomp d3d presenter: ambient occlusion needs the scene's projection;"
-                " this frame's draws carried none\n");
-        }
-        return false;
-    }
-    if (presenter->depth_sample == nullptr) {
-        std::fprintf(stderr, "recomp d3d presenter: ambient occlusion cannot read this depth buffer;"
-            " it stays off\n");
-        presenter->ao = false;
-        return false;
-    }
-    if (!ensureAo(presenter)) {
-        // A lost device's recovery rebuilds it; only a healthy failure disables AO.
-        if (SUCCEEDED(presenter->device->GetDeviceRemovedReason())) presenter->ao = false;
-        return false;
-    }
-    auto *context = presenter->context;
-    RecompAoConstants constants = recomp_ao_constants(presenter->ao_projection,
-        mainWidth(presenter), mainHeight(presenter), presenter->ao_width, presenter->ao_height, presenter->ao_fog);
-    context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
-    const D3D11_VIEWPORT half = {
-        0.0f, 0.0f, static_cast<float>(presenter->ao_width), static_cast<float>(presenter->ao_height),
-        0.0f, 1.0f};
-    const D3D11_RECT whole = {0, 0,
-        static_cast<LONG>(presenter->ao_width), static_cast<LONG>(presenter->ao_height)};
-    const D3D11_VIEWPORT full = fullViewport(mainWidth(presenter), mainHeight(presenter));
-    // The depth view doubles as a texture, so it must leave the output merger first.
-    context->OMSetRenderTargets(0u, nullptr, nullptr);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->IASetInputLayout(nullptr);
-    context->VSSetShader(presenter->ao_vertex_shader, nullptr, 0u);
-    context->GSSetShader(nullptr, nullptr, 0u);
-    context->PSSetConstantBuffers(0u, 1u, &presenter->ao_buffer);
-    context->OMSetDepthStencilState(presenter->ao_depth_state, 0u);
-    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
-    context->RSSetState(presenter->ao_raster);
-    context->RSSetScissorRects(1u, &whole);
-    context->RSSetViewports(1u, &half);
-    ID3D11ShaderResourceView *null_srv = nullptr;
-    ID3D11ShaderResourceView *depth = presenter->depth_sample;
-    // Pass 0: half-res linear view depth into ao_linear_z_target. Its RTV is unbound
-    // before pass 1 reads it as an SRV.
-    context->OMSetRenderTargets(1u, &presenter->ao_linear_z_target, nullptr);
-    context->PSSetShader(presenter->ao_linear_z_pixel, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &depth);
-    context->Draw(3u, 0u);
-    // Pass 1: occlusion over that linear depth into ao_target[0].
-    context->OMSetRenderTargets(1u, &presenter->ao_target[0], nullptr);
-    context->PSSetShader(presenter->ao_occlusion_pixel, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &presenter->ao_linear_z_view);
-    context->Draw(3u, 0u);
-    // Pass 2: horizontal bilateral blur, ao_view[0] -> ao_target[1].
-    constants.blur_step[0] = 1.0f;
-    constants.blur_step[1] = 0.0f;
-    context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
-    context->OMSetRenderTargets(1u, &presenter->ao_target[1], nullptr);
-    context->PSSetShader(presenter->ao_blur_pixel, nullptr, 0u);
-    context->PSSetShaderResources(0u, 1u, &presenter->ao_view[0]);
-    context->Draw(3u, 0u);
-    // Pass 3: vertical bilateral blur, ao_view[1] -> ao_target[0] (unbind SRV[0] before RTV switch).
-    constants.blur_step[0] = 0.0f;
-    constants.blur_step[1] = 1.0f;
-    context->UpdateSubresource(presenter->ao_buffer, 0u, nullptr, &constants, 0u, 0u);
-    context->PSSetShaderResources(0u, 1u, &null_srv);
-    context->OMSetRenderTargets(1u, &presenter->ao_target[0], nullptr);
-    context->PSSetShaderResources(0u, 1u, &presenter->ao_view[1]);
-    context->Draw(3u, 0u);
-    // Pass 4: multiply the scene: dst * occlusion, alpha untouched.
-    ID3D11ShaderResourceView *occlusion = presenter->ao_view[0];
-    context->OMSetRenderTargets(1u, &presenter->render_target_view, nullptr);
-    context->RSSetViewports(1u, &full);
-    const D3D11_RECT whole_full = {0, 0, static_cast<LONG>(mainWidth(presenter)),
-        static_cast<LONG>(mainHeight(presenter))};
-    context->RSSetScissorRects(1u, &whole_full);
-    context->PSSetShader(presenter->ao_apply_pixel, nullptr, 0u);
-    context->PSSetSamplers(0u, 1u, &presenter->ao_sampler);
-    context->PSSetShaderResources(0u, 1u, &occlusion);
-    context->OMSetBlendState(presenter->ao_blend, nullptr, 0xffffffffu);
-    context->Draw(3u, 0u);
-    context->PSSetShaderResources(0u, 1u, &null_srv);
-    presenter->main_dirty = true;
-    invalidateBoundState(presenter);
-    return true;
-}
-
-// Compatibility aliases for d3d_motion_d3d11.h (included below).
-constexpr auto &aoSceneDraw = recompD3dAoSceneDraw;
 template <typename... Args>
 HRESULT createCachedVertexShader(Args &&...args) { return createCachedShader(std::forward<Args>(args)...); }
 template <typename... Args>
@@ -4421,10 +4125,8 @@ void applyQuality(RecompD3dPresenter *presenter)
     if (want.generation == presenter->quality_retry_generation && now < presenter->quality_retry_at) return;
     const bool old_smaa = presenter->smaa;
     const float old_sharpen = presenter->sharpen;
-    const bool old_ao = presenter->ao;
     presenter->smaa = want.smaa;
     presenter->sharpen = want.sharpen;
-    presenter->ao = want.ao;
     const float scale = std::isfinite(want.scale) ? std::clamp(want.scale, 1.0f, 8.0f) : 1.0f;
     const UINT msaa = supportedSamples(presenter, std::clamp(want.msaa, 1u, 32u));
     if (scale == presenter->scale && msaa == presenter->msaa) {
@@ -4460,7 +4162,6 @@ void applyQuality(RecompD3dPresenter *presenter)
         presenter->msaa = old_msaa;
         presenter->smaa = old_smaa;
         presenter->sharpen = old_sharpen;
-        presenter->ao = old_ao;
         if (presenter->quality_retry_generation == want.generation) {
             presenter->quality_applied = want.generation;
         } else {
@@ -4524,7 +4225,6 @@ void applyQuality(RecompD3dPresenter *presenter)
             lookupBackBufferTexture(presenter, desc, true, false); // remade from this picture
         }
         releaseSmaa(presenter);
-        releaseAo(presenter);  // it pairs with the rebuilt depth
         releaseMotion(presenter);
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         presenter->quality_applied = want.generation;
@@ -4693,11 +4393,6 @@ RecompD3dPresenterError submitPresent(
     const D3D11_VIEWPORT viewport = drawn
         ? fitViewport(shown, chain.BufferDesc.Width, chain.BufferDesc.Height)
         : D3D11_VIEWPORT{};
-    /* A frame that never drew a 2D layer ends with the scene; occlude it now,
-       before the output reads the picture. */
-    if (presenter->ao && presenter->ao_scene && !presenter->ao_done) runAo(presenter);
-    presenter->ao_scene = presenter->ao_done = false;
-    presenter->ao_fog = {};
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
@@ -5127,7 +4822,6 @@ RecompD3dPresenterError d3d_backend_create(
     created->smaa = recompD3dEnvFlag("RECOMP_D3D_SMAA", false);
     created->native_depth_bias = recompD3dEnvFlag("RECOMP_D3D_NATIVE_DEPTH_BIAS");
     created->sharpen = recomp_cas_env_sharpness();
-    created->ao = recomp_ao_env_enabled();
     created->motion = recomp_motion_env();
     if (created->motion.jitter) recomp_motion_jitter(0u, created->motion_jitter);
     if (created->motion.vectors) {
@@ -5465,17 +5159,16 @@ void d3d_backend_discard_present(RecompD3dPresenter *p)
     d3d_backend_flush(p);
 }
 
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao)
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen)
 {
     std::lock_guard<std::mutex> lock(quality_lock);
     quality_request.scale = scale;
     quality_request.msaa = msaa;
     quality_request.smaa = smaa;
     quality_request.sharpen = sharpen;
-    quality_request.ao = ao;
     ++quality_request.generation;
-    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f ao=%d\n",
-        scale, msaa, smaa ? 1 : 0, sharpen, ao ? 1 : 0);
+    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f\n",
+        scale, msaa, smaa ? 1 : 0, sharpen);
 }
 
 bool d3d_backend_quality_live()

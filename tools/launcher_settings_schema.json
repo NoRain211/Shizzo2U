@@ -127,19 +127,6 @@
       {"value": "high", "label": "High"}
     ]
   },
-  "ambientOcclusion": {
-    "page": "Video",
-    "label": "Ambient Occlusion",
-    "description": "Darkens creases and contact areas; Off leaves the picture as originally rendered",
-    "type": "bool",
-    "default": false,
-    "platforms": ["windows", "macos", "linux"],
-    "doa1u": true,
-    "choices": [
-      {"value": false, "label": "Off"},
-      {"value": true, "label": "On"}
-    ]
-  },
   "lighting": {
     "page": "Video",
     "label": "Lighting",
