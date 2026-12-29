@@ -3,7 +3,8 @@
 
 The head, eyes, neck joint, face shapes and hair physics are taken over from one
 stock costume with new object numbers. The costume gives way at the neck: its
-skin moves onto the stock neck, ends where that starts, and takes its color.
+skin moves onto the stock neck, ends where that starts, and takes its color,
+most exactly right at the seam.
 Under what the costume wears on the head, the stock head moves in, so hats,
 masks and collars stay on top of the hair and skin.
 """
@@ -17,6 +18,7 @@ except ImportError:
     np = None
 
 from costume_doa4 import draws, stock_effect_pack
+from costume_doa5_data import read_dds
 from costume_format import apv_sets, cat_section_end, parse_xpr, read_joints, require_numpy, u16, u32
 
 CHEST, HEAD = 0, 1
@@ -32,8 +34,9 @@ SKIN = {"aya": (216, 163, 140), "bas": (175, 124, 93), "bay": (170, 118, 84), "c
         "ryu": (142, 106, 84), "tin": (206, 154, 132), "zac": (79, 50, 30)}
 # What a DOA5 body model may bring of its own head. Wigs stay, as hats do.
 HEAD_PARTS = re.compile(r"hair(?!_ribb?on|_band)|matuge|[lr]eye|eyes|face|_hear$")
-NECK_WIDTH = 0.11    # model units (meters) from the neck's middle
+NECK_WIDTH = 0.11    # model units (meters) from the neck's middle, for a neck piece no wider than this
 NECK_FADE = 0.06     # over this much the skin below the neck goes back to its own place
+COLOR_FADE = 0.09    # and over this much its texture goes back to its own shade
 NECK_OVERLAP = 8e-4  # the costume's skin ends this far under the stock neck
 GEAR_ROOM = 0.002    # stays free under what is worn on the head
 GEAR_REACH = 0.10    # the most that hair moves in under a hat
@@ -123,6 +126,35 @@ def _middle(values, area):
         total = np.cumsum(area[order])
         out.append(column[order][np.searchsorted(total, total[-1] / 2)])
     return np.array(out)
+
+
+def _near_mean(points, places, values, count):
+    """The mean of `values` at the `count` places nearest each point."""
+    gaps = np.linalg.norm(points[:, None] - places[None], axis=2)
+    return values[np.argsort(gaps, axis=1)[:, :count]].mean(1)
+
+
+def paint_blocks(width, height, uv, faces, values):
+    """Per 4x4 block of an image, the value of the triangles laid over it (vertices x 3), and 1 elsewhere."""
+    across, down = max(width // 4, 1), max(height // 4, 1)
+    corners = uv[faces] * (across, down)
+    steps = int(np.clip(np.ceil(np.ptp(corners, axis=1).max() * 2) if len(faces) else 1, 1, 64))
+    total, count = np.zeros((down * across, 3)), np.zeros(down * across)
+    for i in range(steps + 1):
+        for j in range(steps + 1 - i):
+            share = np.array([i, j, steps - i - j]) / steps
+            at = np.floor((corners * share[:, None]).sum(1)).astype(int) % (across, down)
+            block = at[:, 1] * across + at[:, 0]
+            np.add.at(total, block, (values[faces] * share[:, None]).sum(1))
+            np.add.at(count, block, 1)
+    out = np.where(count[:, None] > 0, total / np.maximum(count, 1)[:, None], 0).reshape(down, across, 3)
+    known = (count > 0).reshape(down, across)
+    # Filtering reads past a triangle's edge: its neighbors take the same value.
+    around = [(np.roll(out, s, (0, 1)), np.roll(known, s, (0, 1))) for s in ((0, 1), (0, -1), (1, 0), (-1, 0))]
+    near = sum(k for _, k in around)
+    grown = sum(v * k[..., None] for v, k in around) / np.maximum(near, 1)[..., None]
+    out = np.where(known[..., None], out, np.where(near[..., None] > 0, grown, 1))
+    return out.reshape(-1, 3)
 
 
 def _areas(points, faces):
@@ -320,7 +352,9 @@ class StockHead:
         used = np.unique(surface.faces[skin])
         place = surface.local[used, :3] - at
         torso = surface.bones[used][:, [CHEST, HEAD, 2]].sum(1) > 0.5
-        used = used[torso & (np.hypot(place[:, 0], place[:, 2]) < NECK_WIDTH) & (np.abs(place[:, 1] + 0.05) < 0.12)]
+        width = max(NECK_WIDTH, 1.1 * np.hypot(neck[:, 0], neck[:, 2]).max())
+        middle = max(-0.05, neck[:, 1].min() - 0.03)  # Bass's starts high
+        used = used[torso & (np.hypot(place[:, 0], place[:, 2]) < width) & (np.abs(place[:, 1] - middle) < 0.12)]
         if not len(used):
             return
         place = surface.local[used, :3] - at
@@ -329,7 +363,10 @@ class StockHead:
         normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
         off = place - on
         # Straight above or below the stock surface, not past its edge.
-        under = (np.linalg.norm(off - (off * normal).sum(1, keepdims=True) * normal, axis=1) < 0.002) & (gap < 0.03)
+        side = np.linalg.norm(off - (off * normal).sum(1, keepdims=True) * normal, axis=1)
+        under = (side < 0.002) & (gap < 0.03)
+        if under.sum() < 12:  # they barely overlap: its edge will do
+            under = (side < 0.6 * gap) & (gap < 0.04)
         if not under.any():
             return
         gaps = np.linalg.norm(place[:, None] - place[None, under], axis=2)
@@ -340,6 +377,7 @@ class StockHead:
         surface.local[used, :3] += fade * move
         turned = (1 - fade) * surface.local[used, 3:] + fade * np.where(under[:, None], normal, surface.local[used, 3:])
         surface.local[used, 3:] = turned / np.maximum(np.linalg.norm(turned, axis=1, keepdims=True), 1e-9)
+        self._match_seam(surface, skin, used, place, under, near, gaps.min(1))
         parent = (share[faces[tri]] * corner).sum(1)[under][near]
         bones = np.zeros((len(used), 15))
         bones[:, HEAD], bones[:, CHEST] = 1 - parent, parent
@@ -348,6 +386,40 @@ class StockHead:
         hidden[used[under | (place[:, 1] > (neck[:, 1].min() + neck[:, 1].max()) / 2)]] = True
         keep = ~(skin & hidden[surface.faces].all(1))
         surface.faces, surface.look, surface.order = surface.faces[keep], surface.look[keep], surface.order[keep]
+
+    def _match_seam(self, surface, skin, used, place, under, near, gap):
+        """Shade the skin's texture toward the stock neck's own color at the nearest place where they meet."""
+        looks, faces = surface.look[skin], surface.faces[skin]
+        colors = np.zeros((len(surface.local), 3))
+        images = {}
+        for number in np.unique(looks):
+            kind = surface.looks[number]
+            image = images.setdefault((kind.model, kind.texture), [surface.models[kind.model].texture(kind.texture), []])
+            image[1].append(faces[looks == number])
+        for key, (data, mine) in images.items():
+            form, width, height, blocks = read_dds(data)
+            images[key] = width, height, mine = width, height, np.concatenate(mine)
+            points = np.intersect1d(mine, used)
+            tint = next(k.tint for k in surface.looks if k.skin and (k.model, k.texture) == key)
+            colors[points] = tint * _texels(12 if form == "DXT1" else 15, width, height, blocks, surface.uv[points])[:, :3]
+        stock, seen = [], []
+        for number in (self.joint, self.near[HEAD]):
+            triangles, color = self._skin(number)
+            stock.append(self.vertices[number][triangles][:, :, :3].mean(1))
+            seen.append(color)
+        meet = place[under]
+        want = _near_mean(meet, np.concatenate(stock), np.concatenate(seen), 6)
+        have = _near_mean(meet, place, colors[used], 8)
+        ratio = np.clip(want / np.maximum(have, 1), 0.6, 1.6)
+        ratio = _near_mean(meet, meet, ratio, 6)
+        fade = np.clip(1 - gap / COLOR_FADE, 0, 1)
+        fade = (fade * fade * (3 - 2 * fade))[:, None]
+        shade = np.ones((len(surface.local), 3))
+        shade[used] = 1 + fade * (ratio[near] - 1)
+        self.seam = have, want  # for checks
+        for key, (width, height, mine) in images.items():
+            if (shade[mine] != 1).any():  # with the unshaded triangles, whose blocks must stay as they are
+                surface.paint[key] = paint_blocks(width, height, surface.uv, mine, shade)
 
     def _cover(self, surface, skin, at):
         fixed = (surface.loose[surface.faces] < 0.02).all(1)

@@ -194,11 +194,31 @@ def part(name, position, weights, faces, **more):
 
 @unittest.skipIf(np is None, "numpy is not installed")
 class ConverterTest(unittest.TestCase):
-    def rig(self, model=None):
-        return costume_doa5.Rig(model or body_model(), None, {b: np.array(v, float) for b, v in OFFSETS.items()}, EYE)
+    def rig(self, model=None, **options):
+        return costume_doa5.Rig(model or body_model(), None, {b: np.array(v, float) for b, v in OFFSETS.items()}, EYE,
+                                **options)
+
+    def test_slim_takes_girth_but_no_length(self):
+        rig, slim, one = self.rig(), self.rig(slim=True), np.eye(15)
+        for bone, along in ((8, .6), (4, .2), (6, .5)):
+            end = rig.origin5[costume_doa5.LIMB_END[bone]]
+            axis = rig.origin5[bone] + along * (end - rig.origin5[bone])
+            points = axis + np.array([(0, 0, 0), (0, 0, .05)])
+            was, now = (r.warp(points, np.tile(one[bone], (2, 1))) for r in (rig, slim))
+            np.testing.assert_allclose(now[0], was[0], atol=1e-9)
+            size = costume_doa5.SLIM_LIMBS[bone][0]
+            np.testing.assert_allclose(now[1] - now[0], size * (was[1] - was[0]), atol=1e-9)
+        ribs = np.array([(.1, 1.2, .1), (-.1, 1.2, .1)])
+        was, now = (r.warp(ribs, np.tile(one[0], (2, 1))) for r in (rig, slim))
+        self.assertTrue((np.abs(now[:, 0]) < np.abs(was[:, 0])).all())
+        np.testing.assert_allclose(now[:, 1], was[:, 1], atol=1e-9)
 
     def test_rig_lands_joints_and_eyes_on_the_host(self):
-        rig = self.rig()
+        for slim in (False, True):
+            with self.subTest(slim=slim):
+                self.check_joints(self.rig(slim=slim))
+
+    def check_joints(self, rig):
         one = np.eye(15)
         for bone, end in costume_doa5.LIMB_END.items():
             for moved in (bone, end):  # both bones carry the shared joint to the same place
@@ -302,6 +322,12 @@ class ConverterTest(unittest.TestCase):
                     was, now = pixels(fmt, old), pixels(fmt, costume_doa5.tinted(fmt, old, tint))
                     np.testing.assert_array_equal(now[..., 3], was[..., 3])
                     np.testing.assert_allclose(now[..., :3], was[..., :3] * tint, atol=9)
+
+    def test_each_block_can_have_its_own_tint(self):
+        blocks = struct.pack("<2HI", 0x6B4D, 0x4208, 0x1BE4) * 2
+        tint = np.array([[(1.5, 1.2, .8)], [(1., 1, 1)]])
+        self.assertEqual(costume_doa5.tinted(12, blocks, tint),
+                         costume_doa5.tinted(12, blocks[:8], tint[0, 0]) + costume_doa5.tinted(12, blocks[8:], tint[1, 0]))
 
     def test_specular_map_carries_the_material(self):
         def dxt1(red):  # one color, 4x4

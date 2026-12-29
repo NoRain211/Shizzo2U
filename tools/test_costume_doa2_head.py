@@ -96,7 +96,9 @@ class StockHeadTest(unittest.TestCase):
         head.share = np.array([1., 1, 0, 0])
         head._skin = lambda number: (np.zeros((0, 3), int), None)  # the head's one triangle is hair
         with mock.patch.object(doa2_head, "_triangles", lambda xpr, obj: [(None, np.array([(0, 1, 2), (1, 3, 2)]))]):
-            head._join_neck(surface, np.ones(len(faces), bool), np.zeros(3))
+            with mock.patch.object(head, "_match_seam", create=True) as match:
+                head._join_neck(surface, np.ones(len(faces), bool), np.zeros(3))
+        match.assert_called_once()
         z = surface.local[::2, 2]
         np.testing.assert_allclose(z[4:], -doa2_head.NECK_OVERLAP, atol=1e-9)
         self.assertEqual(z[0], .003)  # far below, all is as it was
@@ -104,6 +106,35 @@ class StockHeadTest(unittest.TestCase):
         np.testing.assert_allclose(surface.bones[8, [0, HEAD]], (.875, .125), atol=1e-9)  # bends like the neck
         self.assertEqual(surface.faces.max(), 9)  # what the neck hides is gone
         self.assertEqual(len(surface.faces), len(surface.look))
+
+    def test_paint_covers_the_triangles_and_their_neighbors(self):
+        uv = np.array([(.3, .3), (.45, .3), (.3, .45)])  # inside block 5 of 4x4
+        out = doa2_head.paint_blocks(16, 16, uv, np.array([(0, 1, 2)]), np.full((3, 3), 1.2))
+        want = np.ones(16)
+        want[[1, 4, 5, 6, 9]] = 1.2
+        np.testing.assert_allclose(out, np.repeat(want[:, None], 3, 1))
+
+    def test_the_seam_takes_the_stock_color_and_lets_go_below(self):
+        # A flat gray skin of 100 down from a neck of 120, one texture block to each 3 cm.
+        count = 8
+        place = np.array([(x, -.03 * k, 0) for k in range(count) for x in (0, .03)])
+        faces = np.array([f for k in range(count - 1) for f in ((2 * k, 2 * k + 1, 2 * k + 2), (2 * k + 1, 2 * k + 3, 2 * k + 2))])
+        uv = np.array([(x / .06 + .25, (k + .5) / count) for k in range(count) for x in (0, .03)])
+        look = SimpleNamespace(model=0, texture=4, tint=np.ones(3), skin=True)
+        surface = SimpleNamespace(local=np.hstack([place, place]), faces=faces, look=np.zeros(len(faces), int), looks=[look],
+                                  models=[SimpleNamespace(texture=lambda number: b"")], uv=uv, paint={})
+        head = StockHead.__new__(StockHead)
+        head.joint, head.near, head.vertices = 5, {HEAD: 6}, {5: np.hstack([place, place]), 6: np.hstack([place, place])}
+        head._skin = lambda number: (faces, np.full((len(faces), 3), 120.))
+        under = np.arange(len(place)) < 2
+        gaps = np.linalg.norm(place[:, None] - place[None, under], axis=2)
+        with mock.patch.object(doa2_head, "read_dds", lambda data: ("DXT1", 8, 4 * count, b"")), \
+                mock.patch.object(doa2_head, "_texels", lambda *a: np.full((len(a[-1]), 4), 100.)):
+            head._match_seam(surface, np.ones(len(faces), bool), np.arange(len(place)), place, under, gaps.argmin(1), gaps.min(1))
+        rows = surface.paint[0, 4].reshape(count, 2, 3)[:, :, 0].max(1)
+        self.assertGreater(rows[0], 1.1)
+        self.assertTrue((np.diff(rows) <= 1e-9).all())
+        np.testing.assert_allclose(rows[5:], 1)
 
     def test_the_stock_neck_loses_its_collar(self):
         strips = np.array([0, 1, 2, 3, 4, 5, 6, 7], "<u2").tobytes()  # two triangles of skin, two of cloth

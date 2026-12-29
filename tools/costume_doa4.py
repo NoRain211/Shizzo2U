@@ -1183,7 +1183,7 @@ def make_cat(model, template, *, joint_template=None):
 
     def draws_bytes(objects, key):
         out = b"".join(bytes((1, b, i)) for b, i in sorted(objects.items()) + model.extra[key])
-        if key == 1 or model.low == model.high:  # without far-away models of their own, far legs need these too
+        if key == 1 or getattr(model, "one_detail", False):
             out += b"".join(bytes((2, LEG_BLEND_PALETTE[b], obj)) for b, obj in sorted(leg_bones.items()))
         return out + b"\0"
 
@@ -1466,8 +1466,8 @@ def verify_converted(model, template, xpr, cat):
         raise ValueError("draw list references invalid OBJ index")
     expected_op2 = [(2, LEG_BLEND_PALETTE[b], obj) for b, obj in sorted(leg_bones.items())]
     got_op2 = [entry for entry in dlists[1] if entry[0] == 2]
-    if got_op2 != expected_op2 or (model.low == model.high
-                                   and [entry for entry in dlists[9] if entry[0] == 2] != expected_op2):
+    far_op2 = [entry for entry in dlists[9] if entry[0] == 2]
+    if got_op2 != expected_op2 or far_op2 != (expected_op2 if getattr(model, "one_detail", False) else []):
         raise ValueError(f"tag 1 op=2 leg blend mismatch: {got_op2} != {expected_op2}")
     got_tag10 = tag10_objects(cat)
     if effect_pack is None or not effect_pack.tag10_local:

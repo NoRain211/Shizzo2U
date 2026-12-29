@@ -34,6 +34,13 @@ BODY_BONES = {**{b: {b: 1.0} for b in range(15)}, 0: {HIPS: 1.0}, 2: {CHEST: 1.0
 # Limb bone -> the joint at its far end.
 LIMB_END = {8: 4, 4: 5, 14: 10, 10: 11, 6: 7, 7: 3, 12: 13, 13: 9}
 JOINTS = sorted(PARENT)
+# DOA5's women measure about 1.2 times DOA2U's around the ribs, 1.17 around the upper arm, 1.3 around the forearm and
+# 1.1 around the thigh, on the same joints: too heavy under a DOA2U head. The men match. Bone -> (girth, and where
+# along the limb it starts, is full, and ends).
+SLIM_HOSTS = {"aya", "cri", "hel", "kas", "kor", "lei", "tin"}
+SLIM_TORSO = 0.88, (0.35, 0.55, 0.8, 1.0)  # between the leg joints and the shoulders
+SLIM_LIMBS = {**dict.fromkeys((8, 14), (0.87, (0.0, 0.35, 1.0, 9.0))), **dict.fromkeys((4, 10), (0.87, (-9.0, 0.0, 0.5, 1.1))),
+              **dict.fromkeys((6, 12), (0.9, (0.05, 0.35, 0.7, 1.0)))}
 # Sweat overlays, depth-only copies, a costume's second state, the hair of a hat costume with the hat
 # off, and a spare DOA5 parks above the head.
 SKIPPED = ("sweat", "zdmodel", "disp1", "hair_a", "hairfront")
@@ -95,6 +102,13 @@ def turn_between(a, b):
     return (np.eye(3) + k + k @ k / (1 + a @ b)).T
 
 
+def girth(at, size, span):
+    """The scale at places along a limb: 1 outside the span, `size` in its middle part, smooth between."""
+    start, full, last, end = span
+    part = np.clip(np.minimum((at - start) / (full - start), (end - at) / (end - last)), 0, 1)
+    return 1 - (1 - size) * part * part * (3 - 2 * part)
+
+
 def fold(tmc, default=HIPS):
     """nodes x 15: how much each DOA5 node follows each DOA2U bone. Helper, cloth and face nodes
     follow the nearest body bone above them."""
@@ -114,10 +128,11 @@ class Rig:
 
     `offsets` are the host's joint positions from their parents and `eye` the left eye's from the
     head. Limbs turn and stretch onto the host's joints. The torso keeps DOA5's shape: its bones
-    pivot at other heights than DOA2U's, so moving it pivot to pivot would squash it."""
+    pivot at other heights than DOA2U's, so moving it pivot to pivot would squash it. `slim` gives it
+    the girth of DOA2U's women."""
 
-    def __init__(self, body, face, offsets, eye):
-        self.body = body
+    def __init__(self, body, face, offsets, eye, slim=False):
+        self.body, self.slim = body, slim
         at = {int(n[3:5]): body.bind[i][3, :3] for i, n in enumerate(body.nodes) if n.startswith("MOT")}
         missing = [b for b in range(15) if b not in at]
         if missing:
@@ -161,7 +176,13 @@ class Rig:
         wide = np.clip(np.abs(p[:, 0]) / ((1 - up[:, 0]) * leg_x + up[:, 0] * arm_x), 0, 1)
         move[:, 0] *= np.sign(p[:, 0]) * wide  # the levels hold the left side, at positive x
         neck = np.clip((y - arm_y) / (self.neck - arm_y), 0, 1)[:, None]
-        return p + (1 - neck) * move + neck * self.lift
+        out = p + (1 - neck) * move + neck * self.lift
+        if self.slim:
+            size = girth((y - leg_y) / (arm_y - leg_y), *SLIM_TORSO)
+            spine = np.clip(out[:, 1] / self.origin2[HEAD][1], 0, 1) * self.origin2[HEAD][2]
+            out[:, 0] *= size
+            out[:, 2] = spine + size * (out[:, 2] - spine)
+        return out
 
     def warp(self, points, weights):
         """DOA5 bind-pose points, with weights on the 15 bones, in the host's T-pose."""
@@ -180,7 +201,11 @@ class Rig:
                 end = LIMB_END[b]
                 want = self.origin2[end] - self.origin2[b]
                 have = (self.origin5[end] - self.origin5[b]) @ self.turn[b]
-                local += np.clip(local @ have / (have @ have), 0, 1)[:, None] * (want - have)
+                along = local @ have / (have @ have)
+                local += np.clip(along, 0, 1)[:, None] * (want - have)
+                if self.slim and b in SLIM_LIMBS:
+                    axis = (local @ want / (want @ want))[:, None] * want
+                    local = axis + girth(along, *SLIM_LIMBS[b])[:, None] * (local - axis)
             out += w * (local + self.origin2[b])
         return out
 
@@ -248,6 +273,7 @@ class Surface:
 
     def __init__(self, models, rig, dynamic):
         self.models, self.rig, self.looks = models, rig, []
+        self.paint = {}  # (model, texture) -> what each 4x4 block of its image is multiplied by, blocks x 3
         columns = {k: [] for k in ("local", "uv", "bones", "bind", "joint", "weight", "model", "loose", "eye")}
         faces, look_of, order, base, seen = [], [], [], 0, {}
         self.first_node = np.cumsum([0, *(len(m.nodes) for m in models)])
@@ -464,6 +490,7 @@ class Model:
         self.cats, self.entries, self.local = [], [], set()
         self.base, self.body_cat, self.head_cat, self.effect_pack = 1 << 30, b"", None, None
         self.opaque_eyes = False
+        self.one_detail = True  # far away, the same objects draw, legs included
         self.surface = surface
         self.source = {}  # object -> its vertices' numbers in the surface
         self.look_texture = {}
@@ -518,7 +545,9 @@ class Model:
             self.look_texture[kind.image] = len(self.look_texture)
             image = diffuse_texture(self.surface.models[kind.model].texture(kind.texture))
             if kind.tint:
-                image = (*image[:3], tinted(image[0], image[3], kind.tint))
+                paint = self.surface.paint.get((kind.model, kind.texture))
+                tint = kind.tint if paint is None else np.array(kind.tint) * paint[:, None]
+                image = (*image[:3], tinted(image[0], image[3], tint))
             self.textures[(0, self.look_texture[kind.image])] = image
         return self.look_texture[kind.image]
 
@@ -534,7 +563,7 @@ def diffuse_texture(dds):
 
 
 def tinted(fmt, blocks, tint):
-    """DXT1 (12) or DXT5 (15) blocks with their colors multiplied by an RGB tint."""
+    """DXT1 (12) or DXT5 (15) blocks with their colors multiplied by an RGB tint, or by one per block (blocks x 1 x 3)."""
     raw = np.frombuffer(blocks, np.uint8).reshape(-1, 8 if fmt == 12 else 16).copy()
     ends = raw[:, -8:-4].copy().view("<u2").astype(int)
     codes = raw[:, -4:].copy().view("<u4")[:, 0]
@@ -749,7 +778,8 @@ def convert_doa5_costume(name, models, host, template, offsets, stock_xpr, *, sk
         eye = MEASURED_EYES[host]
     else:
         eye = struct.unpack_from("<3f", skeleton, 17 * 16)
-    rig = Rig(models[0], next((m for m in models[1:] if m.node("OPT_Face_l_eye") is not None), None), offsets, eye)
+    rig = Rig(models[0], next((m for m in models[1:] if m.node("OPT_Face_l_eye") is not None), None), offsets, eye,
+              slim=stock_head and host in SLIM_HOSTS)
     head = None
     if stock_head:
         head, body = StockHead(host, template, stock_xpr), models[0]
