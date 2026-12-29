@@ -1044,6 +1044,7 @@ static bool disc_cat_blends(const char *disc_root, unsigned character, unsigned 
    when that is not the disc's own. Only a pair that installs changes anything. */
 static bool pairs_players(const char *disc_root, const char *key, const char *path)
 {
+    if (strncmp(key, "stages/", 7u) == 0) return false; /* custom_stages.c pairs by what the fight reads of them */
     if (strncmp(key, "costumes/", 9u) != 0) return true;
     enum { CHARACTERS = 25u, CHRISTIE = 20u };
     unsigned character, id;

@@ -106,6 +106,12 @@ static void test_archive_overlay(const char *root)
     CHECK(recomp_mod_loader_install(mods, disc));
     CHECK(recomp_mod_loader_count() == 2u);
     CHECK(recomp_mod_loader_digest() != 0u);
+    /* A custom stage's pictures and sounds do not split players. */
+    const uint64_t without_stage = recomp_mod_loader_digest();
+    snprintf(path, sizeof path, "%s/a/stages", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/a/stages/x", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/a/stages/x/thumb_4x3.png", mods); write_file(path, "png", 3u);
+    CHECK(recomp_mod_loader_install(mods, disc) && recomp_mod_loader_digest() == without_stage);
     const char *replacement = recomp_mod_replacement("doa2/movie.sfd");
     CHECK(replacement != NULL && (strstr(replacement, "/b/") != NULL || strstr(replacement, "\\b\\") != NULL));
     CHECK(recomp_mod_overlay("doa2/bgm.afs", 1234u) == NULL); /* not the original's size */
