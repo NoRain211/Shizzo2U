@@ -362,7 +362,7 @@ SDL_GPUGraphicsPipeline *createPipeline(SDL_GPUDevice *device, const PipelineKey
    (<hash of these bytes>.pipeline): the shaders by key instead of pointer, and
    the backend and settings it was built for, since another resolution, sample
    count or depth format draws with different ones. Written and read as bytes. */
-constexpr uint32_t kPipelineRecordVersion = 2u;  // bump when a key field's meaning changes
+constexpr uint32_t kPipelineRecordVersion = 3u;  // bump when a key field's meaning changes
 struct PipelineRecord {
     uint32_t version, shader_format, msaa, depth_format;
     float scale;

@@ -779,6 +779,8 @@ add_test(NAME recomp-runtime-d3d-vertex-declaration COMMAND recomp_d3d_vertex_de
 add_executable(recomp_d3d_draw_shader_test d3d_draw_shader.cpp d3d_vertex_program.cpp
     d3d_draw_model.c d3d_draw_shader_test.cpp)
 add_test(NAME recomp-runtime-d3d-draw-shader COMMAND recomp_d3d_draw_shader_test)
+add_executable(recomp_d3d_smooth_normals_test d3d_smooth_normals.cpp d3d_smooth_normals_test.cpp)
+add_test(NAME recomp-runtime-d3d-smooth-normals COMMAND recomp_d3d_smooth_normals_test)
 if(NOT MSVC)
     target_link_libraries(recomp_manual_test PRIVATE m)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)
@@ -1132,6 +1134,7 @@ endif() # RECOMP_BUILD_TESTS
 # Direct3D 11 on Windows and SDL_GPU elsewhere. Windows also builds the SDL_GPU
 # presenter as its Vulkan renderer.
 set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_model.c
+    d3d_smooth_normals.cpp
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlays, chat and save screenshots.

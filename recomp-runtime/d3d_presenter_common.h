@@ -656,6 +656,26 @@ inline void recompD3dReportPlayStationButtonFailure(uint64_t pack_key)
     }
 }
 
+inline bool recompD3dDrawWritesDepth(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.depth.depth_test_enable && draw.depth.depth_write_enable;
+}
+
+/* The anisotropy a draw's samplers request: none for screen-space, volume,
+   haze or backbuffer draws. */
+inline uint32_t recompD3dDrawAnisotropy(const RecompD3dPresenterDrawCommand &draw, bool pretransformed,
+    uint32_t level = recomp_d3d_draw_anisotropy())
+{
+    return !pretransformed && draw.texture.volume_depth == 0u && !draw.distortion && !draw.bump_env &&
+        !draw.texture_is_backbuffer ? level : 0u;
+}
+
+/* The anisotropy a sampler applies: none with a point min or mag filter. */
+inline uint32_t recompD3dSamplerAnisotropy(uint32_t anisotropy, bool point_min_filter, bool point_mag_filter)
+{
+    return anisotropy > 1u && !point_min_filter && !point_mag_filter ? (std::min)(anisotropy, 16u) : 0u;
+}
+
 /* Resolves and validates the secondary textures (mask, reflection, bump, projected stages)
    and post-lookup filter requirements shared by both presenters. */
 template <typename TextureHandle, typename LookupFn, typename RetainPrimaryFn, typename RetainMaskFn>

@@ -130,14 +130,27 @@
   "lighting": {
     "page": "Video",
     "label": "Lighting",
-    "description": "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
+    "description": "Realistic lights per pixel with smooth normals; Original is Xbox vertex lighting",
     "type": "enum",
     "default": "original",
     "platforms": ["windows", "macos", "linux"],
     "doa1u": true,
     "choices": [
       {"value": "original", "label": "Original"},
-      {"value": "per-pixel", "label": "Per-pixel"}
+      {"value": "realistic", "label": "Realistic"}
+    ]
+  },
+  "anisotropy": {
+    "page": "Video",
+    "label": "Texture Filtering",
+    "description": "16x anisotropic filtering sharpens floors and textures at oblique angles",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "16x"}
     ]
   },
   "uiUpscale": {

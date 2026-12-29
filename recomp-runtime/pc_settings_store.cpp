@@ -15,6 +15,7 @@ namespace {
 
 using Entries = RecompSettingsEntries;
 
+constexpr const char *LIGHTINGS[] = {"original", "realistic"};
 constexpr const char *SOCDS[] = {"neutral", "up", "last", "off"}; // in RecompInputSocd's order
 
 const std::string *find(const Entries &entries, const char *key)
@@ -110,6 +111,15 @@ std::uint8_t scope(const Entries &entries, const char *key)
     return value == "always" ? RECOMP_PC_HUD_ALWAYS : value == "sparring" ? RECOMP_PC_HUD_SPARRING : RECOMP_PC_HUD_OFF;
 }
 
+// value's place in names, or 0.
+template <std::size_t N>
+std::uint8_t indexOf(const char *const (&names)[N], const std::string &value)
+{
+    for (std::uint8_t i = 1u; i < N; ++i)
+        if (value == names[i]) return i;
+    return 0u;
+}
+
 std::uint8_t nearest(int height)
 {
     std::uint8_t best = 0u;
@@ -129,7 +139,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_SMAA] = boolean(entries, "smaa", true) ? 1u : 0u;
     const std::string sharpen = text(entries, "sharpen", "off");
     choices[RECOMP_PC_SHARPEN] = sharpen == "low" ? 1u : sharpen == "medium" ? 2u : sharpen == "high" ? 3u : 0u;
-    choices[RECOMP_PC_LIGHTING] = text(entries, "lighting", "original") == "per-pixel" ? 1u : 0u;
+    choices[RECOMP_PC_LIGHTING] = indexOf(LIGHTINGS, text(entries, "lighting", LIGHTINGS[0]));
     const std::string screen = text(entries, "screen", boolean(entries, "widescreen", true) ? "16:9" : "4:3");
     choices[RECOMP_PC_SCREEN] = RECOMP_PC_ULTRAWIDE; // any other W:H is an ultrawide shape
     for (std::uint8_t i = 0u; i < std::size(RECOMP_PC_SCREENS); ++i)
@@ -200,6 +210,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_STICK_DEADZONE] = 0u;
     for (std::uint8_t i = 1u; i < std::size(RECOMP_PC_DEADZONES); ++i)
         if (deadzone == RECOMP_PC_DEADZONES[i]) choices[RECOMP_PC_STICK_DEADZONE] = i;
+    choices[RECOMP_PC_ANISOTROPY] = boolean(entries, "anisotropy", false) ||
+        integer(entries, "anisotropy", 0) >= 2; // older files hold the filter level
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -265,7 +277,10 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "smaa", flag(choices[RECOMP_PC_SMAA] == 1u));
     static const char *const SHARPENS[4] = {"off", "low", "medium", "high"};
     put(&entries, "sharpen", std::string("\"") + SHARPENS[choices[RECOMP_PC_SHARPEN] & 3u] + "\"");
-    put(&entries, "lighting", choices[RECOMP_PC_LIGHTING] == 1u ? "\"per-pixel\"" : "\"original\"");
+    const auto mode = [](const auto &values, unsigned choice) {
+        return std::string("\"") + values[choice % std::size(values)] + "\"";
+    };
+    put(&entries, "lighting", mode(LIGHTINGS, choices[RECOMP_PC_LIGHTING]));
     const unsigned screen = choices[RECOMP_PC_SCREEN] % std::size(RECOMP_PC_SCREENS);
     put(&entries, "widescreen", flag(screen != 0u));
     /* An ultrawide shape already saved stays; choosing Ultrawide saves the monitor's. */
@@ -329,6 +344,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "socd", std::string("\"") + SOCDS[choices[RECOMP_PC_SOCD] % std::size(SOCDS)] + "\"");
     put(&entries, "stickDeadzone",
         std::to_string(RECOMP_PC_DEADZONES[choices[RECOMP_PC_STICK_DEADZONE] % std::size(RECOMP_PC_DEADZONES)]));
+    put(&entries, "anisotropy", flag(choices[RECOMP_PC_ANISOTROPY] == 1u));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

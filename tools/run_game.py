@@ -114,8 +114,15 @@ def saved_settings():
         options["msaa"] = min(saved["msaa"], 8)
     if saved.get("sharpen") in ("off", "low", "medium", "high"):
         options["sharpen"] = saved["sharpen"]
-    if saved.get("lighting") in ("original", "per-pixel"):
-        options["lighting"] = saved["lighting"]
+    lighting = saved.get("lighting")
+    if lighting == "per-pixel":
+        lighting = "original"
+    if lighting in ("original", "realistic"):
+        options["lighting"] = lighting
+    if isinstance(saved.get("anisotropy"), bool):
+        options["aniso"] = saved["anisotropy"]
+    elif isinstance(saved.get("anisotropy"), int):
+        options["aniso"] = saved["anisotropy"] >= 2  # older files hold the filter level
     if saved.get("fps") in (60, 120, 180, 240):
         options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
@@ -258,6 +265,7 @@ def settings_env(env, cli, saved, swimsuits=None):
     env = dict(env)
     for name, option in (("RECOMP_D3D_WIDESCREEN", "widescreen"),
                          ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"),
+                         ("RECOMP_D3D_ANISOTROPY", "aniso"),
                          ("RECOMP_AUDIO_SURROUND", "surround"), ("RECOMP_D3D_VRR", "vrr"),
                          ("RECOMP_FREE_CAMERA", "free_camera"),
                          ("RECOMP_RANDOM_CPU_COSTUMES", "random_cpu_costumes"),
@@ -605,7 +613,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None,
+        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None, aniso=None,
         ui_upscale=None, menu_categories=None, game="doa2u", analog_repeats=(), stop_milestone=None,
         probe=1, input_from_menu=False, gui_errors=False):
     """saved: settings left as None take launcher.json's choices (settings_env).
@@ -619,15 +627,15 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("MSAA must be 1, 2, 4 or 8")
     if sharpen is not None and sharpen not in ("off", "low", "medium", "high"):
         raise ValueError("Sharpen must be off, low, medium or high")
-    if lighting is not None and lighting not in ("original", "per-pixel"):
-        raise ValueError("Lighting must be original or per-pixel")
+    if lighting is not None and lighting not in ("original", "realistic"):
+        raise ValueError("Lighting must be original or realistic")
     if fps is not None and fps not in (60, 120, 180, 240):
         raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
     cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, resolution=resolution,
                surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
-               dump_textures=dump_textures, lighting=lighting, fps=fps,
+               dump_textures=dump_textures, lighting=lighting, fps=fps, aniso=aniso,
                ui_upscale=ui_upscale, menu_categories=menu_categories)
     env = os.environ.copy()
     # Direct3D 12 is a choice of SDL_GPU's driver, set for this child only.
@@ -835,10 +843,13 @@ if __name__ == "__main__":
                         help="Apply SMAA Ultra after MSAA resolve")
     parser.add_argument("--sharpen", choices=("off", "low", "medium", "high"),
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
-    # Shortcuts made for older builds still pass --ao; it is ignored.
+    # Shortcuts made for older builds: --ao is ignored and per-pixel lighting is Original, as in saved settings.
     parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None, help=argparse.SUPPRESS)
-    parser.add_argument("--lighting", choices=("original", "per-pixel"),
-                        help="Lights characters and stages per pixel instead of per vertex")
+    parser.add_argument("--lighting", choices=("original", "realistic"),
+                        type=lambda value: "original" if value == "per-pixel" else value,
+                        help="Realistic lights characters and stages per pixel with smooth normals and realistic shading")
+    parser.add_argument("--aniso", action=argparse.BooleanOptionalAction, default=None,
+                        help="Apply 16x anisotropic filtering to 3D textures")
     parser.add_argument("--ui-upscale", action=argparse.BooleanOptionalAction, default=None,
                         help="Redraw menus, fonts and the HUD larger with xBRZ")
     parser.add_argument("--menu-categories", action=argparse.BooleanOptionalAction, default=None,
@@ -920,7 +931,7 @@ if __name__ == "__main__":
                                   else args.vulkan is None and saved.get("d3d12")),
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
                              args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
-                             swimsuits=args.swimsuits, ui_upscale=args.ui_upscale,
+                             swimsuits=args.swimsuits, aniso=args.aniso, ui_upscale=args.ui_upscale,
                              menu_categories=args.menu_categories, game=game,
                              analog_repeats=args.input_analog_pulse_every, stop_milestone=args.stop_on_milestone,
                              probe=args.probe, input_from_menu=args.input_from_menu, gui_errors=gui_errors))

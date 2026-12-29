@@ -97,7 +97,9 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
 {
     // Whatever this draw evicts itself leaves the result stale for later passes.
     out.generation = resource_generation;
-    out.per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
+    // Read before their use: a change during the draw also leaves it stale.
+    out.lighting_mode = recomp_d3d_draw_lighting_mode();
+    out.anisotropy = recomp_d3d_draw_anisotropy();
     out.host_texture = false;
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
     out.pipeline = lookupDrawPipeline(presenter, draw.fvf, &draw, false,
@@ -150,13 +152,14 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     out.views[2] = bump;
     out.views[3] = volume ? texture : nullptr;
 
+    const uint32_t aniso = recompD3dDrawAnisotropy(draw, out.layout.pretransformed, out.anisotropy);
     // Bind each before the next lookup, which may evict it from the cache.
     out.samplers[0] = draw.four_tap_filter || draw.has_alpha_mask ||
             (draw.program_count && (!draw.address_u || !draw.address_v))
         ? presenter->filter_sampler
         : lookupDrawSampler(presenter, draw.address_u, draw.address_v,
             draw.point_min_filter, draw.point_mag_filter, draw.point_mip_filter,
-            draw.mip_lod_bias, volume ? draw.address_w : 1u);
+            draw.mip_lod_bias, volume ? draw.address_w : 1u, aniso);
     if (out.samplers[0] == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     bindSampler(presenter, 0u, out.samplers[0]);
     out.samplers[1] = draw.program_alpha_mask ? presenter->program_mask_sampler
@@ -164,7 +167,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             || draw.projected_stage_count != 0u
         ? lookupDrawSampler(presenter, draw.reflection_address_u,
             draw.reflection_address_v, false, false, draw.reflection_point_mip_filter,
-            draw.reflection_mip_lod_bias)
+            draw.reflection_mip_lod_bias, 1u, aniso)
         : presenter->filter_sampler;
     if (out.samplers[1] == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     bindSampler(presenter, 1u, out.samplers[1]);
@@ -172,8 +175,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     if (draw.bump_env || draw.reflection_stage2 || draw.projected_stage_count != 0u) {
         out.samplers[2] = draw.reflection_stage2 || draw.projected_stage_count != 0u
             ? lookupDrawSampler(presenter, draw.reflection_stage2_address_u, draw.reflection_stage2_address_v,
-                false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias)
-            : lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v, false, false, false, 0.0f);
+                false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias, 1u, aniso)
+            : lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v, false, false, false, 0.0f, 1u, aniso);
         if (out.samplers[2] == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
         bindSampler(presenter, 2u, out.samplers[2]);
     }
@@ -325,25 +328,29 @@ RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-/* Puts draw's vertices and indices in their rings, or finds where an earlier
-   pass left the packet's own. */
+/* Puts draw's vertices, with smooth normals under Realistic lighting, and
+   indices in their rings, or finds where an earlier pass left the packet's own. */
 RecompD3dPresenterError uploadDrawGeometry(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
-    ReplayDraw *record, UINT index_count, UINT &vertex_offset, UINT &index_offset)
+    const RecompD3dVertexLayout &layout, ReplayDraw *record, UINT index_count, UINT &vertex_offset, UINT &index_offset)
 {
     const bool packet_vertices = record != nullptr && presenter->replay_geometry;
-    if (packet_vertices && record->vertex_epoch != 0u && record->vertex_epoch == presenter->vertex_epoch) {
+    const bool smooth_normals = recomp_d3d_draw_smooth_normals();
+    if (packet_vertices && record->vertex_epoch != 0u && record->vertex_epoch == presenter->vertex_epoch &&
+        record->smooth_normals == smooth_normals) {
         ++presenter->draw_counts.geometry_hits;
         vertex_offset = record->vertex_offset;
     } else {
+        const RecompSmoothNormalsResult vertices = presenter->smooth_normals.lookup(draw, layout, smooth_normals);
         if (!uploadRing(presenter, &presenter->draw_vertex_buffer, presenter->draw_vertex_capacity,
-                presenter->draw_vertex_used, presenter->vertex_epoch, draw.vertex_bytes,
+                presenter->draw_vertex_used, presenter->vertex_epoch, vertices.bytes,
                 draw.vertex_stride * draw.vertex_count, kVertexRingMinBytes, D3D11_BIND_VERTEX_BUFFER,
-                vertex_offset)) {
+                vertex_offset, vertices.skip, vertices.size)) {
             return RECOMP_D3D_PRESENTER_HOST_FAILURE;
         }
         if (packet_vertices) {
             record->vertex_offset = vertex_offset;
             record->vertex_epoch = presenter->vertex_epoch;
+            record->smooth_normals = smooth_normals;
         }
     }
     // Interpolated copies draw with the packet's own indices.
@@ -378,7 +385,8 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     ResolvedDraw &resolved = record != nullptr ? record->resolved : presenter->unrecorded_draw;
     const auto holds = [&] {
         return resolved.valid && resolved.generation == resource_generation &&
-            resolved.per_pixel_lighting == recomp_d3d_draw_per_pixel_lighting();
+            resolved.lighting_mode == recomp_d3d_draw_lighting_mode() &&
+            resolved.anisotropy == recomp_d3d_draw_anisotropy();
     };
     bool hit = holds();
     // What an earlier pass resolved passed validation then; an interpolated copy has new vertices.
@@ -418,7 +426,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     const UINT index_count = draw.primitive_type == 7u ? draw.triangle_count * 3u : draw.index_count;
     UINT vertex_offset = 0u, index_offset = 0u;
     const RecompD3dPresenterError geometry_result =
-        uploadDrawGeometry(presenter, draw, record, index_count, vertex_offset, index_offset);
+        uploadDrawGeometry(presenter, draw, resolved.layout, record, index_count, vertex_offset, index_offset);
     if (geometry_result != RECOMP_D3D_PRESENTER_OK) return geometry_result;
     const RecompD3dPresenterError constant_result =
         bindReplayConstants(presenter, draw, resolved, record, hit, geometry_line);

@@ -129,11 +129,23 @@ window is resizable and fits the picture the same way. MSAA resolves before
 SMAA, and gamma applies last; **Sharpening** adds AMD FidelityFX CAS after
 anti-aliasing, from **Off** through **Low**, **Medium** and **High**
 (`--sharpen off|low|medium|high`, or `RECOMP_D3D_SHARPEN=0`, `0.3`, `0.6` or
-`1`). **Lighting:
-Per-pixel** (`--lighting per-pixel`, `RECOMP_D3D_LIGHTING=per-pixel`) evaluates
-the game's fixed-function lights for each pixel instead of each vertex, so
-point lights and highlights fall between vertices; it changes the authentic
-look and is off by default. The launcher, PC SETTINGS and `run_game.py` stop
+`1`). **Lighting: Realistic** (`--lighting realistic`,
+`RECOMP_D3D_LIGHTING=realistic`) evaluates the game's fixed-function lights for
+each pixel instead of each vertex, so point lights and highlights fall between
+vertices, and adds area-weighted smooth normals
+(`RECOMP_D3D_SMOOTH_NORMALS=1` enables them independently), hemisphere ambient
+fill, and local-viewer GGX microfacet specular. It alters the authentic Xbox
+look and the default is **Original**; an older `per-pixel` choice loads as
+**Original**. **Texture Filtering:
+16x** (`--aniso`, `RECOMP_D3D_ANISOTROPY=1`) enables 16x anisotropic filtering
+on 3D draws (with linear mip filtering) to sharpen floors at oblique angles.
+
+The saved lighting choices follow `tools/launcher_settings_schema.json`, in PC
+SETTINGS index order; `tools/test_launcher_schema.py` checks the launchers,
+`run_game.py` and `pc_settings_store.cpp` against it. An older numeric
+anisotropy level of 2 or more loads as 16x.
+
+The launcher, PC SETTINGS and `run_game.py` stop
 MSAA at 8x, the most NVIDIA and AMD GPUs offer. Set on the runner itself,
 `RECOMP_D3D_MSAA=16` or `32` still asks Direct3D 11 for more on a GPU that has
 it, until a graphics row changes in PC SETTINGS. A count the GPU lacks falls

@@ -215,7 +215,7 @@ def fallbacks():
 def parse_windows():
     text = source("launcher.cs")
     arrays = {name: [literal(v) for v in split(block(text, rf"\[\] {name} = \{{"))]
-              for name in ("Heights", "Samples", "Screens", "Sharpens", "Dumps", "DisplayModes", "FpsValues", "Games",
+              for name in ("Heights", "Samples", "Screens", "Sharpens", "Lightings", "Dumps", "DisplayModes", "FpsValues", "Games",
                            "VoiceChats", "TextChats")}
     keyed = dict(re.findall(r'\{ "(\w+)", (\w+) \}', block(text, r"foreach \(var pair in new Dictionary<string, Row> \{")))
     rows = {}
@@ -272,7 +272,7 @@ def parse_windows():
         "saved": set(re.findall(r'merged\["(\w+)"\] =', text)),
         "fallbacks": re.findall(r'\b(?:Bool|Int|Str)\(\w+, "(\w+)", ([^()]*?)\)', text),
         "arrays": {"height": arrays["Heights"], "msaa": arrays["Samples"], "screen": arrays["Screens"],
-                   "sharpen": arrays["Sharpens"], "textureDump": arrays["Dumps"],
+                   "sharpen": arrays["Sharpens"], "lighting": arrays["Lightings"], "textureDump": arrays["Dumps"],
                    "displayMode": arrays["DisplayModes"], "fps": arrays["FpsValues"], "game": arrays["Games"],
                    "voiceChat": arrays["VoiceChats"], "textChat": arrays["TextChats"]},
         "serialize": serialize,
@@ -283,7 +283,7 @@ def parse_windows():
 def parse_macos():
     text = source("launcher_macos.swift")
     arrays = {name: [literal(v) for v in split(block(text, rf"\blet {name} = \["))]
-              for name in ("heights", "samples", "screens", "sharpens", "dumps", "displayModes", "fpsValues", "games",
+              for name in ("heights", "samples", "screens", "sharpens", "lightings", "dumps", "displayModes", "fpsValues", "games",
                            "voiceChats", "textChats")}
     keyed = dict(re.findall(r'"(\w+)": (\w+)', block(text, r"let schemaRows: \[String: Row\] = \[")))
     rows = {}
@@ -346,7 +346,7 @@ def parse_macos():
         "saved": set(re.findall(r'"(\w+)": ', chosen)) | set(re.findall(r'chosen\["(\w+)"\] =', chosen)),
         "fallbacks": found,
         "arrays": {"height": arrays["heights"], "msaa": arrays["samples"], "screen": arrays["screens"],
-                   "sharpen": arrays["sharpens"], "textureDump": arrays["dumps"],
+                   "sharpen": arrays["sharpens"], "lighting": arrays["lightings"], "textureDump": arrays["dumps"],
                    "displayMode": arrays["displayModes"], "fps": arrays["fpsValues"], "game": arrays["games"],
                    "voiceChat": arrays["voiceChats"], "textChat": arrays["textChats"]},
         "serialize": serialize,
@@ -357,7 +357,7 @@ def parse_macos():
 def parse_linux():
     text = source("launcher_sdl.cpp")
     arrays = {name: [literal(v) for v in split(block(text, rf"\b{name}\[\] = \{{"))]
-              for name in ("kHeights", "kSamples", "kScreens", "kSharpens", "kDumps", "kDisplayModes", "kFpsValues",
+              for name in ("kHeights", "kSamples", "kScreens", "kSharpens", "kLightings", "kLightingLabels", "kDumps", "kDisplayModes", "kFpsValues",
                            "kGames", "kGameLabels", "kSharpenLabels", "kDumpLabels", "kDisplayLabels",
                            "kHitVoiceLabels", "kKeyboardPortLabels", "kVoiceChats", "kVoiceChatLabels",
                            "kTextChats", "kTextChatLabels")}
@@ -435,7 +435,7 @@ def parse_linux():
         "saved": set(re.findall(r'\bput\("(\w+)"', text)),
         "fallbacks": re.findall(r'\bentry(?:Bool|Int|Str)\(entries, "(\w+)", ([^()]*?)\)', text),
         "arrays": {"height": arrays["kHeights"], "msaa": arrays["kSamples"], "screen": arrays["kScreens"],
-                   "sharpen": arrays["kSharpens"], "textureDump": arrays["kDumps"],
+                   "sharpen": arrays["kSharpens"], "lighting": arrays["kLightings"], "textureDump": arrays["kDumps"],
                    "displayMode": arrays["kDisplayModes"], "fps": arrays["kFpsValues"], "game": arrays["kGames"],
                    "voiceChat": arrays["kVoiceChats"], "textChat": arrays["kTextChats"]},
         "serialize": serialize,
@@ -544,6 +544,12 @@ class SchemaTest(unittest.TestCase):
                 initial = re.search(rf"\b{field} = ([^;]+);", struct)
                 self.assertEqual(literal(initial.group(1)), fallbacks()[key])
 
+    def test_pc_settings_store_agrees_with_the_schema(self):
+        text = (ROOT / "recomp-runtime/pc_settings_store.cpp").read_text(encoding="utf-8")
+        for name, key in (("LIGHTINGS", "lighting"),):
+            with self.subTest(key):
+                self.assertEqual(strings(block(text, rf"\*{name}\[\] = \{{")), values(key))
+
     def test_run_game_agrees_with_the_schema(self):
         text = source("run_game.py")
         read = set(re.findall(r'_launcher_json\(\)\.get\("(\w+)"', text))
@@ -557,11 +563,11 @@ class SchemaTest(unittest.TestCase):
             options = {"height": "resolution", "textureDump": "dump_textures",
                        "skipIntro": "skip_intro", "unlockAll": "unlock_all", "freeCamera": "free_camera",
                        "randomCpuCostumes": "random_cpu_costumes", "uiUpscale": "ui_upscale",
-                       "menuCategories": "menu_categories"}
+                       "menuCategories": "menu_categories", "anisotropy": "aniso"}
             # run_game.py passes these on; the runner reads the rest of launcher.json itself.
             for key in ("game", "height", "msaa", "sharpen", "lighting", "fps", "textureDump",
                         "smaa", "vrr", "skipIntro", "surround", "unlockAll", "vulkan", "freeCamera",
-                        "randomCpuCostumes", "uiUpscale", "menuCategories"):
+                        "randomCpuCostumes", "uiUpscale", "menuCategories", "anisotropy"):
                 for value in values(key):
                     with self.subTest(key, value=value):
                         (Path(folder) / "private/launcher.json").write_text(json.dumps({key: value}))
