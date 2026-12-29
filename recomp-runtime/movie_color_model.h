@@ -27,6 +27,13 @@ bool recomp_movie_color_convert(
     const int16_t *color_table, size_t table_entries,
     uint8_t *destination, size_t destination_bytes, size_t destination_pitch);
 
+/* BT.601 in pl_mpeg's 16.16 fixed point, bit for bit, to opaque BGRA. Planes,
+   destination and rejections are as above, odd last rows and columns included
+   (plm_frame_to_bgra leaves those unwritten). */
+bool recomp_movie_color_bt601(
+    const RecompMoviePlane planes[3], uint32_t width, uint32_t height,
+    uint8_t *destination, size_t destination_bytes, size_t destination_pitch);
+
 /* Fills the table Sofdec's mwPlyFxCnvFrmARGB8888 converts with. */
 void recomp_movie_color_sofdec_table(int16_t table[RECOMP_MOVIE_COLOR_TABLE_ENTRIES]);
 
