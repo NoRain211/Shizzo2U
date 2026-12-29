@@ -37,7 +37,7 @@ static inline double recomp_expm1(double x) { return expm1(x); }
 #endif
 #endif
 
-static inline uint32_t BSWAP32(uint32_t value)
+static RECOMP_ALWAYS_INLINE uint32_t BSWAP32(uint32_t value)
 {
     return (value >> 24) | ((value >> 8) & 0x0000ff00u) |
            ((value << 8) & 0x00ff0000u) | (value << 24);
@@ -303,7 +303,7 @@ static inline double recomp_fprem(double a, double b, int nearest)
  * bits. Used by the x87 float-compare idiom `fnstsw ax; test ah, mask; jp/jnp`,
  * which is how all pre-SSE code branches on a float comparison.
  * Ported from the lifter's own runtime template. */
-static inline int recomp_parity8(uint32_t x)
+static RECOMP_ALWAYS_INLINE int recomp_parity8(uint32_t x)
 {
     x &= 0xFFu; x ^= x >> 4; x ^= x >> 2; x ^= x >> 1;
     return (int)(~x & 1u);   /* 1 = even parity (PF set) */
@@ -435,31 +435,31 @@ static inline void recomp_frstor(uint32_t address, int short_env) {
     }
 }
 
-static inline uint32_t ROL32(uint32_t value, unsigned int count)
+static RECOMP_ALWAYS_INLINE uint32_t ROL32(uint32_t value, unsigned int count)
 {
     count &= 31u;
     return count == 0u ? value : (value << count) | (value >> (32u - count));
 }
 
-static inline uint32_t ROR32(uint32_t value, unsigned int count)
+static RECOMP_ALWAYS_INLINE uint32_t ROR32(uint32_t value, unsigned int count)
 {
     count &= 31u;
     return count == 0u ? value : (value >> count) | (value << (32u - count));
 }
 
-static inline uint8_t ROL8(uint8_t value, int count)
+static RECOMP_ALWAYS_INLINE uint8_t ROL8(uint8_t value, int count)
 {
     count = (count & 31) % 8;
     return count ? (uint8_t)((value << count) | (value >> (8 - count))) : value;
 }
 
-static inline uint8_t ROR8(uint8_t value, int count)
+static RECOMP_ALWAYS_INLINE uint8_t ROR8(uint8_t value, int count)
 {
     count = (count & 31) % 8;
     return count ? (uint8_t)((value >> count) | (value << (8 - count))) : value;
 }
 
-static inline uint16_t ROR16(uint16_t value, int count)
+static RECOMP_ALWAYS_INLINE uint16_t ROR16(uint16_t value, int count)
 {
     count = (count & 31) % 16;
     return count ? (uint16_t)((value >> count) | (value << (16 - count))) : value;
@@ -557,7 +557,7 @@ static inline RecompXmm recomp_xmm_mem(uint32_t address)
     return value;
 }
 
-static inline RecompXmm XMM_ZERO(void)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_ZERO(void)
 {
     RecompXmm value;
 
@@ -569,7 +569,7 @@ static inline RecompXmm XMM_ZERO(void)
 }
 
 /* MOVSS from memory zeroes bits 127:32; MOVSS between registers does not. */
-static inline RecompXmm XMM_SCALAR(float lane0)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_SCALAR(float lane0)
 {
     RecompXmm value = XMM_ZERO();
 
@@ -577,7 +577,7 @@ static inline RecompXmm XMM_SCALAR(float lane0)
     return value;
 }
 
-static inline RecompXmm XMM_SCALAR_BITS(uint32_t lane0)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_SCALAR_BITS(uint32_t lane0)
 {
     RecompXmm value = XMM_ZERO();
 
@@ -585,7 +585,7 @@ static inline RecompXmm XMM_SCALAR_BITS(uint32_t lane0)
     return value;
 }
 
-static inline RecompXmm XMM_SCALAR_DOUBLE(double lane0)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_SCALAR_DOUBLE(double lane0)
 {
     RecompXmm value = XMM_ZERO();
 
@@ -594,12 +594,12 @@ static inline RecompXmm XMM_SCALAR_DOUBLE(double lane0)
 }
 
 #if RECOMP_HOST_X86
-static inline __m128 recomp_xmm_to_native(RecompXmm value)
+static RECOMP_ALWAYS_INLINE __m128 recomp_xmm_to_native(RecompXmm value)
 {
     return _mm_loadu_ps(value.f);
 }
 
-static inline RecompXmm recomp_xmm_from_native(__m128 value)
+static RECOMP_ALWAYS_INLINE RecompXmm recomp_xmm_from_native(__m128 value)
 {
     RecompXmm r;
 
@@ -608,7 +608,7 @@ static inline RecompXmm recomp_xmm_from_native(__m128 value)
 }
 
 #define RECOMP_XMM_BINOP(name, intrinsic) \
-    static inline RecompXmm name(RecompXmm a, RecompXmm b) \
+    static RECOMP_ALWAYS_INLINE RecompXmm name(RecompXmm a, RecompXmm b) \
     { \
         return recomp_xmm_from_native( \
             intrinsic(recomp_xmm_to_native(a), recomp_xmm_to_native(b))); \
@@ -639,7 +639,7 @@ RECOMP_XMM_BINOP(XMM_MOVE_HIGH_TO_LOW, _mm_movehl_ps)
 
 /* CMPPS/CMPSS immediate: 0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE,
    7 ORD. The negated forms are true when either side is NaN. */
-static inline RecompXmm XMM_CMP_PRED(RecompXmm a, RecompXmm b, int predicate)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_CMP_PRED(RecompXmm a, RecompXmm b, int predicate)
 {
     const __m128 va = recomp_xmm_to_native(a);
     const __m128 vb = recomp_xmm_to_native(b);
@@ -665,13 +665,13 @@ static inline RecompXmm XMM_CMP_PRED(RecompXmm a, RecompXmm b, int predicate)
     recomp_xmm_from_native(_mm_shuffle_ps( \
         recomp_xmm_to_native(a), recomp_xmm_to_native(b), (imm)))
 
-static inline uint32_t XMM_MOVEMASK(RecompXmm a)
+static RECOMP_ALWAYS_INLINE uint32_t XMM_MOVEMASK(RecompXmm a)
 {
     return (uint32_t)_mm_movemask_ps(recomp_xmm_to_native(a));
 }
 #else
 #define RECOMP_XMM_LANEWISE(name, expression) \
-    static inline RecompXmm name(RecompXmm a, RecompXmm b) \
+    static RECOMP_ALWAYS_INLINE RecompXmm name(RecompXmm a, RecompXmm b) \
     { \
         RecompXmm r; \
         int i; \
@@ -699,7 +699,7 @@ RECOMP_XMM_LANEWISE(XMM_CMP_NEQ, r.u[i] = a.f[i] != b.f[i] ? 0xffffffffu : 0u)
 
 /* CMPPS/CMPSS immediate: 0 EQ, 1 LT, 2 LE, 3 UNORD, 4 NEQ, 5 NLT, 6 NLE,
    7 ORD. The negated forms are true when either side is NaN. */
-static inline int recomp_cmp_pred(float a, float b, int predicate)
+static RECOMP_ALWAYS_INLINE int recomp_cmp_pred(float a, float b, int predicate)
 {
     switch (predicate & 7) {
     case 0: return a == b;
@@ -713,7 +713,7 @@ static inline int recomp_cmp_pred(float a, float b, int predicate)
     }
 }
 
-static inline RecompXmm XMM_CMP_PRED(RecompXmm a, RecompXmm b, int predicate)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_CMP_PRED(RecompXmm a, RecompXmm b, int predicate)
 {
     RecompXmm r;
 
@@ -723,7 +723,7 @@ static inline RecompXmm XMM_CMP_PRED(RecompXmm a, RecompXmm b, int predicate)
     return r;
 }
 
-static inline RecompXmm recomp_xmm_shuffle(RecompXmm a, RecompXmm b, unsigned imm)
+static RECOMP_ALWAYS_INLINE RecompXmm recomp_xmm_shuffle(RecompXmm a, RecompXmm b, unsigned imm)
 {
     RecompXmm r;
 
@@ -736,7 +736,7 @@ static inline RecompXmm recomp_xmm_shuffle(RecompXmm a, RecompXmm b, unsigned im
 
 #define XMM_SHUFFLE(a, b, imm) recomp_xmm_shuffle((a), (b), (unsigned)(imm))
 
-static inline RecompXmm XMM_UNPACK_LOW(RecompXmm a, RecompXmm b)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_UNPACK_LOW(RecompXmm a, RecompXmm b)
 {
     RecompXmm r;
 
@@ -747,7 +747,7 @@ static inline RecompXmm XMM_UNPACK_LOW(RecompXmm a, RecompXmm b)
     return r;
 }
 
-static inline RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b)
 {
     RecompXmm r;
 
@@ -759,7 +759,7 @@ static inline RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b)
 }
 
 /* MOVLHPS: destination high half takes the source low half. */
-static inline RecompXmm XMM_MOVE_LOW_TO_HIGH(RecompXmm a, RecompXmm b)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_MOVE_LOW_TO_HIGH(RecompXmm a, RecompXmm b)
 {
     RecompXmm r = a;
 
@@ -769,7 +769,7 @@ static inline RecompXmm XMM_MOVE_LOW_TO_HIGH(RecompXmm a, RecompXmm b)
 }
 
 /* MOVHLPS: destination low half takes the source high half. */
-static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b)
+static RECOMP_ALWAYS_INLINE RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b)
 {
     RecompXmm r = a;
 
@@ -778,7 +778,7 @@ static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b)
     return r;
 }
 
-static inline uint32_t XMM_MOVEMASK(RecompXmm a)
+static RECOMP_ALWAYS_INLINE uint32_t XMM_MOVEMASK(RecompXmm a)
 {
     return ((a.u[0] >> 31) & 1u) | ((a.u[1] >> 30) & 2u) |
            ((a.u[2] >> 29) & 4u) | ((a.u[3] >> 28) & 8u);
@@ -788,13 +788,13 @@ static inline uint32_t XMM_MOVEMASK(RecompXmm a)
 #if RECOMP_HOST_X86
 /* CVTSS2SI rounds under MXCSR (host default: nearest); CVTTSS2SI chops.
    Out of range and NaN give the integer indefinite 0x80000000. */
-static inline int32_t MMX_CVT_F2I(float v, int truncate)
+static RECOMP_ALWAYS_INLINE int32_t MMX_CVT_F2I(float v, int truncate)
 {
     return truncate ? _mm_cvttss_si32(_mm_set_ss(v))
                     : _mm_cvtss_si32(_mm_set_ss(v));
 }
 #else
-static inline int32_t MMX_CVT_F2I(float v, int truncate)
+static RECOMP_ALWAYS_INLINE int32_t MMX_CVT_F2I(float v, int truncate)
 {
     /* The default MXCSR rounds to nearest even, as lrintf does under the
        host default rounding mode. */
@@ -1137,12 +1137,12 @@ static inline RecompMmx MMX_MEM(uint32_t address)
     (*recomp_memory_u64((uint32_t)(address)) = (reg).q)
 
 #if RECOMP_HOST_X86
-static inline __m128i recomp_mmx_vector(RecompMmx value)
+static RECOMP_ALWAYS_INLINE __m128i recomp_mmx_vector(RecompMmx value)
 {
     return _mm_cvtsi64_si128((int64_t)value.q);
 }
 
-static inline RecompMmx recomp_mmx_low(__m128i value)
+static RECOMP_ALWAYS_INLINE RecompMmx recomp_mmx_low(__m128i value)
 {
     RecompMmx result;
     result.q = (uint64_t)_mm_cvtsi128_si64(value);
@@ -1150,7 +1150,7 @@ static inline RecompMmx recomp_mmx_low(__m128i value)
 }
 
 #define RECOMP_MMX_BINOP(name, intrinsic) \
-    static inline RecompMmx name(RecompMmx a, RecompMmx b) \
+    static RECOMP_ALWAYS_INLINE RecompMmx name(RecompMmx a, RecompMmx b) \
     { \
         return recomp_mmx_low(intrinsic(recomp_mmx_vector(a), recomp_mmx_vector(b))); \
     }
@@ -1180,7 +1180,7 @@ RECOMP_MMX_BINOP(MMX_PUNPCKLDQ, _mm_unpacklo_epi32)
 
 /* SSE2 variable shifts take the full unsigned count from the low 64 bits. */
 #define RECOMP_MMX_SHIFT(name, intrinsic) \
-    static inline RecompMmx name(RecompMmx a, uint64_t count) \
+    static RECOMP_ALWAYS_INLINE RecompMmx name(RecompMmx a, uint64_t count) \
     { \
         return recomp_mmx_low(intrinsic(recomp_mmx_vector(a), \
             _mm_cvtsi64_si128((int64_t)count))); \
@@ -1195,39 +1195,39 @@ RECOMP_MMX_SHIFT(MMX_PSLLQ, _mm_sll_epi64)
 RECOMP_MMX_SHIFT(MMX_PSRLQ, _mm_srl_epi64)
 RECOMP_MMX_SHIFT(MMX_PSRLW, _mm_srl_epi16)
 
-static inline RecompMmx MMX_PUNPCKHWD(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PUNPCKHWD(RecompMmx a, RecompMmx b)
 {
     return recomp_mmx_low(_mm_srli_si128(
         _mm_unpacklo_epi16(recomp_mmx_vector(a), recomp_mmx_vector(b)), 8));
 }
 
-static inline RecompMmx MMX_PUNPCKHBW(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PUNPCKHBW(RecompMmx a, RecompMmx b)
 {
     return recomp_mmx_low(_mm_srli_si128(
         _mm_unpacklo_epi8(recomp_mmx_vector(a), recomp_mmx_vector(b)), 8));
 }
 
-static inline RecompMmx MMX_PUNPCKHDQ(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PUNPCKHDQ(RecompMmx a, RecompMmx b)
 {
     return recomp_mmx_low(_mm_srli_si128(
         _mm_unpacklo_epi32(recomp_mmx_vector(a), recomp_mmx_vector(b)), 8));
 }
 
-static inline RecompMmx MMX_PACKSSWB(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PACKSSWB(RecompMmx a, RecompMmx b)
 {
     return recomp_mmx_low(_mm_packs_epi16(
         _mm_unpacklo_epi64(recomp_mmx_vector(a), recomp_mmx_vector(b)),
         _mm_setzero_si128()));
 }
 
-static inline RecompMmx MMX_PACKUSWB(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PACKUSWB(RecompMmx a, RecompMmx b)
 {
     return recomp_mmx_low(_mm_packus_epi16(
         _mm_unpacklo_epi64(recomp_mmx_vector(a), recomp_mmx_vector(b)),
         _mm_setzero_si128()));
 }
 
-static inline RecompMmx MMX_PACKSSDW(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PACKSSDW(RecompMmx a, RecompMmx b)
 {
     return recomp_mmx_low(_mm_packs_epi32(
         _mm_unpacklo_epi64(recomp_mmx_vector(a), recomp_mmx_vector(b)),
@@ -1251,7 +1251,7 @@ static inline uint8_t recomp_saturate_u8(int32_t v)
 }
 
 #define RECOMP_MMX_LANES(name, field, count, expr) \
-    static inline RecompMmx name(RecompMmx a, RecompMmx b) \
+    static RECOMP_ALWAYS_INLINE RecompMmx name(RecompMmx a, RecompMmx b) \
     { \
         RecompMmx r; \
         for (int i = 0; i < (count); ++i) r.field[i] = (expr); \
@@ -1301,7 +1301,7 @@ static inline RecompMmx MMX_PXOR(RecompMmx a, RecompMmx b)
 
 /* Interleave the low (half = 0) or high (half = 1) lanes of a and b. */
 #define RECOMP_MMX_UNPACK(name, field, count, half) \
-    static inline RecompMmx name(RecompMmx a, RecompMmx b) \
+    static RECOMP_ALWAYS_INLINE RecompMmx name(RecompMmx a, RecompMmx b) \
     { \
         RecompMmx r; \
         for (int i = 0; i < (count) / 2; ++i) { \
@@ -1321,7 +1321,7 @@ RECOMP_MMX_UNPACK(MMX_PUNPCKHDQ, ud, 2, 1)
 /* Counts above the lane width clear logical shifts and fill arithmetic ones
    with the sign. */
 #define RECOMP_MMX_SHIFT(name, field, count, bits, expr) \
-    static inline RecompMmx name(RecompMmx a, uint64_t n) \
+    static RECOMP_ALWAYS_INLINE RecompMmx name(RecompMmx a, uint64_t n) \
     { \
         RecompMmx r; \
         for (int i = 0; i < (count); ++i) r.field[i] = n > (bits) - 1u ? 0u : (expr); \
@@ -1363,7 +1363,7 @@ static inline RecompMmx MMX_PSRAD(RecompMmx a, uint64_t count)
     return r;
 }
 
-static inline RecompMmx MMX_PACKSSWB(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PACKSSWB(RecompMmx a, RecompMmx b)
 {
     RecompMmx r;
 
@@ -1374,7 +1374,7 @@ static inline RecompMmx MMX_PACKSSWB(RecompMmx a, RecompMmx b)
     return r;
 }
 
-static inline RecompMmx MMX_PACKUSWB(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PACKUSWB(RecompMmx a, RecompMmx b)
 {
     RecompMmx r;
 
@@ -1385,7 +1385,7 @@ static inline RecompMmx MMX_PACKUSWB(RecompMmx a, RecompMmx b)
     return r;
 }
 
-static inline RecompMmx MMX_PACKSSDW(RecompMmx a, RecompMmx b)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PACKSSDW(RecompMmx a, RecompMmx b)
 {
     RecompMmx r;
 
@@ -1397,14 +1397,14 @@ static inline RecompMmx MMX_PACKSSDW(RecompMmx a, RecompMmx b)
 }
 #endif
 
-static inline RecompMmx MMX_FROM32(uint32_t value)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_FROM32(uint32_t value)
 {
     RecompMmx result;
     result.q = value;
     return result;
 }
 
-static inline RecompMmx MMX_FROM_PS(float low, float high, int truncate)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_FROM_PS(float low, float high, int truncate)
 {
     RecompMmx result;
     result.d[0] = MMX_CVT_F2I(low, truncate);
@@ -1412,7 +1412,7 @@ static inline RecompMmx MMX_FROM_PS(float low, float high, int truncate)
     return result;
 }
 
-static inline RecompMmx MMX_PSHUFW(RecompMmx value, uint32_t imm)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PSHUFW(RecompMmx value, uint32_t imm)
 {
     RecompMmx result;
     for (unsigned lane = 0u; lane < 4u; ++lane) {
@@ -1421,13 +1421,13 @@ static inline RecompMmx MMX_PSHUFW(RecompMmx value, uint32_t imm)
     return result;
 }
 
-static inline RecompMmx MMX_PINSRW(RecompMmx value, uint32_t word, uint32_t imm)
+static RECOMP_ALWAYS_INLINE RecompMmx MMX_PINSRW(RecompMmx value, uint32_t word, uint32_t imm)
 {
     value.uw[imm & 3u] = (uint16_t)word;
     return value;
 }
 
-static inline uint32_t MMX_PMOVMSKB(RecompMmx value)
+static RECOMP_ALWAYS_INLINE uint32_t MMX_PMOVMSKB(RecompMmx value)
 {
 #if RECOMP_HOST_X86
     return (uint32_t)_mm_movemask_epi8(recomp_mmx_vector(value));
@@ -1438,7 +1438,7 @@ static inline uint32_t MMX_PMOVMSKB(RecompMmx value)
 #endif
 }
 
-static inline uint32_t MMX_PEXTRW(RecompMmx a, uint32_t imm)
+static RECOMP_ALWAYS_INLINE uint32_t MMX_PEXTRW(RecompMmx a, uint32_t imm)
 {
     return a.uw[imm & 3u];
 }

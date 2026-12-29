@@ -333,17 +333,26 @@ extern uint32_t recomp_last_dispatch_address;
    rounds every arithmetic result to float precision while keeping the double
    exponent range. Shared by generated code (recomp_types.h) and hand-decompiled
    game routines (game_decomp.h). */
-static inline double recomp_fp_round24(double x)
+static inline double recomp_fp_round24_wide(double x)
 {
-    double ax = fabs(x);
     int e;
 
-    if ((ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38) ||
-        ax == 0.0 || x != x || ax == INFINITY) {
+    if (x == 0.0 || x != x || fabs(x) == INFINITY) {
         return (double)(float)x;
     }
     x = frexp(x, &e);
     return ldexp((double)(float)x, e);
+}
+
+/* Inline at each site for the float range; the rest is rare. */
+static RECOMP_ALWAYS_INLINE double recomp_fp_round24(double x)
+{
+    const double ax = fabs(x);
+
+    if (RECOMP_LIKELY(ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38)) {
+        return (double)(float)x;
+    }
+    return recomp_fp_round24_wide(x);
 }
 
 #ifdef __cplusplus
