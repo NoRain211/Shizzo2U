@@ -605,6 +605,37 @@ static void test_keys(void)
     CHECK(!recomp_mod_key("C:\\Game\\disc", "C:\\Game\\disc\\.recomp-storage\\partition1\\save.dat", key, sizeof key));
 }
 
+/* Workers share the costume hashing; each file must still get its own hash. */
+static void test_costume_hashes(const char *root)
+{
+    enum { FILES = 60 };
+    char dir[768], disc[768], mods[768], path[768], key[64];
+    snprintf(dir, sizeof dir, "%s/hashes", root);
+    snprintf(disc, sizeof disc, "%s/disc", dir);
+    snprintf(mods, sizeof mods, "%s/mods", dir);
+    make_dir(dir); make_dir(disc); make_dir(mods);
+    uint8_t data[FILES * 700u];
+    memset(data, 0x5a, sizeof data);
+    snprintf(path, sizeof path, "%s/m1", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes/05", mods); make_dir(path);
+    for (unsigned i = 0u; i < FILES; ++i) {
+        snprintf(path, sizeof path, "%s/m1/costumes/05/%02u.xpr", mods, i);
+        write_file(path, data, i * 700u);
+    }
+    CHECK(recomp_mod_loader_install(mods, disc));
+    for (unsigned i = 0u; i < FILES; ++i) {
+        const uint64_t size = i * 700u;
+        uint64_t expect = 0xcbf29ce484222325ull;
+        for (unsigned b = 0u; b < 8u; ++b) expect = (expect ^ (uint8_t)(size >> 8u * b)) * 0x100000001b3ull;
+        for (unsigned b = 0u; b < size; ++b) expect = (expect ^ 0x5au) * 0x100000001b3ull;
+        expect = (expect ^ 1u) * 0x100000001b3ull; /* read whole */
+        snprintf(key, sizeof key, "costumes/05/%02u.xpr", i);
+        CHECK(recomp_mod_replacement_hash(key) == expect);
+    }
+    recomp_mod_loader_shutdown();
+}
+
 static void test_open_writes(void)
 {
     /* A read of the disc may be served by a mod. */
@@ -1068,6 +1099,7 @@ int main(void)
     test_atomic_file(root);
     test_cache_recovery(root);
     test_costume_bones(root);
+    test_costume_hashes(root);
     test_big_xpr_data(root);
     test_big_xpr_shared_header(root);
     if (failures == 0) printf("mod loader: ok\n");
