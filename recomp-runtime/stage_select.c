@@ -653,7 +653,7 @@ static void stage_preview_request(void)
    tours the whole list from a random stage, by the request a cursor move makes.
    It is only a backdrop: confirming Random draws its own stage and waits for it
    (0x135700). Offline only, as online both sides load what the cursor shows. */
-enum { TOUR_LAND_FRAMES = 20, TOUR_STAGE_FRAMES = 300, TOUR_STEP = 5 /* rows; prime to the 23 there are */ };
+enum { TOUR_LAND_FRAMES = 20, TOUR_STAGE_FRAMES = 300, TOUR_STEP = 11 /* rows; prime to 23..31, the rows with custom stages */ };
 static bool tour_off;
 static unsigned tour_wait;
 static uint32_t tour_row;

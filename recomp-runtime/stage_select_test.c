@@ -1537,6 +1537,31 @@ static int test_custom_stages_rows(void)
         recomp_stage_select_row_for_stage(67u) != 0xffu))
         failed = "team battle custom filtering";
 
+    /* With all 8 the overlay menu still gets every row, and Random's scene tours them all. */
+    game_mode = 5u;
+    stub_custom_count = 8u;
+    for (unsigned i = 0u; i < 8u; ++i) stub_custom_ids[i] = (uint8_t)(66u + i);
+    recomp_stage_select_set_style(RECOMP_STAGE_SELECT_WIDE_HERO);
+    RecompOverlayStageSelect snap;
+    const uint32_t full = call_cdecl(0x001354a0u, 2u, 0u);
+    stage_cursor = 30u;
+    call_cdecl(0x0012c880u, 0x00df5698u, 0u);
+    if (failed == NULL && (full != 31u || !recomp_overlay_stage_select_take(&snap) || snap.count != 31u ||
+        snap.entries[22].entry_id != 23u || snap.entries[29].entry_id != 30u || snap.entries[30].entry_id != 21u))
+        failed = "overlay rows with 8 custom stages";
+    bool seen[256] = {false};
+    for (unsigned stage = 0u; failed == NULL && stage < 30u; ++stage) {
+        stage_preview[0] = stage == 0u ? 0xffu : (uint8_t)commit_id;
+        stage_preview[1] = 0xffu;
+        for (unsigned i = 0u; i < 301u; ++i) {
+            call_cdecl(0x001357f0u, 0u, 0u);
+            if (stage == 0u) break;
+        }
+        if (commit_id == 0xffu || seen[commit_id & 0xffu]) failed = "random tours the custom stages";
+        seen[commit_id & 0xffu] = true;
+    }
+    recomp_stage_select_set_style(RECOMP_STAGE_SELECT_CLASSIC);
+
     stub_custom_count = 0u;
     stage_tag_match = 0u;
     game_mode = 5u;

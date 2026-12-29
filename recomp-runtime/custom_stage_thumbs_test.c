@@ -3,7 +3,9 @@
 #include "custom_stages.h"
 #include "d3d8_adapter.h"
 #include "d3d_texture_model.h"
+#include "overlay_stage_select.h"
 #include "runner_assets.h"
+#include "stage_select_atlas.h"
 #include "xbox_memory_layout.h"
 
 #include <SDL3/SDL.h>
@@ -90,6 +92,16 @@ const char *recomp_custom_stage_thumb_path(uint8_t stage_id, bool widescreen)
         if (stub_stages[i].id == stage_id)
             return widescreen ? stub_stages[i].path_16x9 : stub_stages[i].path_4x3;
     return NULL;
+}
+const char *recomp_custom_stage_name(uint8_t stage_id) { return stage_id == 66u ? "Red" : NULL; }
+
+/* The overlay menu's side of an install. */
+static uint32_t menu_pixel[32];
+static const char *menu_name[32];
+void recomp_overlay_stage_select_set_name(uint8_t entry_id, const char *name) { menu_name[entry_id] = name; }
+void recomp_stage_select_atlas_set_picture(uint8_t slot, const uint32_t *argb)
+{
+    menu_pixel[slot] = argb[RECOMP_STAGE_ATLAS_ICON_W * RECOMP_STAGE_ATLAS_ICON_H - 1];
 }
 void recomp_custom_stage_set_thumb_sprites(uint8_t stage_id, uint32_t normal, uint32_t wide)
 {
@@ -238,6 +250,8 @@ static void test_png_and_install(void)
     CHECK(stub_stages[2].sprite_4x3 == 0u && stub_stages[2].sprite_16x9 == 0u);
     CHECK(stub_stages[3].sprite_4x3 == 0u && stub_stages[3].sprite_16x9 == 0u);
     CHECK(invalidation_count == 4u);
+    CHECK(menu_pixel[23] == 0xffe01020u && menu_pixel[24] != 0u && menu_pixel[25] == 0u && menu_pixel[26] == 0u);
+    CHECK(menu_name[23] != NULL && strcmp(menu_name[23], "Red") == 0);
 
     /* Verify runner_assets lookup and D3D texture description on XBOX_STAGE_THUMB_BASE. */
     const uint32_t rect0 = call_runner(0x000aa970u, stub_stages[0].sprite_4x3);

@@ -98,8 +98,9 @@ struct StageSelectAnim {
 
 StageSelectAnim g_anim;
 
-const StageMeta &stageMetaFor(uint8_t entry_id)
+StageMeta stageMetaFor(uint8_t entry_id)
 {
+    if (const char *name = recomp_overlay_stage_select_name(entry_id)) return {name, "CUSTOM STAGE"};
     return kStageMeta[entry_id < RECOMP_STAGE_ATLAS_SLOTS ? entry_id : 21u];
 }
 
@@ -630,7 +631,7 @@ void recomp_overlay_stage_select_draw(ImDrawList *dl, const RecompOverlayImgui &
     const PlayerTheme &theme = kPlayerThemes[state.player_slot < 4u ? state.player_slot : 0u];
     const uint8_t active_idx = state.cursor < state.count ? state.cursor : 0u;
     const RecompOverlayStageEntry &active_entry = state.entries[active_idx];
-    const StageMeta &active_meta = stageMetaFor(active_entry.entry_id);
+    const StageMeta active_meta = stageMetaFor(active_entry.entry_id);
 
     /* 1. Soft atmospheric dark vignette on the left & bottom edges so the live
        3D arena stays vivid while white italic typography reads cleanly over

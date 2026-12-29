@@ -92,7 +92,7 @@ static int test_directional_sanity(void)
 
 int main(void)
 {
-    const uint8_t counts[] = {1u, 3u, 6u, 7u, 12u, 22u, 23u, 24u};
+    const uint8_t counts[] = {1u, 3u, 6u, 7u, 12u, 22u, 23u, 24u, 30u, 31u};
     for (unsigned i = 0u; i < sizeof counts / sizeof counts[0]; ++i) {
         if (!check_layout(counts[i])) return 1;
     }

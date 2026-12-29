@@ -561,6 +561,10 @@ int main()
     ss.input_style = RECOMP_OVERLAY_INPUT_XBOX;
     ss.count = 23u;
     ss.countdown_sec = 14;
+    for (uint8_t i = 23u; i < 31u; ++i) ss.entries[i].entry_id = i; /* custom stages, here after Random */
+    recomp_overlay_stage_select_set_name(23u, "Seaside Market");
+    expect("a custom stage's name is in capitals", recomp_overlay_stage_select_name(24u) == nullptr &&
+        std::strcmp(recomp_overlay_stage_select_name(23u), "SEASIDE MARKET") == 0);
     for (uint8_t i = 0u; i < 23u; ++i) {
         ss.entries[i].entry_id = i < 21u ? i : (i == 21u ? 22u : 21u);
         ss.entries[i].variant_count = (i == 4u || i == 9u) ? 2u : (i == 8u || i == 21u ? 4u : 1u);
@@ -612,7 +616,7 @@ int main()
         }
         return found;
     };
-    const uint8_t counts[4] = {23u, 7u, 6u, 1u};
+    const uint8_t counts[5] = {31u, 23u, 7u, 6u, 1u};
     for (const auto &sz : sizes) {
         for (uint8_t count : counts) {
             ss.count = count;

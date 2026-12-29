@@ -124,6 +124,8 @@ int main()
     const size_t bytes = static_cast<size_t>(RECOMP_STAGE_ATLAS_WIDTH) *
                          static_cast<size_t>(RECOMP_STAGE_ATLAS_HEIGHT) * 4u;
     std::vector<uint8_t> rgba(bytes, 0u);
+    std::vector<uint32_t> picture(RECOMP_STAGE_ATLAS_ICON_W * RECOMP_STAGE_ATLAS_ICON_H, 0xff102030u);
+    recomp_stage_select_atlas_set_picture(23u, picture.data());
     const bool ok = recomp_stage_select_atlas_build_from_afs(tmp.u8string().c_str(), rgba.data(), rgba.size());
     /* The disc folder's own case does not matter, on any filesystem. */
     std::error_code ec;
@@ -167,6 +169,22 @@ int main()
                 want_r, want_g, want_b);
             return 1;
         }
+    }
+
+    /* A custom stage's slot shows Random's picture until it has its own. */
+    const auto same = [](uint8_t a, uint8_t b) {
+        const RecompStageAtlasUv x = recomp_stage_select_atlas_uv(a), y = recomp_stage_select_atlas_uv(b);
+        return x.u0 == y.u0 && x.v0 == y.v0;
+    };
+    const size_t cell = (static_cast<size_t>(23 / RECOMP_STAGE_ATLAS_COLS * RECOMP_STAGE_ATLAS_CELL_H) *
+        RECOMP_STAGE_ATLAS_WIDTH + 23 % RECOMP_STAGE_ATLAS_COLS * RECOMP_STAGE_ATLAS_CELL_W) * 4u;
+    const bool drawn = rgba[cell] == 0x10u && rgba[cell + 1u] == 0x20u && rgba[cell + 2u] == 0x30u &&
+        rgba[cell + 3u] == 255u;
+    const bool fallback = same(30u, 21u);
+    recomp_stage_select_atlas_set_picture(30u, picture.data());
+    if (!fallback || same(30u, 21u) || !same(29u, 21u) || !same(31u, 21u) || !drawn || same(23u, 21u)) {
+        std::fprintf(stderr, "FAIL stage atlas: custom stage picture\n");
+        return 1;
     }
 
     std::puts("stage select atlas: ok");

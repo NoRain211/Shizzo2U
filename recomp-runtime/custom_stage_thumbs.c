@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_thumbs.h"
 #include "custom_stages.h"
+#include "overlay_stage_select.h"
 #include "runner_assets.h"
+#include "stage_select_atlas.h"
 #include "xbox_memory_layout.h"
 
 #include <SDL3/SDL.h>
@@ -101,41 +103,46 @@ static uint32_t sample_box(const uint32_t *src, uint32_t w, uint32_t h,
            (uint32_t)clamp_u8(g / wa) << 8 | (uint32_t)clamp_u8(b / wa);
 }
 
-void recomp_custom_stage_thumb_build(const uint32_t *src, uint32_t src_w, uint32_t src_h,
-    bool widescreen, uint32_t out_tex[RECOMP_STAGE_THUMB_TEX_W * RECOMP_STAGE_THUMB_TEX_H])
+/* Center-crops square-pixel art to an aspect and resamples it, so nothing stretches. */
+static void resample(const uint32_t *src, uint32_t src_w, uint32_t src_h, double target_aspect,
+    uint32_t *out, uint32_t w, uint32_t h, uint32_t pitch)
 {
-    memset(out_tex, 0, RECOMP_STAGE_THUMB_TEX_BYTES);
-    if (src == NULL || src_w == 0u || src_h == 0u) return;
-    /* DOA2U draws every thumbnail as a 90x64 virtual-pixel quad, stretched 4/3x
-       horizontally in 16:9 (120x64 on screen). Center-crop square-pixel art to
-       match the displayed shape so nothing stretches. */
-    const double target_aspect = widescreen
-        ? (double)(RECOMP_STAGE_THUMB_WIDTH * 4u) / (double)(RECOMP_STAGE_THUMB_HEIGHT * 3u)
-        : (double)RECOMP_STAGE_THUMB_WIDTH / (double)RECOMP_STAGE_THUMB_HEIGHT;
     const double src_aspect = (double)src_w / (double)src_h;
     double crop_w = (double)src_w, crop_h = (double)src_h;
     if (src_aspect > target_aspect) crop_w = (double)src_h * target_aspect;
     else if (src_aspect < target_aspect) crop_h = (double)src_w / target_aspect;
     const double crop_x0 = 0.5 * ((double)src_w - crop_w);
     const double crop_y0 = 0.5 * ((double)src_h - crop_h);
-
-    for (uint32_t dy = 0u; dy < RECOMP_STAGE_THUMB_HEIGHT; ++dy) {
-        const double sy0 = crop_y0 + crop_h * (double)dy / (double)RECOMP_STAGE_THUMB_HEIGHT;
-        const double sy1 = crop_y0 + crop_h * (double)(dy + 1u) / (double)RECOMP_STAGE_THUMB_HEIGHT;
-        const uint32_t cy = dy < RECOMP_STAGE_THUMB_HEIGHT / 2u ? dy : RECOMP_STAGE_THUMB_HEIGHT - 1u - dy;
-        for (uint32_t dx = 0u; dx < RECOMP_STAGE_THUMB_WIDTH; ++dx) {
-            const double sx0 = crop_x0 + crop_w * (double)dx / (double)RECOMP_STAGE_THUMB_WIDTH;
-            const double sx1 = crop_x0 + crop_w * (double)(dx + 1u) / (double)RECOMP_STAGE_THUMB_WIDTH;
-            uint32_t argb = sample_box(src, src_w, src_h, sx0, sy0, sx1, sy1);
-            const uint32_t cx = dx < RECOMP_STAGE_THUMB_WIDTH / 2u ? dx : RECOMP_STAGE_THUMB_WIDTH - 1u - dx;
-            if (cx < 4u && cy < 4u) {
-                const uint32_t mask = CORNER_ALPHA[cy][cx];
-                const uint32_t alpha = (((argb >> 24) & 255u) * mask + 127u) / 255u;
-                argb = (argb & 0x00ffffffu) | (alpha << 24);
-            }
-            out_tex[dy * RECOMP_STAGE_THUMB_TEX_W + dx] = argb;
+    for (uint32_t dy = 0u; dy < h; ++dy) {
+        const double sy0 = crop_y0 + crop_h * (double)dy / (double)h;
+        const double sy1 = crop_y0 + crop_h * (double)(dy + 1u) / (double)h;
+        for (uint32_t dx = 0u; dx < w; ++dx) {
+            const double sx0 = crop_x0 + crop_w * (double)dx / (double)w;
+            const double sx1 = crop_x0 + crop_w * (double)(dx + 1u) / (double)w;
+            out[dy * pitch + dx] = sample_box(src, src_w, src_h, sx0, sy0, sx1, sy1);
         }
     }
+}
+
+void recomp_custom_stage_thumb_build(const uint32_t *src, uint32_t src_w, uint32_t src_h,
+    bool widescreen, uint32_t out_tex[RECOMP_STAGE_THUMB_TEX_W * RECOMP_STAGE_THUMB_TEX_H])
+{
+    memset(out_tex, 0, RECOMP_STAGE_THUMB_TEX_BYTES);
+    if (src == NULL || src_w == 0u || src_h == 0u) return;
+    /* DOA2U draws every thumbnail as a 90x64 virtual-pixel quad, stretched 4/3x
+       horizontally in 16:9 (120x64 on screen). */
+    resample(src, src_w, src_h, widescreen
+        ? (double)(RECOMP_STAGE_THUMB_WIDTH * 4u) / (double)(RECOMP_STAGE_THUMB_HEIGHT * 3u)
+        : (double)RECOMP_STAGE_THUMB_WIDTH / (double)RECOMP_STAGE_THUMB_HEIGHT,
+        out_tex, RECOMP_STAGE_THUMB_WIDTH, RECOMP_STAGE_THUMB_HEIGHT, RECOMP_STAGE_THUMB_TEX_W);
+    for (uint32_t cy = 0u; cy < 4u; ++cy)
+        for (uint32_t cx = 0u; cx < 4u; ++cx)
+            for (unsigned corner = 0u; corner < 4u; ++corner) {
+                const uint32_t x = (corner & 1u) != 0u ? RECOMP_STAGE_THUMB_WIDTH - 1u - cx : cx;
+                const uint32_t y = (corner & 2u) != 0u ? RECOMP_STAGE_THUMB_HEIGHT - 1u - cy : cy;
+                uint32_t *p = &out_tex[y * RECOMP_STAGE_THUMB_TEX_W + x];
+                *p = (*p & 0x00ffffffu) | ((*p >> 24) * CORNER_ALPHA[cy][cx] + 127u) / 255u << 24;
+            }
 }
 
 bool recomp_custom_stage_thumb_read_png(const char *path, uint32_t **out_pixels,
@@ -216,6 +223,8 @@ void recomp_custom_stage_thumbs_install(void)
     for (unsigned i = 0u; i < count && i < CUSTOM_STAGE_THUMB_MAX_STAGES; ++i) {
         const uint8_t id = recomp_custom_stage_id(i);
         if (id == 0xffu) continue;
+        const uint8_t entry = (uint8_t)(RECOMP_STAGE_ATLAS_SLOTS + i); /* as stage_select.c numbers them */
+        recomp_overlay_stage_select_set_name(entry, recomp_custom_stage_name(id));
         const char *path_4x3 = recomp_custom_stage_thumb_path(id, false);
         const char *path_16x9 = recomp_custom_stage_thumb_path(id, true);
         if (path_4x3 == NULL && path_16x9 == NULL) continue;
@@ -252,6 +261,11 @@ void recomp_custom_stage_thumbs_install(void)
         recomp_runner_sprite_argb_at(slot_16, RECOMP_STAGE_THUMB_TEX_LOG_W, RECOMP_STAGE_THUMB_TEX_LOG_H,
             addr_16, tex_buf);
         recomp_runner_sprite_size(slot_16, (int)RECOMP_STAGE_THUMB_WIDTH, (int)RECOMP_STAGE_THUMB_HEIGHT);
+
+        static uint32_t icon[RECOMP_STAGE_ATLAS_ICON_W * RECOMP_STAGE_ATLAS_ICON_H];
+        resample(src_4, sw_4, sh_4, (double)RECOMP_STAGE_ATLAS_ICON_W / (double)RECOMP_STAGE_ATLAS_ICON_H,
+            icon, RECOMP_STAGE_ATLAS_ICON_W, RECOMP_STAGE_ATLAS_ICON_H, RECOMP_STAGE_ATLAS_ICON_W);
+        recomp_stage_select_atlas_set_picture(entry, icon);
 
         recomp_custom_stage_set_thumb_sprites(id, recomp_runner_sprite_id(slot_4), recomp_runner_sprite_id(slot_16));
         free(px_4x3);

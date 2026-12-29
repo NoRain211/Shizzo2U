@@ -108,6 +108,23 @@ void recomp_overlay_stage_select_set_keys(const char *const labels[4])
     recomp_host_spinlock_unlock(&stage_lock);
 }
 
+static char custom_names[8][64]; /* set at boot, before anything draws */
+
+void recomp_overlay_stage_select_set_name(uint8_t entry_id, const char *name)
+{
+    if (entry_id < 23u || entry_id >= 31u) return;
+    char *out = custom_names[entry_id - 23u];
+    snprintf(out, sizeof custom_names[0], "%s", name != NULL ? name : "");
+    for (; *out != '\0'; ++out)
+        if (*out >= 'a' && *out <= 'z') *out = (char)(*out - 'a' + 'A');
+}
+
+const char *recomp_overlay_stage_select_name(uint8_t entry_id)
+{
+    return entry_id < 23u || entry_id >= 31u || custom_names[entry_id - 23u][0] == '\0' ? NULL
+        : custom_names[entry_id - 23u];
+}
+
 uint8_t recomp_overlay_stage_select_input_style(void)
 {
     recomp_host_spinlock_lock(&stage_lock);

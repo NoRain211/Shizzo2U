@@ -52,6 +52,7 @@ constexpr StageTexSlot kSlotTable[RECOMP_STAGE_ATLAS_SLOTS] = {
 
 std::mutex g_root_lock;
 char g_disc_root[1024];
+std::vector<uint32_t> g_custom_pictures[RECOMP_STAGE_ATLAS_CUSTOM_SLOTS];
 
 uint32_t readU32(const uint8_t *p)
 {
@@ -323,6 +324,29 @@ std::filesystem::path findEntry(const std::filesystem::path &folder, const char 
     return {};
 }
 
+/* Custom stages' pictures, their edges run out into the padding. */
+void blitCustomPictures(uint8_t *atlas)
+{
+    const std::lock_guard<std::mutex> hold(g_root_lock);
+    for (int i = 0; i < RECOMP_STAGE_ATLAS_CUSTOM_SLOTS; ++i) {
+        if (g_custom_pictures[i].empty()) continue;
+        const int slot = RECOMP_STAGE_ATLAS_SLOTS + i;
+        const int x0 = slot % RECOMP_STAGE_ATLAS_COLS * RECOMP_STAGE_ATLAS_CELL_W;
+        const int y0 = slot / RECOMP_STAGE_ATLAS_COLS * RECOMP_STAGE_ATLAS_CELL_H;
+        for (int y = 0; y < RECOMP_STAGE_ATLAS_CELL_H; ++y)
+            for (int x = 0; x < RECOMP_STAGE_ATLAS_CELL_W; ++x) {
+                const int sx = std::clamp(x - RECOMP_STAGE_ATLAS_PAD, 0, RECOMP_STAGE_ATLAS_ICON_W - 1);
+                const int sy = std::clamp(y - RECOMP_STAGE_ATLAS_PAD, 0, RECOMP_STAGE_ATLAS_ICON_H - 1);
+                const uint32_t p = g_custom_pictures[i][static_cast<size_t>(sy * RECOMP_STAGE_ATLAS_ICON_W + sx)];
+                uint8_t *out = atlas + (static_cast<size_t>(y0 + y) * RECOMP_STAGE_ATLAS_WIDTH + x0 + x) * 4u;
+                out[0] = static_cast<uint8_t>(p >> 16u);
+                out[1] = static_cast<uint8_t>(p >> 8u);
+                out[2] = static_cast<uint8_t>(p);
+                out[3] = 255u;
+            }
+    }
+}
+
 std::filesystem::path resolveDataHddAfs(const std::string &disc_root)
 {
     const std::filesystem::path folder = findEntry(std::filesystem::u8path(disc_root), "doa2");
@@ -339,6 +363,14 @@ void recomp_stage_select_atlas_set_disc_root(const char *disc_root)
     } else {
         std::snprintf(g_disc_root, sizeof g_disc_root, "%s", disc_root);
     }
+}
+
+void recomp_stage_select_atlas_set_picture(uint8_t slot, const uint32_t *argb)
+{
+    const unsigned custom = slot - static_cast<unsigned>(RECOMP_STAGE_ATLAS_SLOTS);
+    if (custom >= RECOMP_STAGE_ATLAS_CUSTOM_SLOTS || argb == nullptr) return;
+    const std::lock_guard<std::mutex> hold(g_root_lock);
+    g_custom_pictures[custom].assign(argb, argb + RECOMP_STAGE_ATLAS_ICON_W * RECOMP_STAGE_ATLAS_ICON_H);
 }
 
 bool recomp_stage_select_atlas_build_from_afs(const char *afs_path, uint8_t *rgba_out, size_t rgba_size)
@@ -383,6 +415,7 @@ bool recomp_stage_select_atlas_build_from_afs(const char *afs_path, uint8_t *rgb
         }
         blitSlotUpscaled(tex, spec.y_offset, slot, rgba_out);
     }
+    blitCustomPictures(rgba_out);
     return true;
 }
 
@@ -403,7 +436,11 @@ bool recomp_stage_select_atlas_build_rgba(uint8_t *rgba_out, size_t rgba_size)
 
 RecompStageAtlasUv recomp_stage_select_atlas_uv(uint8_t slot)
 {
-    if (slot >= RECOMP_STAGE_ATLAS_SLOTS) slot = 21u; /* Random fallback */
+    if (slot >= RECOMP_STAGE_ATLAS_SLOTS) {
+        const unsigned custom = slot - static_cast<unsigned>(RECOMP_STAGE_ATLAS_SLOTS);
+        const std::lock_guard<std::mutex> hold(g_root_lock);
+        if (custom >= RECOMP_STAGE_ATLAS_CUSTOM_SLOTS || g_custom_pictures[custom].empty()) slot = 21u; /* Random */
+    }
     const uint32_t col = slot % RECOMP_STAGE_ATLAS_COLS;
     const uint32_t row = slot / RECOMP_STAGE_ATLAS_COLS;
     const float x0 = static_cast<float>(col * RECOMP_STAGE_ATLAS_CELL_W + RECOMP_STAGE_ATLAS_PAD) + 0.5f;

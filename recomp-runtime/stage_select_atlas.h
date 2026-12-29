@@ -14,10 +14,12 @@ extern "C" {
    (21 retail stages, Random at slot 21, and Miyama at slot 22). Decoded on
    demand from the user's game disc archive (no retail assets are stored in the
    repository) and 2x Catmull-Rom upscaled with clamped cell padding for crisp
-   bilinear filtering inside arbitrary Voronoi crystal polygons. */
+   bilinear filtering inside arbitrary Voronoi crystal polygons. The cells after
+   them hold the pictures of up to 8 custom stages, slots 23..30. */
 
 enum {
     RECOMP_STAGE_ATLAS_SLOTS = 23,
+    RECOMP_STAGE_ATLAS_CUSTOM_SLOTS = 8,
     RECOMP_STAGE_ATLAS_WIDTH = 1024,
     RECOMP_STAGE_ATLAS_HEIGHT = 1024,
     RECOMP_STAGE_ATLAS_COLS = 5,
@@ -44,8 +46,13 @@ bool recomp_stage_select_atlas_build_rgba(uint8_t *rgba_out, size_t rgba_size);
    unit tests with synthetic XPR0/AFS archives). */
 bool recomp_stage_select_atlas_build_from_afs(const char *afs_path, uint8_t *rgba_out, size_t rgba_size);
 
+/* Gives a custom stage's slot its picture, ICON_W * ICON_H ARGB pixels, for the
+   atlases built from then on. Thread-safe; call at boot. */
+void recomp_stage_select_atlas_set_picture(uint8_t slot, const uint32_t *argb);
+
 /* Returns the clamped UV rectangle inside the 1024x1024 atlas for stage entry
-   index `slot` (0..20 retail stages, 21 Random, 22 Miyama). */
+   index `slot` (0..20 retail stages, 21 Random, 22 Miyama, 23..30 custom ones;
+   one without a picture gets Random's). */
 RecompStageAtlasUv recomp_stage_select_atlas_uv(uint8_t slot);
 
 #ifdef __cplusplus

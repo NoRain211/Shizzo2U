@@ -14,7 +14,7 @@ extern "C" {
    active 16:9 HUD rectangle ([0, 1] x [0, 1]). */
 
 enum {
-    RECOMP_STAGE_SHARD_MAX = 24,
+    RECOMP_STAGE_SHARD_MAX = 32, /* 22 stages, 8 custom ones and Random */
     RECOMP_STAGE_SHARD_MAX_VERTS = 16,
 };
 

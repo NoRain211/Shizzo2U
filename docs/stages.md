@@ -395,6 +395,8 @@ Suggested `stage.json` schema (tiered by milestone):
   exposes them as `RECOMP_RUNNER_SPRITE_STAGE_THUMB` sprites in the Stage Select
   entry's `+8` and `+0xC` slots; supplying only one file derives the other, and
   omitting both or failing to read a PNG falls back to `thumbnail_stage_id`).
+  The overlay menus (Wide Hero and Shattered Glass) show the 4:3 picture and the
+  package's name; without a picture they show Random's die.
 - **Scene (Milestone 1–2):**
   - `skybox`: model index + optional slow rotation / tint, or borrowed skybox.
   - `models[]`: list of `{model_index, pos, rot, scale, pass, cull, anim}` (so

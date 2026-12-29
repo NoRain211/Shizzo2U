@@ -29,7 +29,7 @@ typedef enum RecompStageSelectStyle {
 } RecompStageSelectStyle;
 
 typedef struct RecompOverlayStageEntry {
-    uint8_t entry_id;      /* 0..20 retail, 21 (0x15) Random, 22 (0x16) Miyama */
+    uint8_t entry_id;      /* 0..20 retail, 21 (0x15) Random, 22 (0x16) Miyama, 23..30 custom */
     uint8_t stage_id;      /* active guest stage id (reflects variant) */
     uint8_t variant_index; /* 0..variant_count-1 */
     uint8_t variant_count; /* >1 when selectable variants exist */
@@ -68,6 +68,9 @@ bool recomp_overlay_stage_select_shows_scene(void);
 /* Sets the controller prompt style (RecompOverlayInputStyle) shown on Stage Select. */
 void recomp_overlay_stage_select_set_input_style(uint8_t input_style);
 uint8_t recomp_overlay_stage_select_input_style(void);
+/* The name shown for a custom stage's entry (23..30), in capitals as the others. Call at boot. */
+void recomp_overlay_stage_select_set_name(uint8_t entry_id, const char *name);
+const char *recomp_overlay_stage_select_name(uint8_t entry_id); /* NULL without one */
 /* The keys that press A, B, X and Y on this screen, for the keyboard prompts. */
 void recomp_overlay_stage_select_set_keys(const char *const labels[4]);
 
