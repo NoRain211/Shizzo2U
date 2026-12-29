@@ -38,6 +38,7 @@ NECK_WIDTH = 0.11    # model units (meters) from the neck's middle, for a neck p
 NECK_FADE = 0.06     # over this much the skin below the neck goes back to its own place
 COLOR_FADE = 0.09    # and over this much its texture goes back to its own shade
 NECK_OVERLAP = 8e-4  # the costume's skin ends this far under the stock neck
+LAYER = 0.006, 0.015  # what lies this close to the skin at the neck moves with it, and from the second on not at all
 GEAR_ROOM = 0.002    # stays free under what is worn on the head
 GEAR_REACH = 0.10    # the most that hair moves in under a hat
 CLOSE_REACH = 0.02   # and that anything does under one of several layers
@@ -374,6 +375,13 @@ class StockHead:
         fade = np.clip(1 - gaps.min(1) / NECK_FADE, 0, 1)
         fade = (fade * fade * (3 - 2 * fade))[:, None]
         move = (on - NECK_OVERLAP * normal - place)[under][near]
+        cloth = np.setdiff1d(np.unique(surface.faces[~skin]), used)
+        cloth = cloth[(surface.loose[cloth] < 0.02) & (np.linalg.norm(surface.local[cloth, :3] - at, axis=1) < 0.25)]
+        apart = np.linalg.norm(surface.local[cloth, None, :3] - at - place[None], axis=2)
+        beside, apart = apart.argmin(1), apart.min(1)
+        cloth, beside, apart = (values[apart < LAYER[1]] for values in (cloth, beside, apart))
+        along = np.clip((LAYER[1] - apart) / (LAYER[1] - LAYER[0]), 0, 1)[:, None] * fade[beside]
+        surface.local[cloth, :3] += along * (move + 2 * NECK_OVERLAP * normal[under][near])[beside]
         surface.local[used, :3] += fade * move
         turned = (1 - fade) * surface.local[used, 3:] + fade * np.where(under[:, None], normal, surface.local[used, 3:])
         surface.local[used, 3:] = turned / np.maximum(np.linalg.norm(turned, axis=1, keepdims=True), 1e-9)
@@ -382,6 +390,7 @@ class StockHead:
         bones = np.zeros((len(used), 15))
         bones[:, HEAD], bones[:, CHEST] = 1 - parent, parent
         surface.bones[used] = (1 - fade) * surface.bones[used] + fade * bones
+        surface.bones[cloth] = (1 - along) * surface.bones[cloth] + along * bones[beside]
         hidden = np.zeros(len(surface.local), bool)
         hidden[used[under | (place[:, 1] > (neck[:, 1].min() + neck[:, 1].max()) / 2)]] = True
         keep = ~(skin & hidden[surface.faces].all(1))

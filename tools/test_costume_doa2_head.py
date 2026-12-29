@@ -87,8 +87,12 @@ class StockHeadTest(unittest.TestCase):
         place = np.array([(x, y, .003) for y in ys for x in (-.02, .02)])
         faces = np.array([f for k in range(len(ys) - 1) for f in ((2 * k, 2 * k + 1, 2 * k + 2),
                                                                  (2 * k + 1, 2 * k + 3, 2 * k + 2))])
+        # Thin cloth lies 1 mm on that skin, and a necklace hangs 3 cm before it.
+        skin, count = np.arange(3 * len(faces)) < len(faces), len(place)
+        place = np.concatenate([place, place + (0, 0, .001), place + (0, 0, .03)])
+        faces = np.concatenate([faces, faces + count, faces + 2 * count])
         surface = SimpleNamespace(local=rows(place), bones=np.eye(15)[np.zeros(len(place), int)], faces=faces,
-                                  look=np.zeros(len(faces), int), order=np.arange(len(faces)))
+                                  look=np.zeros(len(faces), int), order=np.arange(len(faces)), loose=np.zeros(len(place)))
         head = StockHead.__new__(StockHead)
         head.xpr, head.joint, head.near, head.source = b"", 5, {HEAD: 6}, {5: 5, 6: 6}
         neck = np.array([(x, y, 0) for y in (-.02, .06) for x in (-.05, .05)])
@@ -97,14 +101,19 @@ class StockHeadTest(unittest.TestCase):
         head._skin = lambda number: (np.zeros((0, 3), int), None)  # the head's one triangle is hair
         with mock.patch.object(doa2_head, "_triangles", lambda xpr, obj: [(None, np.array([(0, 1, 2), (1, 3, 2)]))]):
             with mock.patch.object(head, "_match_seam", create=True) as match:
-                head._join_neck(surface, np.ones(len(faces), bool), np.zeros(3))
+                head._join_neck(surface, skin, np.zeros(3))
         match.assert_called_once()
-        z = surface.local[::2, 2]
+        z, cloth, necklace = surface.local[::2, 2].reshape(3, -1)
+        self.assertTrue((cloth[4:6] > 0).all())  # still before the stock neck
+        self.assertTrue((cloth > z).all())
+        np.testing.assert_allclose(surface.bones[count + 8], surface.bones[8], atol=1e-9)
+        np.testing.assert_allclose(necklace, .033, atol=1e-9)
         np.testing.assert_allclose(z[4:], -doa2_head.NECK_OVERLAP, atol=1e-9)
         self.assertEqual(z[0], .003)  # far below, all is as it was
         self.assertTrue((np.diff(z) <= 1e-9).all())
         np.testing.assert_allclose(surface.bones[8, [0, HEAD]], (.875, .125), atol=1e-9)  # bends like the neck
-        self.assertEqual(surface.faces.max(), 9)  # what the neck hides is gone
+        mine = surface.faces[surface.faces.max(1) < count]
+        self.assertEqual(mine.max(), 9)  # what the neck hides is gone
         self.assertEqual(len(surface.faces), len(surface.look))
 
     def test_paint_covers_the_triangles_and_their_neighbors(self):
