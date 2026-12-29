@@ -1324,20 +1324,21 @@ bool test_browser_filters()
         "the row names a suit found by search in another group");
 
     /* 2) With the provider: 2 DOA2U, 2 colors of one DOA1U row, 1 DOA3, no
-       DOA4, and an unlabelled mod whose game is never guessed. */
-    stubOutfitEntryCount = 6u;
+       DOA4, 1 DOA5, and an unlabelled mod whose game is never guessed. */
+    stubOutfitEntryCount = 7u;
     stubOutfitEntries[0] = {0u, 0u, 0u, costume_select::OutfitSource::Doa2u, "COS. 1"};
     stubOutfitEntries[1] = {1u, 0u, 1u, costume_select::OutfitSource::Doa2u, "COS. 2"};
     stubOutfitEntries[2] = {2u, 0u, 80u, costume_select::OutfitSource::Doa3, "COS. 3"};
     stubOutfitEntries[3] = {3u, 0u, 81u, costume_select::OutfitSource::Unknown, "COS. 4"};
     stubOutfitEntries[4] = {4u, 0u, 82u, costume_select::OutfitSource::Doa1u, "COS. 5"};
     stubOutfitEntries[5] = {4u, 1u, 83u, costume_select::OutfitSource::Doa1u, "COS. 5/2"};
+    stubOutfitEntries[6] = {5u, 0u, 84u, costume_select::OutfitSource::Doa5, "COS. 6"};
     recomp_select_memory_install(nullptr, false);
 #ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
     const costume_select::OutfitProvider provider{stubListOutfits, stubGetSelectedVariant, stubPreviewOutfit, stubCountHairs, stubSetHairOverride};
     costume_select::setOutfitProvider(&provider);
 #endif
-    auto entered = openList(5u);
+    auto entered = openList(6u);
     *reinterpret_cast<uint32_t *>(previews + PREVIEW_STRIDE) = 0u;
     previews[PREVIEW_STRIDE + 0x0bu] = 0u;
     previews[PREVIEW_STRIDE + 0x0cu] = 1u;
@@ -1355,6 +1356,7 @@ bool test_browser_filters()
     auto other = stepList(LT).suits[1];
     check(shows(other, "< Other >", 2u, "COS. 4") && std::strcmp(other.current, "COS. 4") == 0 &&
         stubLastPreviewGroup == 3 && chosen[1] == -1, "an unlabelled mod is under Other with no guessed game");
+    check(shows(stepList(LT).suits[1], "< DOA5 >", 1u, "COS. 6") && stubLastPreviewGroup == 5, "DOA5 costumes have a group");
     auto doa3 = stepList(LT).suits[1];
     check(shows(doa3, "< DOA3 >", 1u, "COS. 3") && std::strcmp(doa3.current, "DOA3  COS. 3") == 0 &&
         stubLastPreviewGroup == 2 && doa3.tiles[0].picture == recomp_costume_picture_costume_key(5u, 80u),

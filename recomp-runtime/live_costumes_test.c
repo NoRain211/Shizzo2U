@@ -16,11 +16,11 @@
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%d: %s\n", __LINE__, #c); ++failures; } } while (0)
 
-enum { ME = 0x0200000au, THEM = 0x0100000au, UNITS = 130u };
+enum { ME = 0x0200000au, THEM = 0x0100000au, UNITS = 130u, MANY = 40u * 64u };
 RecompRuntime recomp_runtime;
 
 /* What this runner has, and what the other sends: 130 outfits take 3 parts. */
-static RecompCostumeUnit mine[UNITS], theirs[UNITS];
+static RecompCostumeUnit mine[MANY], theirs[MANY];
 static unsigned mine_count, theirs_count;
 static uint64_t my_christie, their_christie;
 static RecompSelectGridHook grid_hook;
@@ -178,7 +178,7 @@ bool recomp_live_transport_content_send(uint32_t virtual_ina, const uint8_t *dat
     if (!answering || swapping) return true;
     if (drop_next) { drop_next = false; return true; }
     /* An ask from a runner with another revision: the module's own lists are swapped, not its state. */
-    RecompCostumeUnit kept[UNITS];
+    static RecompCostumeUnit kept[MANY];
     const unsigned kept_count = mine_count;
     memcpy(kept, mine, sizeof kept);
     memcpy(mine, theirs, sizeof mine);
@@ -433,6 +433,20 @@ int main(void)
     now += 300u;
     recomp_live_costumes_tick(now);
     CHECK(notice[0] == '\0' && asks == 4u && helds == 1u);
+
+    /* More than 32 parts: every DOA5 costume and more. */
+    fill(theirs, MANY, 5000u, RECOMP_COSTUME_SOURCE_DOA5);
+    theirs_count = MANY;
+    start();
+    recomp_live_costumes_tick(now);
+    CHECK(asks == 40u);
+    grid_hook(0x12u);
+    CHECK(shared.count[0] == MANY && same_unit(&shared.units[0][MANY - 1u], &theirs[MANY - 1u]));
+    recomp_live_costumes_tick(now + 300u);
+    CHECK(strstr(notice, "DOA5 costumes you don't") != NULL);
+    now += 600u;
+    theirs_count = UNITS;
+    shared.units[0] = NULL;
 
     /* DOA1U's come from the DOA2U disc at setup, so there is no disc to add for them. */
     fill(theirs, UNITS, 1000u, RECOMP_COSTUME_SOURCE_DOA1U);

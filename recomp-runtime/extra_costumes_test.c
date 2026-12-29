@@ -1231,6 +1231,7 @@ int main(void)
 
         /* The DOA5 importer's manifest names its source too. */
         {
+            remove("ec_src_test/kas06/costumes/._doa1_manifest.json");
             FILE *mf = fopen("ec_src_test/kas06/costumes/._doa5_manifest.json", "wb");
             CHECK(mf != NULL);
             if (mf) { fputs("{\"stems\": {\"kas61\": \"costumes/05/02\"}}\n", mf); fclose(mf); }

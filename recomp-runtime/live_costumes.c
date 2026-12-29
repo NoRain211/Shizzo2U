@@ -393,7 +393,7 @@ static bool tell(const Peer *peer)
         return false;
     if (!list_missing(peer, missing, sizeof missing, &on_disc)) return true;
     snprintf(text, sizeof text, "Another player has %s you don't.%s", missing, on_disc
-        ? " Add yours from your disc: PC Settings, Gameplay, Costumes & Christie." : " You see stock outfits instead.");
+        ? " Add yours in PC Settings, Gameplay, Costumes & Christie." : " You see stock outfits instead.");
     return recomp_live_chat_notice(text, now);
 }
 
