@@ -36,6 +36,16 @@ RecompFunction recomp_render_draw_lookup_manual(uint32_t address)
 
 void sub_0030BC30(void) {}
 
+/* Guest callees resolve to nothing by default, so each suite's dispatch mock
+   sees every call; a test sets this hook to bind them instead. */
+uint32_t recomp_program_lookup_generation = 1u;
+static RecompFunction (*test_program_lookup)(uint32_t address);
+
+RecompFunction recomp_program_lookup(uint32_t address)
+{
+    return test_program_lookup != NULL ? test_program_lookup(address) : NULL;
+}
+
 static inline uint32_t test_phys_addr(uint32_t address)
 {
     return address & (RECOMP_XBOX_RAM_SIZE - 1u);

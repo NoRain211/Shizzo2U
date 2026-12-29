@@ -5,6 +5,9 @@
    0x283d30..0x285240) and game_math.c (0x283110, 0x283230, 0x285330,
    0x285450, 0x285570, 0x2835e0). */
 #include "game_decomp_test_harness.h"
+#include "game_decomp_abi.h"
+
+static unsigned dispatched_calls;
 
 void recomp_dispatch_indirect_site(
     uint32_t address, uint32_t saved_esp, const char *member, int line)
@@ -12,6 +15,7 @@ void recomp_dispatch_indirect_site(
     RecompFunction fn;
 
     (void)saved_esp, (void)member, (void)line;
+    ++dispatched_calls;
     /* Bound callees run for real. */
     fn = test_lookup_decomp(address);
     if (fn == NULL) {
@@ -1033,6 +1037,109 @@ static int test_rotate_rad_and_sincos_u16_split(void)
     return 1;
 }
 
+static unsigned hooked_calls;
+
+static void hooked_callee(void)
+{
+    ++hooked_calls;
+    kernel_return_caller_cleanup(0x12345678u);
+}
+
+static RecompFunction lookup_hooked(uint32_t address)
+{
+    (void)address;
+    return hooked_callee;
+}
+
+/* One call through game_call_from; compares registers, x87 state and the RAM
+   it can touch against `want`, which the first call of a target fills. */
+typedef struct CalleeResult {
+    RecompRuntime runtime;
+    uint8_t stack[0x80];
+    uint8_t data[0x40];
+} CalleeResult;
+
+static CalleeResult call_callee(uint32_t target)
+{
+    static const float matrix[16] = {
+        0.5f, -1.25f, 3.0f, 0.0f, 2.0f, 0.75f, -0.5f, 0.0f,
+        -1.0f, 4.0f, 0.125f, 0.0f, 10.0f, -20.0f, 30.0f, 1.0f,
+    };
+    static const float data[16] = {1.5f, -2.25f, 3.75f, 9.0f};
+    CalleeResult result;
+
+    test_reset_regs(0x037fu);
+    test_mat_write(CUR, matrix);
+    test_write_vec(0x00160000u, data, 16u);
+    (void)game_call_from(0x00057777u, TEST_FIX_ESP - 0x10u, target,
+        0x00160000u, 0x00160020u, NULL, 0u);
+    memset(&result, 0, sizeof result);
+    result.runtime = recomp_runtime;
+    memcpy(result.stack, recomp_memory(TEST_FIX_ESP - 0x80u, 0x80u), 0x80u);
+    memcpy(result.data, recomp_memory(0x00160000u, 0x40u), 0x40u);
+    return result;
+}
+
+static int test_callee_binding(void)
+{
+    static const uint32_t targets[] = {
+        GAME_FN_MATRIX_TRANSFORM_POINT, GAME_FN_MATRIX_TRANSFORM_IN_PLACE,
+        GAME_FN_MATRIX_TRANSFORM_DIRECTION_TO, GAME_FN_VEC3_NORMALIZE,
+    };
+
+    for (unsigned i = 0u; i < sizeof targets / sizeof targets[0]; ++i) {
+        CalleeResult want;
+        CalleeResult got;
+
+        /* No binding: the dispatcher runs the call, every time. */
+        test_program_lookup = NULL;
+        ++recomp_program_lookup_generation;
+        dispatched_calls = 0u;
+        want = call_callee(targets[i]);
+        (void)call_callee(targets[i]);
+        TEST_CHECK(dispatched_calls == 2u, "unbound target %u: %u", i, dispatched_calls);
+
+        /* Bound: same registers, x87 state, stack leftovers and data. */
+        test_program_lookup = test_lookup_decomp;
+        got = call_callee(targets[i]);
+        TEST_CHECK(memcmp(&got, &want, sizeof got) == 0, "bound target %u", i);
+        got = call_callee(targets[i]);
+        TEST_CHECK(memcmp(&got, &want, sizeof got) == 0, "cached target %u", i);
+        TEST_CHECK(dispatched_calls == 2u, "bound target %u dispatched", i);
+
+        /* Another body, as a disabled group's lifted one: the next generation
+           runs it, never the inline transform. */
+        test_program_lookup = lookup_hooked;
+        ++recomp_program_lookup_generation;
+        hooked_calls = 0u;
+        got = call_callee(targets[i]);
+        TEST_CHECK(hooked_calls == 1u && got.runtime.registers.eax == 0x12345678u,
+            "hooked target %u", i);
+        TEST_CHECK(memcmp(got.data, want.data, sizeof got.data) != 0,
+            "hooked target %u still transformed", i);
+    }
+    test_program_lookup = NULL;
+    ++recomp_program_lookup_generation;
+    return 1;
+}
+
+/* Run as its own CTest entry with RECOMP_DECOMP naming only fighter_cloth: the
+   real filter leaves the transforms unbound, so callers must not inline them. */
+static int test_callee_group_disabled(void)
+{
+    test_program_lookup = recomp_game_decomp_lookup_manual;
+    ++recomp_program_lookup_generation;
+    dispatched_calls = 0u;
+    (void)call_callee(GAME_FN_MATRIX_TRANSFORM_POINT);
+    (void)call_callee(GAME_FN_MATRIX_TRANSFORM_IN_PLACE);
+    (void)call_callee(GAME_FN_MATRIX_TRANSFORM_DIRECTION_TO);
+    TEST_CHECK(dispatched_calls == 3u, "disabled group: %u", dispatched_calls);
+    TEST_CHECK(recomp_program_lookup(GAME_FN_SEGMENT_COLLIDE) == NULL &&
+        recomp_program_lookup(0x00051f20u) != NULL, "group filter");
+    test_program_lookup = NULL;
+    return 1;
+}
+
 static int run_suite(void)
 {
     return test_render_fast_sqrt_and_rsqrt() &&
@@ -1044,10 +1151,13 @@ static int run_suite(void)
         test_matrix_stack_rigid_inverse() &&
         test_matrix_invert_sse() &&
         test_sincos_f32() &&
-        test_rotate_rad_and_sincos_u16_split();
+        test_rotate_rad_and_sincos_u16_split() &&
+        test_callee_binding();
 }
 
 int main(void)
 {
+    if (getenv("RECOMP_DECOMP") != NULL)
+        return test_run_ram_modes(test_callee_group_disabled, "game_math_xform_test");
     return test_run_ram_modes(run_suite, "game_math_xform_test");
 }

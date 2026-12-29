@@ -4,6 +4,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern RecompFunction recomp_program_lookup(uint32_t guest_address);
+
+RecompGameCallee recomp_game_callees[RECOMP_GAME_CALLEE_SLOTS];
+
+RecompFunction recomp_game_callee_resolve(uint32_t address)
+{
+    const uint32_t generation = recomp_program_lookup_generation;
+    const RecompFunction function = recomp_program_lookup(address);
+
+    if (function != NULL) {
+        recomp_game_callees[recomp_game_callee_slot(address)] =
+            (RecompGameCallee){address, generation, function};
+    }
+    return function;
+}
+
 static const struct {
     const char *name;
     RecompFunction (*lookup)(uint32_t address);

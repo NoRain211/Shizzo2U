@@ -573,6 +573,10 @@ foreach(recomp_suite IN ITEMS
     add_test(NAME recomp-runtime-game-${recomp_test_suffix}
         COMMAND recomp_game_${recomp_suite}_test)
 endforeach()
+# The group filter reads RECOMP_DECOMP once, so its check needs its own process.
+add_test(NAME recomp-runtime-game-decomp-disabled COMMAND recomp_game_math_xform_test)
+set_tests_properties(recomp-runtime-game-decomp-disabled PROPERTIES
+    ENVIRONMENT "RECOMP_DECOMP=fighter_cloth")
 add_executable(recomp_game_render_decomp_test game_decomp.c game_render_decomp_test.c
     game_render_xform.c game_render_mesh.c game_render_state.c game_render_draw.c)
 if(NOT MSVC)

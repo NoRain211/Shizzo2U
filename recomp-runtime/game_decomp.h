@@ -166,6 +166,25 @@ RecompFunction recomp_game_decomp_lookup_manual(uint32_t address);
 RecompFunction recomp_game_decomp_lookup_unfiltered(uint32_t address);
 bool recomp_game_decomp_enabled(const char *list, const char *group);
 
+/* Resolved guest-call targets of the replacements, one slot per address hash.
+   Hooks change only with boot settings, so an entry holds for one lookup
+   generation, as RECOMP_ABI_CALL's call sites do. */
+typedef struct RecompGameCallee {
+    uint32_t address;
+    uint32_t generation;
+    RecompFunction function;
+} RecompGameCallee;
+enum { RECOMP_GAME_CALLEE_SLOTS = 256 };
+extern RecompGameCallee recomp_game_callees[RECOMP_GAME_CALLEE_SLOTS];
+extern uint32_t recomp_program_lookup_generation;
+/* The slot missed: resolves the target and, when it has a body, caches it. */
+RecompFunction recomp_game_callee_resolve(uint32_t address);
+
+static inline uint32_t recomp_game_callee_slot(uint32_t address)
+{
+    return (address >> 4 ^ address >> 12) & (RECOMP_GAME_CALLEE_SLOTS - 1u);
+}
+
 RecompFunction recomp_render_xform_lookup_manual(uint32_t address);
 RecompFunction recomp_render_mesh_lookup_manual(uint32_t address);
 RecompFunction recomp_render_state_lookup_manual(uint32_t address);

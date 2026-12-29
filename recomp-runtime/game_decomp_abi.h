@@ -67,6 +67,7 @@ enum {
     GAME_GUEST_STAGE_GROUND = 0x00e0d690u,
     GAME_GUEST_POINT_SHAPE_HANDLERS = 0x0064c79cu,
     GAME_GUEST_SEGMENT_SHAPE_HANDLERS = 0x0064c7c0u,
+    GAME_GUEST_MATRIX_ROW1 = 0x00ea6090u, /* g_matrix_current + 0x10 */
     GAME_GUEST_MATRIX_STACK_TOP = 0x00ea60c0u,
     /* Guest .rdata float constant addresses (distinct from float values). */
     GAME_GUEST_F32_HALF_ADDR = 0x003c1a40u,
@@ -316,18 +317,119 @@ static inline uint32_t game_guest_pop32(void)
     return value;
 }
 
-/* CALL target with arguments already pushed onto the guest stack. */
-static inline void game_call_pushed(uint32_t return_address, uint32_t target)
+/* Bound bodies of 0x2842c0, 0x284260 and 0x284370 (game_render_xform.c). */
+void matrix_stack_transform_point(void);
+void matrix_stack_transform_point_in_place(void);
+void matrix_stack_transform_direction_to(void);
+
+/* Transforms the xyz point read from `point_in` by the 4x4 at `matrix_address`
+   and writes all four lanes to `point_out`. Every input is read before the
+   result is stored, so the point may be transformed in place. All three spans
+   resolve first: a call between the loads would spill the vector registers. */
+static inline void game_guest_transform_point(
+    uint32_t matrix_address, uint32_t point_in, uint32_t point_out)
 {
-    kernel_call_guest_at(return_address, target, NULL, 0u);
+    float matrix[16];
+    float point[3];
+    float result[4];
+    const uint8_t *const rows = game_guest_memory(matrix_address, sizeof matrix);
+    const uint8_t *const in = game_guest_memory(point_in, sizeof point);
+    uint8_t *const out = game_guest_memory(point_out, sizeof result);
+
+    memcpy(matrix, rows, sizeof matrix);
+    memcpy(point, in, sizeof point);
+    game_transform_point_m4(matrix, point, result);
+    memcpy(out, result, sizeof result);
+}
+
+/* Transforms the direction at `direction_in` by rows 0-2 of the current
+   transform into four lanes at `direction_out`, grouped as the original adds:
+   row0*x + (row1*y + row2*z). The input is read before the store. */
+static inline void game_guest_transform_direction(
+    uint32_t direction_in, uint32_t direction_out)
+{
+    float matrix[12];
+    float direction[3];
+    float result[4];
+    const uint8_t *const rows =
+        game_guest_memory(RECOMP_GAME_MATRIX_CURRENT, sizeof matrix);
+    const uint8_t *const in = game_guest_memory(direction_in, sizeof direction);
+    uint8_t *const out = game_guest_memory(direction_out, sizeof result);
+
+    memcpy(matrix, rows, sizeof matrix);
+    memcpy(direction, in, sizeof direction);
+    for (unsigned lane = 0u; lane < 4u; ++lane) {
+        const float along_y_z =
+            matrix[4u + lane] * direction[1] + matrix[8u + lane] * direction[2];
+
+        result[lane] = matrix[lane] * direction[0] + along_y_z;
+    }
+    memcpy(out, result, sizeof result);
+}
+
+/* Runs the guest function at `target`, its return address already at ESP. The
+   per-vertex loops land here, so a resolved target skips the dispatcher, and
+   the three transforms run inline while their replacement is what the lookup
+   binds; RECOMP_DECOMP or another hook still gets its own body. The caller
+   restores ESP. Always inline here and in the wrappers below, so a constant
+   target picks its slot and body at compile time. */
+static RECOMP_ALWAYS_INLINE void game_dispatch(uint32_t target, uint32_t saved_esp)
+{
+    RecompRegisters *const r = &recomp_runtime.registers;
+    const RecompGameCallee *const callee =
+        &recomp_game_callees[recomp_game_callee_slot(target)];
+    RecompFunction function = callee->function;
+
+    if (RECOMP_UNLIKELY(callee->address != target ||
+            callee->generation != recomp_program_lookup_generation)) {
+        function = recomp_game_callee_resolve(target);
+        if (function == NULL) {
+            recomp_dispatch_indirect_site(target, saved_esp, __FILE__, __LINE__);
+            return;
+        }
+    }
+    if (target == GAME_FN_MATRIX_TRANSFORM_POINT &&
+        function == matrix_stack_transform_point) {
+        game_guest_transform_point(RECOMP_GAME_MATRIX_CURRENT, r->ecx, r->edx);
+        r->eax = GAME_GUEST_MATRIX_ROW1;
+    } else if (target == GAME_FN_MATRIX_TRANSFORM_IN_PLACE &&
+        function == matrix_stack_transform_point_in_place) {
+        game_guest_transform_point(RECOMP_GAME_MATRIX_CURRENT, r->ecx, r->ecx);
+        r->eax = GAME_GUEST_MATRIX_ROW1;
+    } else if (target == GAME_FN_MATRIX_TRANSFORM_DIRECTION_TO &&
+        function == matrix_stack_transform_direction_to) {
+        game_guest_transform_direction(r->ecx, r->edx);
+        r->ecx = RECOMP_GAME_MATRIX_CURRENT;
+        r->eax = GAME_GUEST_MATRIX_ROW1;
+    } else {
+        function();
+    }
+}
+
+/* kernel_call_guest_at through game_dispatch. */
+static RECOMP_ALWAYS_INLINE void game_call_guest_at(uint32_t return_address, uint32_t target,
+    const uint32_t *arguments, unsigned count)
+{
+    const uint32_t saved_esp = recomp_runtime.registers.esp;
+
+    for (unsigned i = count; i > 0u; --i) game_guest_push32(arguments[i - 1u]);
+    game_guest_push32(return_address);
+    game_dispatch(target, saved_esp);
+    recomp_runtime.registers.esp = saved_esp;
+}
+
+/* CALL target with arguments already pushed onto the guest stack. */
+static RECOMP_ALWAYS_INLINE void game_call_pushed(uint32_t return_address, uint32_t target)
+{
+    game_call_guest_at(return_address, target, NULL, 0u);
 }
 
 /* CALL target with ESP set to `esp` before pushing `arguments[0..count-1]`. */
-static inline void game_call_at(uint32_t esp, uint32_t return_address,
+static RECOMP_ALWAYS_INLINE void game_call_at(uint32_t esp, uint32_t return_address,
     uint32_t target, const uint32_t *arguments, unsigned count)
 {
     recomp_runtime.registers.esp = esp;
-    kernel_call_guest_at(return_address, target, arguments, count);
+    game_call_guest_at(return_address, target, arguments, count);
 }
 
 static inline void game_call_arg1(uint32_t esp, uint32_t return_address,
@@ -337,7 +439,7 @@ static inline void game_call_arg1(uint32_t esp, uint32_t return_address,
 }
 
 /* CALL with explicit stack/ECX/EDX, restoring ESP afterwards and returning EAX. */
-static inline uint32_t game_call_from(uint32_t return_address,
+static RECOMP_ALWAYS_INLINE uint32_t game_call_from(uint32_t return_address,
     uint32_t stack, uint32_t target, uint32_t ecx, uint32_t edx,
     const uint32_t *arguments, unsigned count)
 {
@@ -347,14 +449,14 @@ static inline uint32_t game_call_from(uint32_t return_address,
     recomp_runtime.registers.esp = stack;
     recomp_runtime.registers.ecx = ecx;
     recomp_runtime.registers.edx = edx;
-    kernel_call_guest_at(return_address, target, arguments, count);
+    game_call_guest_at(return_address, target, arguments, count);
     result = recomp_runtime.registers.eax;
     recomp_runtime.registers.esp = saved;
     return result;
 }
 
 /* 0x2842c0 / 0x284370 with ECX = in, EDX = out at explicit guest ESP. */
-static inline void game_transform_at(uint32_t esp, uint32_t return_address,
+static RECOMP_ALWAYS_INLINE void game_transform_at(uint32_t esp, uint32_t return_address,
     uint32_t target, uint32_t in, uint32_t out)
 {
     recomp_runtime.registers.ecx = in;
@@ -367,7 +469,7 @@ static inline float game_guest_sqrtf(uint32_t return_address, float value)
 {
     const uint32_t argument = game_f32_to_bits(value);
 
-    kernel_call_guest_at(return_address, GAME_FN_FAST_SQRT, &argument, 1u);
+    game_call_guest_at(return_address, GAME_FN_FAST_SQRT, &argument, 1u);
     return (float)game_x87_pop();
 }
 

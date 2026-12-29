@@ -19,7 +19,7 @@
    translation on recomp_runtime.registers: the guest frame, its alignment,
    saved registers, the spill slots and every callee's stack pointer, return
    address and callee-saved registers match the original at each call. Every
-   callee goes through kernel_call_guest_at, so a bound native replacement is
+   callee goes through game_call_guest_at, so a bound native replacement is
    used when RECOMP_DECOMP selects it. XMM registers are not written back to
    recomp_runtime: no caller or callee here reads one across a call. */
 #include "game_fighter_cloth_passes.h"
