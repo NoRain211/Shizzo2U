@@ -17,6 +17,24 @@ constexpr float kRecompInterpMaxUiJumpPx = 160.0f;     // >160 logical px in 1/6
 // Row-major 4x4 multiply: out = left * right (safe if out aliases left or right).
 void recomp_interp_mul4(const float left[16], const float right[16], float out[16]);
 
+struct RecompInterpTrs {
+    float pos[3];
+    float quat[4];   // (x, y, z, w), unit length
+    float scale[3];  // scale[0] carries negative sign for reflections
+};
+
+// Two decomposed matrices and their slerp angle: what blending them at any alpha needs.
+struct RecompInterpTrsPair {
+    RecompInterpTrs prev, curr;  // curr.quat is on prev.quat's hemisphere
+    float theta, sin_theta;      // sin_theta 0 blends the nearly equal quaternions linearly
+};
+
+// Decomposes prev and curr once for every sub-frame's recomp_interp_trs_blend(). False on a
+// matrix that is not TRS, a mirror flip, a move past pos_cut or a turn below min_quat_dot.
+bool recomp_interp_trs_pair(const float prev[16], const float curr[16],
+    float pos_cut, float min_quat_dot, RecompInterpTrsPair &out);
+void recomp_interp_trs_blend(const RecompInterpTrsPair &pair, float alpha, float out[16]);
+
 // TRS-interpolates a rigid/bone world matrix; returns false (snapped to curr) on cut/teleport.
 bool recomp_interp_world_matrix(const float prev[16], const float curr[16],
     float alpha, float pos_cut, float out[16]);
