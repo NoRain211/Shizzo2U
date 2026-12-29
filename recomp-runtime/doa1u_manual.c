@@ -26,9 +26,10 @@
 #include <stdio.h>
 #include <string.h>
 
-/* DOA1U does not link DOA2U-only scene freeze, hit voice, jukebox, or live TV modules. */
+/* DOA1U does not link DOA2U-only scene freeze, hit voice, custom stage, jukebox, or live TV modules. */
 bool recomp_scene_freeze_overlay_hidden(void) { return false; }
 void recomp_hit_voice_set_rollback_frame(uint32_t frame, bool replaying) { (void)frame; (void)replaying; }
+void custom_stage_sounds_set_rollback_frame(uint32_t frame) { (void)frame; }
 void recomp_jukebox_set_rollback_replaying(bool replaying) { (void)replaying; }
 void recomp_live_costumes_tick(uint64_t now_ms) { (void)now_ms; }
 void recomp_live_tv_on_logoff(void) {}
