@@ -1144,43 +1144,47 @@ void recomp_shadow_prepare_packet(Presenter &p, const Packet &packet, bool final
     }
 }
 
-/* Runs the stage shadow pass where the scene ends, before a draw, and records
-   each scene draw's camera and casters. */
-template <typename P, typename RunShadow>
+/* Runs the stage shadow pass and GI where the scene ends, before a draw, and
+   records each scene draw's camera and casters. want_gi: the backend's GI is
+   on and usable. */
+template <typename P, typename RunShadow, typename RunGi>
 void recompSceneLightingBoundary(P &p, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout, uint32_t main_width, uint32_t main_height,
-    RunShadow &&run_shadow)
+    bool want_gi, RunShadow &&run_shadow, RunGi &&run_gi)
 {
-    if (recomp_d3d_draw_shadows_mode() != RECOMP_D3D_SHADOWS_MAP || p.shadow_failed) return;
+    const bool want_shadow = recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP && !p.shadow_failed;
+    if (!want_shadow && !want_gi) return;
     const bool scene_draw = recompD3dSceneDraw(draw, layout);
     /* A replayed packet's map is ready before its draws: shade the stage at the first
        draw of the fighter group (recomp_shadow_find_fighters), after the lit stage props.
        Unlit overlays (shoji, spray, decals) do not end the stage; 2D layers, copies and
        present still do (below). */
-    if (p.shadow_packet_prepared &&
+    if (want_shadow && p.shadow_packet_prepared &&
         recomp_shadow_note_lit_draw(p.shadow_scene, draw) &&
         p.shadow_scene.has_stage && !p.shadow_scene.done)
         recomp_d3d_publish_shadow_map(run_shadow());
     if (scene_draw) {
-        if (p.shadow_packet_prepared && draw.directional.enabled &&
+        if (want_shadow && p.shadow_packet_prepared && draw.directional.enabled &&
             !recomp_shadow_fighters_drawing(p.shadow_scene))
             p.shadow_scene.has_stage = true;
-        const bool collect_casters = !p.shadow_packet_prepared &&
+        const bool collect_casters = want_shadow && !p.shadow_packet_prepared &&
             !(p.shadow_reuse_map && p.shadow_scene.has_last_map);
         recomp_shadow_record_draw(p.shadow_scene, draw, layout, main_width, main_height,
             p.config.width, p.config.height, collect_casters);
     } else if (p.shadow_scene.has_scene && !draw.target.offscreen && layout.pretransformed) {
-        if (!p.shadow_scene.done) recomp_d3d_publish_shadow_map(run_shadow());
+        if (want_shadow && !p.shadow_scene.done) recomp_d3d_publish_shadow_map(run_shadow());
+        if (want_gi && !p.ssgi_done) run_gi();
     }
 }
 
-// Runs the scene's pending shadow pass before a main-target copy or present.
-template <typename P, typename RunShadow>
-void recompSceneLightingFinish(P &p, RunShadow &&run_shadow)
+// Runs the scene's pending shadow and GI passes before a main-target copy or present.
+template <typename P, typename RunShadow, typename RunGi>
+void recompSceneLightingFinish(P &p, bool want_gi, RunShadow &&run_shadow, RunGi &&run_gi)
 {
     if (p.shadow_scene.has_scene && !p.shadow_scene.done && !p.shadow_failed &&
         recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP)
         recomp_d3d_publish_shadow_map(run_shadow());
+    if (p.shadow_scene.has_scene && !p.ssgi_done && want_gi) run_gi();
 }
 
 // A main-target clear starts the scene again; present (frame_end) also drops the packet's map state.
@@ -1193,8 +1197,10 @@ void recompSceneLightingReset(P &p, bool frame_end)
         p.shadow_scene.has_last_map = p.shadow_scene.has_last_sun = false;
         recomp_d3d_publish_shadow_map(false);
     }
+    p.ssgi_history.reset(frame_end, p.shadow_scene.has_scene);
     p.shadow_scene.reset();
     p.shadow_scene.lit_draws_seen = 0u;
+    p.ssgi_done = false;
     if (frame_end) p.shadow_reuse_map = p.shadow_map_ready = p.shadow_packet_prepared = false;
 }
 

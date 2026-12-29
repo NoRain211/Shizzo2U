@@ -12,6 +12,7 @@
 #include "d3d_shader_cache.h"
 #include "d3d_shadow.h"
 #include "d3d_smooth_normals.h"
+#include "d3d_ssgi.h"
 #include "d3d_vblank.h"
 #include "d3d_window_events.h"
 #include "input_keyboard_win32.h"
@@ -439,6 +440,32 @@ struct RecompD3dPresenter {
     bool shadow_failed = false;
     bool shadow_reuse_map = false;
     bool shadow_map_ready = false, shadow_packet_prepared = false;
+    /* Opt-in cross-platform SSGI (d3d_ssgi.h / d3d_ssgi_d3d11.h). */
+    ID3D11VertexShader *ssgi_vs = nullptr;
+    ID3D11PixelShader *ssgi_pack_ps = nullptr;
+    ID3D11PixelShader *ssgi_trace_ps = nullptr;
+    ID3D11PixelShader *ssgi_blur_ps = nullptr;
+    ID3D11PixelShader *ssgi_apply_ao_ps = nullptr;
+    ID3D11PixelShader *ssgi_apply_bounce_ps = nullptr;
+    ID3D11Buffer *ssgi_cb = nullptr;
+    ID3D11SamplerState *ssgi_linear_sampler = nullptr;
+    ID3D11RasterizerState *ssgi_raster = nullptr;
+    ID3D11DepthStencilState *ssgi_depth_state = nullptr;
+    ID3D11BlendState *ssgi_mul_blend = nullptr;
+    ID3D11BlendState *ssgi_add_blend = nullptr;
+    ID3D11Texture2D *ssgi_packed_tex = nullptr;
+    ID3D11RenderTargetView *ssgi_packed_rtv = nullptr;
+    ID3D11ShaderResourceView *ssgi_packed_srv = nullptr;
+    ID3D11Texture2D *ssgi_color_tex = nullptr;
+    ID3D11ShaderResourceView *ssgi_color_srv = nullptr;
+    uint32_t ssgi_color_w = 0u, ssgi_color_h = 0u;
+    ID3D11Texture2D *ssgi_work_tex[2]{};
+    ID3D11RenderTargetView *ssgi_work_rtv[2]{};
+    ID3D11ShaderResourceView *ssgi_work_srv[2]{};
+    uint32_t ssgi_width = 0u, ssgi_height = 0u, ssgi_samples = 0u;
+    RecompSsgiHistory ssgi_history;
+    bool ssgi_done = false;
+    bool ssgi_failed = false;
     ID3D11Texture2D *back_buffer_copy = nullptr;
     ID3D11ShaderResourceView *back_buffer_sample = nullptr;
     ID3D11Texture2D *previous_frame = nullptr;
@@ -567,6 +594,8 @@ bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
 void releaseShadow(RecompD3dPresenter *presenter);
 bool runShadow(RecompD3dPresenter *presenter);
+void releaseSsgi(RecompD3dPresenter *presenter);
+bool runSsgi(RecompD3dPresenter *presenter);
 void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
 void finishSceneLighting(RecompD3dPresenter *presenter);
@@ -1028,6 +1057,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseCom(presenter->gamma_buffer);
     releaseSmaa(presenter);
     releaseShadow(presenter);
+    releaseSsgi(presenter);
     releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
@@ -1529,7 +1559,7 @@ HRESULT createColorTarget(RecompD3dPresenter *presenter, UINT width, UINT height
    its depth. They replace the presenter's only once all of them exist. The
    window blit picks the output's mip by its own scale, so a CRT mode below the
    render resolution averages the pixels it drops. The depth is typeless so
-   shadows and motion vectors can sample the values it holds. */
+   shadows, motion vectors and SSGI can sample the values it holds. */
 HRESULT createMainTargets(RecompD3dPresenter *presenter)
 {
     const UINT width = mainWidth(presenter), height = mainHeight(presenter);
@@ -3827,18 +3857,7 @@ HRESULT createCachedPixelShader(Args &&...args) { return createCachedShader(std:
 
 #include "d3d_motion_d3d11.h"
 #include "d3d_shadow_d3d11.h"
-
-void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
-    const RecompD3dVertexLayout &layout)
-{
-    recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
-        [presenter] { return runShadow(presenter); });
-}
-
-void finishSceneLighting(RecompD3dPresenter *presenter)
-{
-    recompSceneLightingFinish(*presenter, [presenter] { return runShadow(presenter); });
-}
+#include "d3d_ssgi_d3d11.h"
 
 /* SMAA 1x (iryoku/smaa, ultra preset) on the final resolved image. */
 bool createSmaa(RecompD3dPresenter *presenter)
@@ -4277,6 +4296,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         }
         releaseSmaa(presenter);
         releaseShadow(presenter);
+        releaseSsgi(presenter);
         releaseMotion(presenter);
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         presenter->quality_applied = want.generation;
@@ -4607,6 +4627,7 @@ RecompD3dPresenterError submitPresent(
                 counts.scaled_bias_draws * per_frame, counts.scaled_bias_indices * per_frame,
                 presenter->native_depth_bias ? "native" : "sv_depth");
             foldReplayCounts(presenter);
+            presenter->ssgi_history.report();
             std::fill(std::begin(presenter->refresh_holds), std::end(presenter->refresh_holds), 0u);
             presenter->present_gaps.clear();
             presenter->present_call_max_ms = 0.0;

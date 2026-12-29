@@ -142,9 +142,14 @@ on 3D draws (with linear mip filtering) to sharpen floors at oblique angles.
 **Dynamic Shadows: Shadow Map** (`--shadows map`, `RECOMP_D3D_SHADOWS=map`)
 renders a 2048x2048 fighter-focused directional PCF shadow map on both SDL_GPU
 and Direct3D 11 (`RECOMP_D3D_SUN_DIR=x,y,z` overrides the captured key light).
-At 120/180/240 fps the presenter reuses the 60 Hz shadow map.
+**Global Illumination** (`--gi ssgi`, `RECOMP_D3D_GI=ssgi`) adds
+cross-platform half/quarter-res **SSGI** + contact occlusion on all GPUs.
+At 120/180/240 fps the presenter reuses the 60 Hz shadow
+map and reprojects filtered SSGI using the last traced camera and depth.
+Camera cuts or missing history trigger a fresh trace. Set `RECOMP_PERF_COUNTER=1`
+to see traced and reprojected frame counts in the log.
 
-The saved lighting and shadow choices follow `tools/launcher_settings_schema.json`, in PC
+The saved lighting, shadow and GI choices follow `tools/launcher_settings_schema.json`, in PC
 SETTINGS index order; `tools/test_launcher_schema.py` checks the launchers,
 `run_game.py` and `pc_settings_store.cpp` against it. An older numeric
 anisotropy level of 2 or more loads as 16x.

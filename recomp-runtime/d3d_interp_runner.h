@@ -42,7 +42,7 @@ struct D3dInterpReplayHost {
         bool packet_draw) = nullptr;
     /* Called before a replay pass draws, with the packet it replays, so the
        shadow map is built from it before any of its draws (final_sub: the
-       authentic 60 Hz pass; interpolated passes reuse 60 Hz shadow state).
+       authentic 60 Hz pass; interpolated passes reuse 60 Hz shadow/GI state).
        Optional. */
     void (*prepare_shadow_packet)(void *ctx, const D3dCapturePacket *packet, bool final_sub) = nullptr;
 };

@@ -912,6 +912,7 @@ std::atomic<int> lighting_mode{-1};
 std::atomic<int> anisotropy_level{-1};
 std::atomic<int> shadows_mode{-1};
 std::atomic<bool> shadow_available{false};
+std::atomic<int> gi_mode{-1};
 std::atomic<int> smooth_normals_env{-1};
 
 uint32_t currentLightingMode()
@@ -966,6 +967,17 @@ uint32_t currentAnisotropy()
     }
     return static_cast<uint32_t>(level);
 }
+
+uint32_t currentGiMode()
+{
+    int mode = gi_mode.load(std::memory_order_relaxed);
+    if (mode < 0) {
+        mode = static_cast<int>(recomp_d3d_parse_gi(std::getenv("RECOMP_D3D_GI")));
+        int unset = -1;
+        if (!gi_mode.compare_exchange_strong(unset, mode, std::memory_order_relaxed)) mode = unset;
+    }
+    return static_cast<uint32_t>(mode);
+}
 }
 
 uint32_t recomp_d3d_parse_lighting(const char *value)
@@ -978,6 +990,12 @@ uint32_t recomp_d3d_parse_shadows(const char *value)
 {
     return value != nullptr && (std::strcmp(value, "map") == 0 || std::strcmp(value, "1") == 0 ||
         std::strcmp(value, "on") == 0) ? RECOMP_D3D_SHADOWS_MAP : RECOMP_D3D_SHADOWS_ORIGINAL;
+}
+
+uint32_t recomp_d3d_parse_gi(const char *value)
+{
+    return value != nullptr && (std::strcmp(value, "ssgi") == 0 || std::strcmp(value, "1") == 0)
+        ? RECOMP_D3D_GI_SSGI : RECOMP_D3D_GI_OFF;
 }
 
 uint32_t recomp_d3d_parse_anisotropy(const char *value)
@@ -1042,6 +1060,18 @@ bool recomp_d3d_presenter_shadow_active()
 uint32_t recomp_d3d_draw_shadows_mode()
 {
     return currentShadowsMode();
+}
+
+void recomp_d3d_presenter_set_gi_mode(uint32_t mode)
+{
+    const int clamped = mode <= RECOMP_D3D_GI_SSGI ? static_cast<int>(mode)
+        : static_cast<int>(RECOMP_D3D_GI_OFF);
+    gi_mode.store(clamped, std::memory_order_relaxed);
+}
+
+uint32_t recomp_d3d_draw_gi_mode()
+{
+    return currentGiMode();
 }
 
 bool recomp_d3d_draw_constants(

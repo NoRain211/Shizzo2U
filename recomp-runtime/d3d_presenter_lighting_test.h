@@ -210,7 +210,7 @@ static bool testReplaySettings()
 }
 
 #ifndef RECOMP_TEST_D3D11
-/* Whether the presenter holds the MSAA depth copy shadows read (d3d_test_hooks_sdl.h). */
+/* Whether the presenter holds the MSAA depth copy shadows and GI read (d3d_test_hooks_sdl.h). */
 bool d3d_backend_has_depth_copy(const RecompD3dPresenter *presenter);
 
 /* With MSAA, shadows read a depth copy: its draw shaders compile ahead of the
@@ -273,10 +273,10 @@ static bool testDepthCopyFollowsSettings()
 }
 #endif
 
-/* Exercises Realistic lighting, 16x anisotropy, and the dynamic directional
-   shadow map on the active presenter backend. Verifies the shadow map actually darkens the floor
+/* Exercises Realistic lighting, 16x anisotropy, dynamic directional shadow map
+   and SSGI on the active presenter backend. Verifies the shadow map actually darkens the floor
    under an elevated caster relative to an unshadowed floor pixel. */
-static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
+static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
 {
     char folder[MAX_PATH], path[MAX_PATH];
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "rgi", 0, path)) return false;
@@ -347,7 +347,7 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
        names each draw's replay record. */
     const auto submitScene = [&](RecompD3dPresenter *presenter, uint32_t frame_id,
                                  bool use_packet = false, bool mixed_stage = false,
-                                 bool final_sub = true, bool flip = true, uint64_t serial = 0u) -> bool {
+                                 bool contact = false, bool final_sub = true, bool flip = true, uint64_t serial = 0u) -> bool {
         D3dCapturePacket packet;
         const auto submit = [&](const RecompD3dPresenterCommand *command) {
             return use_packet ? packet.add(*command) : d3d_backend_submit(presenter, command);
@@ -395,7 +395,10 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
         };
 
         auto floor_cmd = makeDraw(floor_verts, 4u, quad_idx, 6u);
-        auto caster_cmd = makeDraw(caster_verts, 6u, caster_idx, 12u);
+        LitVertex box[6];
+        std::memcpy(box, caster_verts, sizeof box);
+        if (contact) for (auto &v : box) v.y -= 1.2f; // Put the front face against the floor.
+        auto caster_cmd = makeDraw(box, 6u, caster_idx, 12u);
         if (mixed_stage) {
             // A lit prop between two unlit stage meshes must not end the stage pass.
             // The elevated mesh should still cast onto the floor drawn after the prop.
@@ -467,14 +470,15 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
     projectPixel( 2.2f, 0.0f, 0.0f, lit_x, lit_y);
 
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "3");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "7");
     _putenv_s("RECOMP_D3D_MSAA", std::to_string(msaa).c_str());
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
     recomp_d3d_presenter_set_anisotropy(16u);
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+    recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
 
     RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create realistic+shadow presenter", d3d_backend_create(&config, &presenter));
+    bool passed = expect("create realistic+shadow+gi presenter", d3d_backend_create(&config, &presenter));
     if (passed) {
         if (!submitScene(presenter, 1u)) {
             std::fprintf(stderr, "FAIL submit realistic+shadow frame\n");
@@ -492,13 +496,22 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
             passed = false;
         }
 
+        // SSGI over the same scene must keep the bright floor visible and non-black.
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
+        unsigned char gi_px[3]{};
+        if (!submitScene(presenter, 2u) || !readPixel(1u, lit_x, lit_y, gi_px) || gi_px[1] <= 80) {
+            std::fprintf(stderr, "FAIL ssgi lit floor too dark: %u\n", gi_px[1]);
+            passed = false;
+        }
+
         // A replayed packet: the lit floor samples the shadow map forward, with no screen-space pass.
-        if (!submitScene(presenter, 2u, true)) {
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
+        if (!submitScene(presenter, 3u, true)) {
             std::fprintf(stderr, "FAIL submit packet shadow frame\n");
             passed = false;
         }
         unsigned char fwd_shadowed[3]{}, fwd_lit[3]{};
-        if (passed && readPixel(1u, shadow_x, shadow_y, fwd_shadowed) && readPixel(1u, lit_x, lit_y, fwd_lit)) {
+        if (passed && readPixel(2u, shadow_x, shadow_y, fwd_shadowed) && readPixel(2u, lit_x, lit_y, fwd_lit)) {
             const bool darker = shadowDarker(fwd_shadowed, fwd_lit);
             if (!darker) {
                 std::fprintf(stderr, "FAIL forward shadow map: shadowed(%d,%d)=%u lit(%d,%d)=%u\n",
@@ -509,8 +522,8 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
             passed = false;
         }
 
-        if (!submitScene(presenter, 3u, true, true) ||
-            !readPixel(2u, shadow_x, shadow_y, shadowed) || !readPixel(2u, lit_x, lit_y, lit_px) ||
+        if (!submitScene(presenter, 4u, true, true) ||
+            !readPixel(3u, shadow_x, shadow_y, shadowed) || !readPixel(3u, lit_x, lit_y, lit_px) ||
             !shadowDarker(shadowed, lit_px)) {
             std::fprintf(stderr, "FAIL mixed stage shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
             passed = false;
@@ -519,7 +532,7 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
         unsigned char facet[3]{};
         int facet_x = 0, facet_y = 0;
         projectPixel(-1.275f, 0.5f, 0.0f, facet_x, facet_y);
-        if (!readPixel(2u, facet_x, facet_y, facet) || std::abs(int(facet[1]) - int(shadowed[1])) > 2) {
+        if (!readPixel(3u, facet_x, facet_y, facet) || std::abs(int(facet[1]) - int(shadowed[1])) > 2) {
             std::fprintf(stderr, "FAIL facet in shadow: facet=%u floor=%u lit=%u\n", facet[1], shadowed[1], lit_px[1]);
             passed = false;
         }
@@ -527,14 +540,36 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
             std::fprintf(stderr, "FAIL mixed stage did not publish its shadow map\n");
             passed = false;
         }
+        // Compare the floor at the foot of the box with the same scene with
+        // GI off. A pass that never runs also passes a brightness-only check.
         recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
         if (recomp_d3d_presenter_shadow_active()) {
             std::fprintf(stderr, "FAIL original shadow still suppressed after mode switch\n");
             passed = false;
         }
+        passed &= submitScene(presenter, 5u, true, false, true);
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
+        passed &= submitScene(presenter, 6u, true, false, true);
+        passed &= submitScene(presenter, 7u, true, false, true, false);
+        int x = 0, y = 0;
+        projectPixel(0.0f, 0.0f, -0.7f, x, y);
+        for (unsigned frame = 5; frame <= 6; ++frame) {
+            int changed = 0, peak = 0;
+            for (int i = -10; i <= 10; ++i) {
+                unsigned char base[3]{}, shaded[3]{};
+                passed &= readPixel(4u, x + i, y, base) && readPixel(frame, x + i, y, shaded);
+                const int delta = std::abs(int(shaded[1]) - int(base[1]));
+                if (delta >= 2) ++changed;
+                peak = (std::max)(peak, delta);
+            }
+            if (changed < 3) {
+                std::fprintf(stderr, "FAIL GI contact frame=%u changed=%d peak=%d\n", frame + 1u, changed, peak);
+                passed = false;
+            }
+        }
         // A frame dropped without a flip ends its scene too: the next one without a stage gives the game its shadow back.
         recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
-        passed &= submitScene(presenter, 4u, true, true, true, false);
+        passed &= submitScene(presenter, 8u, true, true, false, true, false);
         const bool kept = recomp_d3d_presenter_shadow_active();
         auto menu = clearCommand();
         passed &= expect("clear without a stage", d3d_backend_submit(presenter, &menu));
@@ -544,13 +579,14 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
                 kept, recomp_d3d_presenter_shadow_active());
             passed = false;
         }
-        passed &= expect("destroy realistic+shadow presenter", d3d_backend_destroy(&presenter));
+        passed &= expect("destroy realistic+shadow+gi presenter", d3d_backend_destroy(&presenter));
     }
     // A packet's first pass has no map yet: what it cached must not hide the map its last pass builds.
+    recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
     if (passed && (passed = expect("create replayed shadow presenter", d3d_backend_create(&config, &presenter)))) {
         unsigned char shadowed[3]{}, lit_px[3]{};
-        if (!submitScene(presenter, 1u, true, false, false, false, 1u) ||
-            !submitScene(presenter, 2u, true, false, true, true, 1u) ||
+        if (!submitScene(presenter, 1u, true, false, false, false, false, 1u) ||
+            !submitScene(presenter, 2u, true, false, false, true, true, 1u) ||
             !readPixel(0u, shadow_x, shadow_y, shadowed) || !readPixel(0u, lit_x, lit_y, lit_px) ||
             !shadowDarker(shadowed, lit_px)) {
             std::fprintf(stderr, "FAIL replayed shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
@@ -562,12 +598,13 @@ static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
     recomp_d3d_presenter_set_anisotropy(0u);
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+    recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
     _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
     _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
     DeleteFileA(path);
     _putenv_s("RECOMP_D3D_MSAA", "");
-    deleteDumpFrames(path, 3u);
-    if (passed) std::puts("PASS realistic lighting, 16x AF and dynamic shadow map");
+    deleteDumpFrames(path, 7u);
+    if (passed) std::puts("PASS realistic lighting, 16x AF, dynamic shadow map and SSGI");
     return passed;
 }
 

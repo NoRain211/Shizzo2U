@@ -31,7 +31,7 @@ bool ensureMotion(RecompD3dPresenter *presenter)
         kFullscreenTriangleVsHlsl, sizeof kFullscreenTriangleVsHlsl - 1u,
         "vs", "vs_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "motion",
         &presenter->motion_vertex_shader);
-    // An unsized Texture2DMS needs shader model 4.1, as the shadow depth reads do.
+    // An unsized Texture2DMS needs shader model 4.1, as the shadow and SSGI depth reads do.
     if (SUCCEEDED(result)) {
         result = createCachedPixelShader(presenter->device,
             motion_source, sizeof motion_source - 1u,

@@ -783,6 +783,8 @@ add_executable(recomp_d3d_smooth_normals_test d3d_smooth_normals.cpp d3d_smooth_
 add_test(NAME recomp-runtime-d3d-smooth-normals COMMAND recomp_d3d_smooth_normals_test)
 add_executable(recomp_d3d_shadow_test d3d_shadow_test.cpp d3d_draw_model.c d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-shadow COMMAND recomp_d3d_shadow_test)
+add_executable(recomp_d3d_ssgi_test d3d_ssgi_test.cpp)
+add_test(NAME recomp-runtime-d3d-ssgi COMMAND recomp_d3d_ssgi_test)
 if(NOT MSVC)
     target_link_libraries(recomp_manual_test PRIVATE m)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)

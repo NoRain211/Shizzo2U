@@ -56,7 +56,7 @@ before gamma. Both can run together. SDL_GPU's main depth is D32F with stencil;
 format. Each falls back to the other where unsupported. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
 adds AMD FidelityFX CAS sharpening after anti-aliasing; unset or 0 leaves it
 off. SDL_GPU can neither sample nor resolve a multisampled depth, so with
-MSAA, dynamic shadows and motion vectors read a single-sample copy: the
+MSAA, dynamic shadows, SSGI and motion vectors read a single-sample copy: the
 main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
 1 - z without motion vectors) color target, which those passes resolve and
 read; silhouette edges then see the samples' average depth. Direct3D 11 reads
@@ -113,7 +113,7 @@ parts the camera culls, so a fighter's shadow stays whole at the edge of the
 screen. Only the model draws skip the view-cone test: a thrown accessory uses
 the same test to come to rest, which is fight state. The hook also marks the
 fighters' draws; every other caster is stage and stays cached off screen.
-Interpolated frames reuse 60 Hz shadow maps.
+Interpolated frames reuse 60 Hz shadow and GI results.
 See [development.md](development.md) for settings and diagnostics.
 
 **Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180

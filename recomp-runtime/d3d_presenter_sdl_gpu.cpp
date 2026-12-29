@@ -26,6 +26,7 @@
 #include "d3d_shader_compiler.h"
 #include "d3d_shadow.h"
 #include "d3d_smooth_normals.h"
+#include "d3d_ssgi.h"
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
 #include "d3d_window_events.h"
@@ -637,7 +638,7 @@ struct RecompD3dPresenter {
     float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
     /* SDL_GPU cannot sample or resolve a multisampled depth target, so with MSAA
        the main target's draws also write their depth to msaa_depth_copy (msaaDepthCopy) for
-       dynamic shadows and motion vectors. */
+       dynamic shadows, SSGI and motion vectors. */
     SDL_GPUTexture *msaa_depth_copy = nullptr;           // R16_FLOAT (reversed) or R32_FLOAT at main samples
     SDL_GPUTexture *msaa_depth_copy_resolved = nullptr;  // msaa_depth_copy resolved, what those passes read
     SDL_GPUTextureFormat msaa_depth_copy_format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
@@ -673,6 +674,20 @@ struct RecompD3dPresenter {
     bool shadow_reuse_map = false;
     // The packet's map is built before its draws (recomp_shadow_prepare_packet), and ready for them.
     bool shadow_map_ready = false, shadow_packet_prepared = false;
+    /* Opt-in cross-platform SSGI (d3d_ssgi.h / d3d_ssgi_sdl.h). */
+    SDL_GPUGraphicsPipeline *ssgi_pack_pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *ssgi_trace_pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *ssgi_blur_pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *ssgi_apply_ao_pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *ssgi_apply_bounce_pipeline = nullptr;
+    SDL_GPUTexture *ssgi_packed = nullptr;
+    SDL_GPUTexture *ssgi_work[2]{};
+    uint32_t ssgi_width = 0u, ssgi_height = 0u;
+    SDL_GPUSampleCount ssgi_samples = SDL_GPU_SAMPLECOUNT_1;
+    bool ssgi_depth_reversed = false;
+    RecompSsgiHistory ssgi_history;
+    bool ssgi_done = false;
+    bool ssgi_failed = false;
     SDL_GPUGraphicsPipeline *smaa_pipelines[3]{};  // edges, weights, blend
     SDL_GPUTexture *smaa_textures[5]{};  // edges, area, search, weights, output
     SDL_GPUTexture *smaa_stencil = nullptr;  // edges mark kept pixels in it, weights tests them
@@ -1055,7 +1070,7 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
 void applyQuality(RecompD3dPresenter *presenter);
 void applyDisplayMode(RecompD3dPresenter *presenter);
 void setWindowMode(RecompD3dPresenter *presenter, unsigned mode);
-// d3d_depth_copy_sdl.h: the single-sample depth shadows and motion vectors read with MSAA.
+// d3d_depth_copy_sdl.h: the single-sample depth shadows, SSGI and motion vectors read with MSAA.
 void releaseMsaaDepthCopy(RecompD3dPresenter *presenter);
 bool msaaDepthSink(const RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth);
 SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter);
@@ -1073,6 +1088,8 @@ void releaseShadow(RecompD3dPresenter *presenter);
 const DrawBindings &applyShadowForward(const RecompD3dPresenter *presenter, const DrawBindings &bindings,
     DrawBindings &shadowed, RecompD3dDrawConstants &constants);
 bool runShadow(RecompD3dPresenter *presenter);
+void releaseSsgi(RecompD3dPresenter *presenter);
+bool runSsgi(RecompD3dPresenter *presenter);
 void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
 void finishSceneLighting(RecompD3dPresenter *presenter);
@@ -2685,17 +2702,24 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
 #include "d3d_hdr_sdl.h"
 #include "d3d_motion_sdl.h"
 #include "d3d_shadow_sdl.h"
+#include "d3d_ssgi_sdl.h"
+
+bool wantSsgi(const RecompD3dPresenter *presenter)
+{
+    return recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF && !presenter->ssgi_failed;
+}
 
 void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout)
 {
     recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
-        [presenter] { return runShadow(presenter); });
+        wantSsgi(presenter), [presenter] { return runShadow(presenter); }, [presenter] { runSsgi(presenter); });
 }
 
 void finishSceneLighting(RecompD3dPresenter *presenter)
 {
-    recompSceneLightingFinish(*presenter, [presenter] { return runShadow(presenter); });
+    recompSceneLightingFinish(*presenter, wantSsgi(presenter),
+        [presenter] { return runShadow(presenter); }, [presenter] { runSsgi(presenter); });
 }
 
 /* Blits the picture to the window's acquired image in the game's aspect and
@@ -3078,6 +3102,7 @@ void releasePresenter(RecompD3dPresenter *presenter)
     releaseMsaaCopy(presenter);
     releaseMsaaDepthCopy(presenter);
     releaseShadow(presenter);
+    releaseSsgi(presenter);
     releaseMotion(presenter);
     releaseSmaa(presenter);
     if (presenter->hdr.pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->hdr.pipeline);
@@ -3358,6 +3383,7 @@ void applyQuality(RecompD3dPresenter *presenter)
     }
     releaseMsaaDepthCopy(presenter);
     releaseShadow(presenter);
+    releaseSsgi(presenter);
     releaseMotion(presenter);
     presenter->motion_previous = {};  // its viewport is in the old target's pixels
     releaseGamma(presenter);

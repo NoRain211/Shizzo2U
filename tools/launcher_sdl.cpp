@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Linux launcher: build the game from your Disc 2 ISO and pick resolution,
-// display mode, anti-aliasing, SMAA, sharpening, lighting, texture filtering, dynamic shadows,
+// display mode, anti-aliasing, SMAA, sharpening, lighting, texture filtering, dynamic shadows, global illumination,
 // widescreen, frame rate, VRR, 5.1 surround, DOA4 hit voices, the intro skip,
 // unlocks, costumes, swimsuits, the free camera, texture dumping, keyboard
 // bindings, updates and unified Import Disc, then exit 0 so run_game.py
@@ -58,6 +58,8 @@ const char *const kLightings[] = {"original", "realistic"};
 const char *const kLightingLabels[] = {"Original", "Realistic"};
 const char *const kShadows[] = {"original", "map"};
 const char *const kShadowLabels[] = {"Original", "Shadow Map"};
+const char *const kGiModes[] = {"off", "ssgi"};
+const char *const kGiLabels[] = {"Off", "SSGI"};
 const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
 const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
@@ -77,7 +79,7 @@ const char *const kGames[] = {"doa2u", "doa1u"};
 const char *const kGameLabels[] = {"DOA2 Ultimate", "DOA1 Ultimate"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, LIGHTING, ANISOTROPY, SHADOWS, UI_UPSCALE, WIDESCREEN, FPS, VRR,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, LIGHTING, ANISOTROPY, SHADOWS, GI, UI_UPSCALE, WIDESCREEN, FPS, VRR,
     SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT,
     SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, ADDED_COSTUMES, CHRISTIE, FREE_CAMERA, SWIMSUITS, START_FAVORITE,
     DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS,
@@ -97,6 +99,7 @@ Row kRows[] = {
     {"Lighting", static_cast<int>(std::size(kLightings)), false, nullptr, "Realistic lights per pixel with smooth normals; Original is Xbox vertex lighting"},
     {"Texture Filtering", 2, false, nullptr, "16x anisotropic filtering sharpens floors and textures at oblique angles"},
     {"Dynamic Shadows", static_cast<int>(std::size(kShadows)), false, nullptr, "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look"},
+    {"Global Illumination", static_cast<int>(std::size(kGiModes)), false, nullptr, "SSGI adds bounced light and shading where surfaces meet; extra GPU cost and alters Xbox look"},
     {"UI Upscaling", 2, true, nullptr, "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the game's camera; 16:9 menus keep their original proportions"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
@@ -135,7 +138,7 @@ static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 // The rows' keys in tools/launcher_settings_schema.json, and the choice labels it supplies.
 const std::pair<Item, const char *> kSchemaKeys[] = {
     {GAME, "game"}, {CHOOSE_ISO, "game_source"}, {RESOLUTION, "height"}, {DISPLAY_MODE, "displayMode"}, {WIDESCREEN, "screen"}, {FPS, "fps"},
-    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {LIGHTING, "lighting"}, {ANISOTROPY, "anisotropy"}, {SHADOWS, "shadows"},
+    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {LIGHTING, "lighting"}, {ANISOTROPY, "anisotropy"}, {SHADOWS, "shadows"}, {GI, "globalIllumination"},
     {UI_UPSCALE, "uiUpscale"}, {VRR, "vrr"}, {SURROUND, "surround"}, {HIT_VOICES, "hitVoiceVolume"},
     {VOICE_CHAT, "voiceChat"}, {TEXT_CHAT, "textChat"},
     {SKIP_INTRO, "skipIntro"}, {MAIN_MENU, "menuCategories"}, {UNLOCKS, "unlockAll"},
@@ -149,7 +152,7 @@ struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows;
 const Page kPages[] = {
     {"Game", "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs", false, {PLAY, GAME, CHOOSE_ISO, IMPORT_DISC}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings", true,
-        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, LIGHTING, ANISOTROPY, SHADOWS, UI_UPSCALE, VRR}},
+        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, LIGHTING, ANISOTROPY, SHADOWS, GI, UI_UPSCALE, VRR}},
     {"Audio", "Surround output, DOA4 hit voice volume and online chat", true,
         {SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT}},
     {"Gameplay", kGameplayHint, true,
@@ -173,6 +176,7 @@ struct Settings {
     std::string lighting = "original"; // "original" or "realistic"
     bool anisotropy = false;
     std::string shadows = "original"; // "original" or "map"
+    std::string gi = "off"; // "off" or "ssgi"
     bool ui_upscale = true;
     bool menu_categories = true;
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
@@ -606,6 +610,7 @@ Settings loadSettings(const std::string &path, SettingEntries *out_entries = nul
     settings.anisotropy = entryBool(entries, "anisotropy", false) ||
         entryInt(entries, "anisotropy", 0) >= 2; // older files hold the filter level
     settings.shadows = entryStr(entries, "shadows", "original");
+    settings.gi = entryStr(entries, "globalIllumination", "off");
     settings.ui_upscale = entryBool(entries, "uiUpscale", true);
     settings.menu_categories = entryBool(entries, "menuCategories", true);
     // Settings saved before 16:10 hold only a widescreen flag.
@@ -684,6 +689,7 @@ bool saveSettings(const std::string &path, const Settings &settings,
     put("lighting", std::string("\"") + settings.lighting + "\"");
     put("anisotropy", settings.anisotropy ? "true" : "false");
     put("shadows", std::string("\"") + settings.shadows + "\"");
+    put("globalIllumination", std::string("\"") + settings.gi + "\"");
     put("uiUpscale", settings.ui_upscale ? "true" : "false");
     put("menuCategories", settings.menu_categories ? "true" : "false");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
@@ -1159,6 +1165,7 @@ struct Launcher {
         case LIGHTING: return kLightingLabels[value];
         case ANISOTROPY: return value ? "16x" : "Off";
         case SHADOWS: return kShadowLabels[value];
+        case GI: return kGiLabels[value];
         case WIDESCREEN: return kScreens[value];
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
@@ -3708,6 +3715,7 @@ int main(int argc, char **argv)
     launcher.defaults[LIGHTING] = 0;
     launcher.defaults[ANISOTROPY] = 0;
     launcher.defaults[SHADOWS] = 0;
+    launcher.defaults[GI] = 0;
     launcher.defaults[UI_UPSCALE] = 1;
     launcher.defaults[MAIN_MENU] = 0; // grouped
     launcher.defaults[WIDESCREEN] = 1; // 16:9
@@ -3741,6 +3749,8 @@ int main(int argc, char **argv)
     launcher.choice[ANISOTROPY] = settings.anisotropy ? 1 : 0;
     for (int i = 0; i < static_cast<int>(std::size(kShadows)); ++i)
         if (settings.shadows == kShadows[i]) launcher.choice[SHADOWS] = i;
+    for (int i = 0; i < static_cast<int>(std::size(kGiModes)); ++i)
+        if (settings.gi == kGiModes[i]) launcher.choice[GI] = i;
     launcher.choice[UI_UPSCALE] = settings.ui_upscale ? 1 : 0;
     launcher.choice[MAIN_MENU] = settings.menu_categories ? 0 : 1;
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i)
@@ -3951,6 +3961,7 @@ int main(int argc, char **argv)
         settings.lighting = kLightings[launcher.choice[LIGHTING]];
         settings.anisotropy = launcher.choice[ANISOTROPY] != 0;
         settings.shadows = kShadows[launcher.choice[SHADOWS]];
+        settings.gi = kGiModes[launcher.choice[GI]];
         settings.ui_upscale = launcher.choice[UI_UPSCALE] != 0;
         settings.menu_categories = launcher.choice[MAIN_MENU] == 0;
         settings.screen = kScreens[launcher.choice[WIDESCREEN]];
