@@ -382,6 +382,8 @@ struct ReplayDraw {
     uint64_t geometry_serial = 0u;  // the replay serial its packet geometry offsets belong to
     const void *vertices = nullptr, *indices = nullptr;  // the packet bytes staged there
     uint32_t vertex_offset = 0u, index_offset = 0u;
+    uint64_t next_serial = 0u;     // the replay serial next_same_state belongs to
+    bool next_same_state = false;  // the fixed-function draw after it was in its state
 };
 
 /* The previous replayed fixed-function draw: its state, what it resolved and
@@ -391,6 +393,7 @@ struct ReplayDraw {
    lives, so within one serial equal pointers name equal bytes. */
 struct LastDraw {
     bool valid = false;  // draw holds a draw's state
+    uint32_t index = UINT32_MAX;  // the previous draw's record in replay_draws, if it has one
     bool per_pixel_lighting = false;
     RecompD3dPresenterDrawCommand draw{};
     ResolvedDraw resolved;
@@ -2127,11 +2130,13 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     if (draw.primitive_type == 2u && (draw.index_count < 2u || draw.index_count % 2u != 0u))
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     BoundTarget bound;
-    ResolvedDraw resolved;
+    ResolvedDraw local;
+    const ResolvedDraw *taken = nullptr;
     bool hit = false;
     const RecompD3dPresenterError resolve_error =
-        takeResolvedDraw(presenter, lookup, draw, layout, bound, resolved, hit);
+        takeResolvedDraw(presenter, lookup, draw, layout, bound, local, taken, hit);
     if (resolve_error != RECOMP_D3D_PRESENTER_OK) return resolve_error;
+    const ResolvedDraw &resolved = *taken;
     if (hit) timer.setStage(kSubmitHitNs);
     recompD3dCountDrawTexture(draw_texture_tally, draw, resolved.has_texture);
 
