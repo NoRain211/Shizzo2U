@@ -158,6 +158,17 @@ archives into `private/play-disc/.recomp-storage/partition5` before launch,
 replacing any of the wrong size. They are copies, not hardlinks: the installer
 reopens a stale archive with `CREATE_ALWAYS`.
 
+Disc loads run on another CRI thread. `cri_main_server_thread` (`0x2fc630`)
+waits for a vblank, then runs `stream_server_tick` (`0x3071f0`) through
+`cri_adxt_middleware_callback` (`0x2fd990`), the only entry of server queue 4.
+Each tick finishes the last ADXF block and asks for the next, at most 1 MB, so
+a load took one frame per block however fast the disc. The file server's queue
+6 (`0x300460`) holds only a movie worker and reads nothing. Offline,
+`stream_middleware_tick` (`program_manual.c`) repeats the callback while guest
+file reads complete, up to 32 times a vblank; the thread still sleeps in each
+read, at its own priority. On the frame clock (netplay, SyncTest) it ticks
+once, since the number of repeats would follow host timing.
+
 The CRT remainder intrinsic at `0x336dfe` is replaced as a whole with native
 `fmod`. It consumes the x87 divisor at ST(0) and dividend at ST(1), returns
 one x87 result, and pops only the return address. This avoids unseeded

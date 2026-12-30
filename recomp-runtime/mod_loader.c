@@ -27,6 +27,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <strings.h>
 #include <unistd.h>
 #endif
@@ -910,6 +911,70 @@ static uint64_t digest_file(uint64_t hash, const char *key, const char *entry, c
     return fnv(hash, &whole, sizeof whole);
 }
 
+static const uint64_t basis = 0xcbf29ce484222325ull;
+
+/* Costume files are hashed on several host threads: each hash stands alone, and
+   the mods can hold hundreds of megabytes of them. A worker takes the next
+   replacement and writes only that one's hash. */
+#ifdef _WIN32
+static volatile LONG next_hash;
+static DWORD WINAPI hash_costumes(LPVOID unused)
+#else
+static unsigned next_hash;
+static void *hash_costumes(void *unused)
+#endif
+{
+    (void)unused;
+    for (;;) {
+#ifdef _WIN32
+        const unsigned r = (unsigned)InterlockedIncrement(&next_hash) - 1u;
+#else
+        const unsigned r = __atomic_fetch_add(&next_hash, 1u, __ATOMIC_RELAXED);
+#endif
+        if (r >= replacement_count) return 0;
+        HostFile file;
+        if (strncmp(replacements[r].key, "costumes/", 9u) != 0 || !host_open(&file, replacements[r].path)) continue;
+        replacements[r].hash = digest_file(basis, "", "", &file);
+        host_close(&file);
+    }
+}
+
+/* This thread works too, so a thread that fails to start only costs time. */
+static void hash_all_costumes(void)
+{
+    enum { MAX_THREADS = 8 };
+    unsigned started = 0u;
+    next_hash = 0;
+#ifdef _WIN32
+    HANDLE workers[MAX_THREADS];
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    const unsigned cpus = system.dwNumberOfProcessors;
+#else
+    pthread_t workers[MAX_THREADS];
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    const unsigned cpus = online > 0 ? (unsigned)online : 1u;
+#endif
+    while (started + 1u < MAX_THREADS && started + 1u < cpus && started + 1u < replacement_count) {
+#ifdef _WIN32
+        workers[started] = CreateThread(NULL, 0, hash_costumes, NULL, 0, NULL);
+        if (workers[started] == NULL) break;
+#else
+        if (pthread_create(&workers[started], NULL, hash_costumes, NULL) != 0) break;
+#endif
+        ++started;
+    }
+    (void)hash_costumes(NULL);
+    for (unsigned i = 0u; i < started; ++i) {
+#ifdef _WIN32
+        WaitForSingleObject(workers[i], INFINITE);
+        CloseHandle(workers[i]);
+#else
+        pthread_join(workers[i], NULL);
+#endif
+    }
+}
+
 /* A CAT's script section, 0 without one, and its i-th (value, tag) entry. */
 static uint32_t cat_section(FILE *f)
 {
@@ -1096,7 +1161,6 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
     }
 
     /* Whole files: the last mod's wins. */
-    static const uint64_t basis = 0xcbf29ce484222325ull;
     digest = basis;
     for (unsigned c = 0u; c < change_count; ++c) {
         if (changes[c].entry[0] != '\0') continue;
@@ -1133,7 +1197,6 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         /* extra_costumes.c logs a per-fighter summary instead of one line per
            costume file, and offers each outfit online by its hash. */
         const bool costume_file = strncmp(replacements[r].key, "costumes/", 9u) == 0;
-        if (costume_file) replacements[r].hash = digest_file(basis, "", "", &file);
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
         if (!costume_file) fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
@@ -1141,6 +1204,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
             fprintf(stderr, "recomp mods: %s hashed\n", replacements[r].key);
         ++r;
     }
+    hash_all_costumes(); /* the list is final, so no entry moves under a worker */
     /* Once the list is final: a costume counts by whether its other file stayed. */
     for (unsigned r = 0u; r < replacement_count; ++r) {
         HostFile file;
