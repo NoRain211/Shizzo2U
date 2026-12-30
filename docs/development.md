@@ -36,6 +36,10 @@ cmake --build build/recomp-runtime --config Debug
 ctest --test-dir build/recomp-runtime -C Debug --output-on-failure
 ```
 
+Add `-DRECOMP_BUILD_RUNNER_STUB_CHECK=ON` to also compile and link the shipping
+runners (and the Linux launcher) over a stub program, as CI does; they run no
+game. The costume importer tests need `numpy` and `Pillow` and skip without them.
+
 To also test real PCM consumption on this PC's audio endpoint, configure with
 `-DRECOMP_NATIVE_AUDIO_TEST=ON`. Passing tests does not establish game
 compatibility.

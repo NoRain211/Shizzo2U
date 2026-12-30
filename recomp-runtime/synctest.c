@@ -135,7 +135,7 @@ void recomp_synctest_set_modules(const RecompSyncTestModule *table, size_t count
             count, (unsigned)MAX_MODULES);
         exit(2);
     }
-    memcpy(modules, table, count * sizeof *table);
+    if (count != 0u) memcpy(modules, table, count * sizeof *table);
     module_count = count;
     allocated = false;
     ring_layout_changed = true;

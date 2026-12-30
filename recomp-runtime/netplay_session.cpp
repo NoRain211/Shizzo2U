@@ -273,7 +273,7 @@ static void drawNotice(const RecompD3dPresenterTarget *target)
 
 static void presentNotice()
 {
-    notice.shown = std::chrono::steady_clock::now();
+    notice.shown = host.now();
     recomp_d3d8_present_overlay(drawNotice);
 }
 
@@ -282,7 +282,7 @@ static void presentNotice()
    run at the next present. */
 static bool noticeDue()
 {
-    return std::chrono::steady_clock::now() - notice.shown >= std::chrono::milliseconds(100);
+    return host.now() - notice.shown >= std::chrono::milliseconds(100);
 }
 
 // Presents the panel now.
@@ -303,7 +303,7 @@ static void stalled(std::chrono::steady_clock::time_point began)
     using namespace std::chrono;
     // A goodbye from the other runner ends the fight here instead of at the timeout.
     if (liveOpponentEnded()) return;
-    const auto now = steady_clock::now();
+    const auto now = host.now();
     // Keep the matchmaker client (heartbeats, relogon, CONNECT retries) running while a fight waits.
     static steady_clock::time_point livePumped{};
     if (rollback.mode == RollbackMode::Live && now - began >= milliseconds(100) &&
@@ -334,7 +334,7 @@ static void resumed(std::chrono::steady_clock::time_point began)
     if (!rollback.cur.interrupted) return;
     rollback.cur.interrupted = false;
     std::fprintf(stderr, "recomp netplay: the other player is back after %.1f s\n",
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+        std::chrono::duration<double>(host.now() - began).count());
 }
 
 // Live: the transport owns the route, so take its relay state before choosing a pace.
@@ -370,7 +370,7 @@ static void sendPads(std::int32_t advantage)
    past 250 a second. */
 static void repeatPads(std::chrono::steady_clock::time_point &sent)
 {
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = host.now();
     if (now - sent < repeatInterval()) return;
     sendPads(rollback.cur.advantage);
     sent = now;
@@ -382,14 +382,14 @@ static void repeatPads(std::chrono::steady_clock::time_point &sent)
 static void waitForPeer(std::chrono::steady_clock::time_point until, bool waitSocket)
 {
     using namespace std::chrono;
-    const auto now = steady_clock::now();
+    const auto now = host.now();
     if (until <= now) return;
     if (waitSocket && rollback.mode == RollbackMode::Live) {
         const auto ms = duration_cast<milliseconds>(until - now).count();
         if (ms >= 1) {
             const unsigned waitMs = ms > 1000 ? 1000u : static_cast<unsigned>(ms);
             if (recomp_live_transport_wait_readable(waitMs)) return;
-            if (steady_clock::now() >= until) return;
+            if (host.now() >= until) return;
         }
     }
     recomp_d3d_sleep_until(duration_cast<nanoseconds>(until.time_since_epoch()).count());
@@ -405,13 +405,13 @@ static std::uint32_t awaitFrontier(bool last)
     RecompRollbackSession &s = rollback.cur.session;
     const bool udp = networked();
     Clock::time_point sent{};
-    const Clock::time_point began = Clock::now();
+    const Clock::time_point began = host.now();
     // For measureHitch: when this side first saw its frame due, and first found it lacked the other's pads.
     Clock::time_point due{}, blocked{};
     const auto measured = [&] {
         const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
         rollback.cur.lateMs = due == Clock::time_point{} ? 0.0 : ms(due - std::max(began, rollback.cur.next_frame));
-        rollback.cur.blockedMs = blocked == Clock::time_point{} ? 0.0 : ms(Clock::now() - blocked);
+        rollback.cur.blockedMs = blocked == Clock::time_point{} ? 0.0 : ms(host.now() - blocked);
     };
     for (;;) {
         receivePads();
@@ -422,7 +422,7 @@ static std::uint32_t awaitFrontier(bool last)
         if (rollback.mode == RollbackMode::Live && liveOpponentEnded()) return RECOMP_ROLLBACK_NONE;
         // The local pad is read at the frame's start, so pacing adds no input lag.
         // Rewinds wait for it too, so one replay covers every pad that arrived.
-        const Clock::time_point checked = Clock::now();
+        const Clock::time_point checked = host.now();
         const bool started = checked >= rollback.cur.next_frame;
         if (started && due == Clock::time_point{}) due = checked;
         const std::uint32_t target = (started || last) ? recomp_rollback_take_rewind(&s) : RECOMP_ROLLBACK_NONE;
@@ -464,7 +464,7 @@ static std::uint32_t awaitFrontier(bool last)
         if (started && blocked == Clock::time_point{}) blocked = checked;
         if (!udp) recomp_stop(4, "rollback:stalled");
         repeatPads(sent);
-        const Clock::time_point now = Clock::now();
+        const Clock::time_point now = host.now();
         stalled(began);
         if (endRequested()) return RECOMP_ROLLBACK_NONE;
         const std::chrono::milliseconds interval = repeatInterval();
@@ -502,7 +502,7 @@ static void finishRollback()
         return;
     }
     const double seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - rollback.cur.started).count();
+        host.now() - rollback.cur.started).count();
     std::fprintf(stderr, "recomp rollback: frame %u reached after %u rollbacks loading %.0f ms "
         "(%u frames run again in %.0f ms, %u waited, %u saves in %.0f ms) in %.1f s\n",
         rollback.cur.session.frame, rollback.cur.rollbacks, rollback.cur.loadMs, rollback.cur.replayed,
@@ -536,7 +536,7 @@ static void finishLiveSession()
     recomp_xapi_frame_clock_set_late(false); // do not leak session lateness into the first post-session PRESENT
     reportLockstep();
     const double seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - rollback.cur.started).count();
+        host.now() - rollback.cur.started).count();
     std::fprintf(stderr, "recomp live: frame %u reached after %u rollbacks "
         "(%u frames run again, %u waited, %u saves) in %.1f s\n",
         rollback.cur.session.frame, rollback.cur.rollbacks, rollback.cur.replayed, rollback.cur.waited,
@@ -548,7 +548,7 @@ static void finishLiveSession()
     // Only a finish at this side's own stop frame; an end the other side caused sends nothing back.
     const bool atOwnStop = !endRequested();
     rollback.cur.phase = LivePhase::Tail;
-    rollback.cur.liveTailUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    rollback.cur.liveTailUntil = host.now() + std::chrono::milliseconds(500);
     if (atOwnStop && !rollback.cur.liveTailTell) {
         /* Every normal end tells the peer once its last pads are out, so a peer that reaches
            the same stop frame finishes cleanly first, and one that missed the last pads does
@@ -622,7 +622,7 @@ static void pumpLiveTail()
     if (rollback.cur.phase != LivePhase::Tail) return;
     recomp_netplay_receive(&rollback.net, &rollback.cur.session);
     compareChecks();
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = host.now();
     if (now < rollback.cur.liveTailUntil) {
         sendPads(0);
         return;
@@ -806,7 +806,7 @@ static void startLiveSession(std::uint32_t swap)
     recomp_live_reset_lockstep_batch();
     if (host.guestRam != nullptr) logSessionStartSpans();
     rollback.cur.active = true;
-    rollback.cur.started = std::chrono::steady_clock::now();
+    rollback.cur.started = host.now();
     if (const char *flip = std::getenv("RECOMP_ROLLBACK_FLIP"); flip != nullptr)
         rollback.cur.flip = static_cast<std::uint32_t>(std::strtoul(flip, nullptr, 10));
     std::fprintf(stderr, "recomp live: session starts at swap %u as player %u\n", swap, rollback.player);
@@ -823,7 +823,7 @@ static void scheduleFrame()
     using namespace std::chrono;
     // The grid's interval, and the nanosecond ticks the spread wait counts in.
     constexpr steady_clock::duration interval = nanoseconds(frameIntervalNs);
-    const steady_clock::time_point now = steady_clock::now();
+    const steady_clock::time_point now = host.now();
     // The first frame starts the grid on time; late frames may catch up by the two the presenter queues.
     const bool first = rollback.cur.next_frame == steady_clock::time_point{};
     rollback.cur.next_frame = first ? now : std::max(rollback.cur.next_frame + interval, now - 2 * interval);
@@ -846,7 +846,7 @@ static void paceOnlineFrame()
         return;
     }
     constexpr steady_clock::duration interval = nanoseconds(frameIntervalNs);
-    const steady_clock::time_point now = steady_clock::now();
+    const steady_clock::time_point now = host.now();
     if (onlineNext == steady_clock::time_point{}) {
         onlineNext = now;
         recomp_xapi_frame_clock_set_late(false);
@@ -961,7 +961,7 @@ static void measureHitch(std::chrono::steady_clock::time_point entered)
 {
     using namespace std::chrono;
     RollbackSession &r = rollback.cur;
-    const steady_clock::time_point left = steady_clock::now();
+    const steady_clock::time_point left = host.now();
     const bool live = r.session.window != 0u;
     // frameLeft is only set after a live wait, so a round's last frame counts as its window closes.
     if (r.frameLeft != steady_clock::time_point{})
@@ -1054,7 +1054,7 @@ static bool confirmSaveFrame()
     if (endRequested()) return s.rewind_to > running;
     if (s.remote_count <= running)
         std::fprintf(stderr, "recomp netplay: save in frame %u waits for the other player's input\n", running);
-    const auto began = std::chrono::steady_clock::now();
+    const auto began = host.now();
     std::chrono::steady_clock::time_point sent{};
     while (s.remote_count <= running) {
         recomp_netplay_receive(&rollback.net, &s);
@@ -1064,7 +1064,7 @@ static bool confirmSaveFrame()
         if (endRequested()) return s.rewind_to > running;
         // Already proven wrong: a peer that finished sends no more pads to wait for.
         if (s.rewind_to <= running) break;
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = host.now();
         const auto interval = repeatInterval();
         auto until = now + std::chrono::milliseconds(4);
         if (sent != std::chrono::steady_clock::time_point{} && sent + interval < until) until = sent + interval;
@@ -1133,9 +1133,9 @@ static bool saveFrame()
     const RecompRollbackSession &s = rollback.cur.session;
     if (s.frame < s.remote_count) return true;
     ++rollback.cur.saves;
-    const auto began = std::chrono::steady_clock::now();
+    const auto began = host.now();
     const bool saved = recomp_rollback_ring_save(s.frame);
-    rollback.cur.saveMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    rollback.cur.saveMs += std::chrono::duration<double, std::milli>(host.now() - began).count();
     return saved;
 }
 
@@ -1251,7 +1251,7 @@ static void onRollbackFrame(std::uint32_t swap)
             if (!recomp_rollback_ring_init(RECOMP_ROLLBACK_WINDOW)) recomp_stop(4, "rollback:ring");
             rollback.cur.active = true;
             ++rollback.sessions;
-            rollback.cur.started = std::chrono::steady_clock::now();
+            rollback.cur.started = host.now();
             if (const char *flip = std::getenv("RECOMP_ROLLBACK_FLIP"); flip != nullptr)
                 rollback.cur.flip = static_cast<std::uint32_t>(std::strtoul(flip, nullptr, 10));
             std::fprintf(stderr, "recomp rollback: session starts at swap %u as player %u\n",
@@ -1302,7 +1302,7 @@ static void onRollbackFrame(std::uint32_t swap)
             scheduleFrame();
             rollback.cur.paced = s.frame;
         }
-        const auto entered = std::chrono::steady_clock::now();
+        const auto entered = host.now();
         if (rollback.cur.rerunFrom != std::chrono::steady_clock::time_point{}) {
             const double rerunElapsedMs =
                 std::chrono::duration<double, std::milli>(entered - rollback.cur.rerunFrom).count();
@@ -1322,7 +1322,7 @@ static void onRollbackFrame(std::uint32_t swap)
         // Live: the other side left or this session failed; hand the fight back, runner running.
         if (liveSessionEnded()) return;
         if (target != RECOMP_ROLLBACK_NONE) {
-            const auto loadBegan = std::chrono::steady_clock::now();
+            const auto loadBegan = host.now();
             // The output pump must not play the buffers mid-rewind; the frames run again are muted anyway.
             recomp_dsound_buffer_set_output_suppressed(true);
             // shortcut: a save that cannot be rewound ends the run; netplay must drop to lockstep before the game saves.
@@ -1353,7 +1353,7 @@ static void onRollbackFrame(std::uint32_t swap)
             rollback.cur.rerunDepth = 0u;
             rollback.cur.lastRewind = rollback.cur.frontier - target;
             if (rollback.mode == RollbackMode::Live) recomp_live_xapi_rollback_rewind(target + 1u);
-            const auto loadedAt = std::chrono::steady_clock::now();
+            const auto loadedAt = host.now();
             rollback.cur.loadMs += std::chrono::duration<double, std::milli>(loadedAt - loadBegan).count();
             rollback.cur.rerunSimFrom = loadedAt;
             ++rollback.cur.rollbacks;

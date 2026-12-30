@@ -597,7 +597,7 @@ int main(void)
     /* Live 3D HRTF spatial hint: renders 3-channel float32 [HRTF_L, HRTF_R, wet]
        through DOA2U's own HRTF/crosstalk pipeline with exact 3D routing & level. */
     {
-        int8_t ear[32] = {0};
+        static int8_t ear[32]; /* the voices keep playing from it after this block */
         ear[0] = 64;
         const RecompHrtfFilter hrtf = {ear, ear, 3};
         float s_dry[18] = {0};
