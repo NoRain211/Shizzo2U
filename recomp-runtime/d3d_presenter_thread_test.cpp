@@ -4920,6 +4920,9 @@ int main(int argc, char **argv)
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
         {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
+#ifndef RECOMP_TEST_D3D11
+        {"pipeline_cache", [] { return testPipelineCache(); }, false},
+#endif
 #ifdef RECOMP_TEST_D3D11
         {"device_recovery", [] { return testDeviceRecovery(); }, false},
 #endif

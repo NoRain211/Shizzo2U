@@ -149,6 +149,74 @@ bool verticesLerpAndWrapGuard()
     return true;
 }
 
+/* Vertices blended four at a time match each one blended alone, bit for bit, in every
+   stride: moved, jumped and non-finite positions; equal, unit, short, zero and
+   non-finite normals; and the bytes in between. */
+bool vertexGroupsMatchSingles()
+{
+    const struct { uint32_t fvf, stride, normal; } layouts[] = {
+        {0x012u, 24u, 12u}, {0x042u, 16u, 0u}, {0x112u, 32u, 12u}, {0x116u, 36u, 16u}, {0x152u, 40u, 12u}};
+    uint32_t seed = 1u;
+    const auto random = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8u) / 16777216.0f;
+    };
+    constexpr uint32_t kCount = 4003u;
+    for (const auto &layout : layouts) {
+        std::vector<uint8_t> prev(static_cast<size_t>(kCount) * layout.stride), curr(prev.size());
+        for (uint32_t i = 0u; i < kCount; ++i) {
+            uint8_t *const at0 = prev.data() + static_cast<size_t>(i) * layout.stride;
+            uint8_t *const at1 = curr.data() + static_cast<size_t>(i) * layout.stride;
+            for (uint32_t k = 0u; k < layout.stride; k += 4u) {
+                const float a = random(), b = random();
+                std::memcpy(at0 + k, &a, 4u);
+                std::memcpy(at1 + k, &b, 4u);
+            }
+            float p0[3], p1[3];
+            for (unsigned k = 0u; k < 3u; ++k) {
+                p0[k] = random() * 20.0f - 10.0f;
+                p1[k] = p0[k] + random() * 0.5f;
+            }
+            if (i % 11u == 0u) p1[i % 3u] += 5.0f;
+            if (i % 97u == 0u) p1[i % 3u] = i % 2u != 0u ? NAN : INFINITY;
+            std::memcpy(at0, p0, sizeof p0);
+            std::memcpy(at1, p1, sizeof p1);
+            if (layout.normal == 0u) continue;
+            float n0[3], n1[3];
+            for (float *n : {n0, n1}) {
+                for (unsigned k = 0u; k < 3u; ++k) n[k] = random() * 2.0f - 1.0f;
+                const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                for (unsigned k = 0u; k < 3u; ++k) n[k] *= (i % 64u < 48u ? 1.0f : random()) / length;
+            }
+            if (i % 5u == 0u) std::memcpy(n1, n0, sizeof n0);
+            if (i % 71u == 0u) for (unsigned k = 0u; k < 3u; ++k) n1[k] = -n0[k];
+            if (i % 73u == 0u) n0[0] = n0[1] = n0[2] = n1[0] = n1[1] = n1[2] = 0.0f;
+            if (i % 79u == 0u) n1[i % 3u] = i % 2u != 0u ? NAN : INFINITY;
+            std::memcpy(at0 + layout.normal, n0, sizeof n0);
+            std::memcpy(at1 + layout.normal, n1, sizeof n1);
+        }
+        for (float alpha : {0.25f, 0.5f, 2.0f / 3.0f}) {
+            std::vector<uint8_t> group(prev.size()), single(prev.size());
+            CHECK(recomp_interp_vertices(prev.data(), curr.data(), layout.fvf, kCount, layout.stride,
+                alpha, 1.0f, group.data()));
+            for (uint32_t i = 0u; i < kCount; ++i) {
+                const size_t at = static_cast<size_t>(i) * layout.stride;
+                (void)recomp_interp_vertices(prev.data() + at, curr.data() + at, layout.fvf, 1u, layout.stride,
+                    alpha, 1.0f, single.data() + at);  // false for a jump, which stays at curr
+            }
+            CHECK(group == single);
+        }
+    }
+
+    // Two of eight jumped vertices are the 25% that still blends; a third rejects the mesh.
+    float from[8][4]{}, to[8][4]{}, out[8][4];
+    to[1][0] = to[6][0] = 3.0f;
+    CHECK(recomp_interp_vertices(from, to, 0x042u, 8u, sizeof from[0], 0.5f, 1.0f, out));
+    to[7][1] = 3.0f;
+    CHECK(!recomp_interp_vertices(from, to, 0x042u, 8u, sizeof from[0], 0.5f, 1.0f, out));
+    return true;
+}
+
 // End-to-end D3dFrameInterpolator: reordered draws, skinned bone matrices, lighting normals & CPU-deformed cloth.
 bool frameReorderedSkinnedCloth()
 {
@@ -1213,6 +1281,7 @@ int main(int argc, char **argv)
         {"world_mirrored_and_flip_snap", worldMirroredAndFlipSnap},
         {"camera_orbit_and_cuts", cameraOrbitAndCuts},
         {"vertices_lerp_and_wrap_guard", verticesLerpAndWrapGuard},
+        {"vertex_groups_match_singles", vertexGroupsMatchSingles},
         {"frame_reordered_skinned_cloth", frameReorderedSkinnedCloth},
         {"frame_flipped_backbuffer", frameFlippedBackbuffer},
         {"packed_draws_keep_their_history", packedDrawsKeepTheirHistory},

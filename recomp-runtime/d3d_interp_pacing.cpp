@@ -49,9 +49,9 @@ void D3dVrrPacer::beginTick(Mode mode, int64_t prep_start_us, int64_t prep_end_u
     if (lag_tick_) --target_n_;
     shrank_ = false;
     tick_sleep_us_ = 0;
+    if (perf_log_) perf_prep_us_ += prep_end_us - prep_start_us;
     if (!adaptive) return;
     advanceGrid(prep_start_us);
-    if (perf_log_) perf_prep_us_ += prep_us_;
 }
 
 void D3dVrrPacer::advanceGrid(int64_t prep_start_us)
@@ -94,31 +94,26 @@ int64_t D3dVrrPacer::paceDeadlineNs(uint32_t sub) const
 
 void D3dVrrPacer::noteCommit(int64_t duration_us)
 {
-    if (mode_ != Mode::ADAPTIVE) return;
     const int64_t commit_us = (std::max)(int64_t{0}, duration_us);
-    commit_work_us_.add(commit_us);
     if (perf_log_) perf_commit_us_ += commit_us;
+    if (mode_ == Mode::ADAPTIVE) commit_work_us_.add(commit_us);
 }
 
 void D3dVrrPacer::endPass(uint32_t sub, int64_t pass_start_us, int64_t pass_end_us, int64_t sleep_us)
 {
-    if (mode_ != Mode::ADAPTIVE) return;
     sleep_us = (std::max)(int64_t{0}, sleep_us);
-    tick_sleep_us_ += sleep_us;
     const int64_t work_us = (std::max)(int64_t{0}, pass_end_us - pass_start_us - sleep_us);
+    if (perf_log_) {
+        (sub == 0u ? perf_sub0_us_ : perf_subn_us_) += work_us;
+        perf_subn_count_ += sub != 0u ? 1u : 0u;
+    }
+    if (mode_ != Mode::ADAPTIVE) return;
+    tick_sleep_us_ += sleep_us;
     const int64_t deadline_us = deadlineUs(sub);
     // A pass that slept ended on its deadline; one that did not ended late, less the submit it still runs.
     last_slot_us_ = sleep_us > 0 ? deadline_us : (std::max)(deadline_us, pass_end_us - kSubmitLeadUs);
-    if (sub == 0u) {
-        sub0_work_us_ = work_us;
-        if (perf_log_) perf_sub0_us_ += work_us;
-    } else {
-        if (work_us <= kTickPeriodUs) subn_work_us_.add(work_us);
-        if (perf_log_) {
-            perf_subn_us_ += work_us;
-            ++perf_subn_count_;
-        }
-    }
+    if (sub == 0u) sub0_work_us_ = work_us;
+    else if (work_us <= kTickPeriodUs) subn_work_us_.add(work_us);
     if (sub + 1u >= target_n_) return;
     const int64_t elapsed_us = (std::max)(int64_t{0}, pass_end_us - tick_start_us_);
     const int64_t est_sub_us = sub == 0u && subn_work_us_.value > 0
@@ -186,7 +181,7 @@ void D3dVrrPacer::noteCleanTick()
 
 void D3dVrrPacer::endTick(int64_t now_us)
 {
-    if (mode_ != Mode::ADAPTIVE) return;
+    if (mode_ != Mode::ADAPTIVE) return logPerf();
     const int64_t tick_elapsed_us = (std::max)(int64_t{0}, now_us - tick_start_us_);
     const bool overran = shrank_ || (tick_elapsed_us > 17300 && tick_sleep_us_ < 500);
     if (overran) {

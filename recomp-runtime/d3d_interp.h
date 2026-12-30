@@ -132,6 +132,9 @@ private:
         const PrevCamera *fallback_camera = nullptr; // resolved once in prepare() from prev_cameras_
         bool interpolate_vertices = false;
         bool mark_dynamic_vb = false;               // propagated into PrevDraw::dynamic_vb on commit()
+        uint8_t moved_worlds = 0u;                  // FIXED_3D: bit b has world[b]'s blend in trs_pairs_
+        bool world_cut = false;                     // FIXED_3D: a world jumped, so every one stays at curr
+        size_t trs_first = 0u;                      // the first of moved_worlds' pairs, in bit order
     };
 
     struct HashMemo {
@@ -294,6 +297,9 @@ private:
         float transform[16];
     };
 
+    // Decomposes the matched fixed-function draw's moved worlds once for all of the tick's sub-frames.
+    void prepareWorlds(const RecompD3dPresenterDrawCommand &draw, const PrevDraw &prev, MatchInfo &match);
+
     // Fills match.kind and its identity; returns false for a draw no interpolation path accepts.
     bool classify(const RecompD3dPresenterDrawCommand &draw, MatchInfo &match);
     static uint64_t drawKey(const RecompD3dPresenterDrawCommand &draw);
@@ -334,6 +340,7 @@ private:
     HashMemo hash_memo_{};
     std::vector<uint8_t> prev_used_;
     std::vector<MatchInfo> matches_;
+    std::vector<RecompInterpTrsPair> trs_pairs_;  // MatchInfo::moved_worlds
     std::vector<size_t> contested_draws_;
     std::vector<MatchCandidate> match_pairs_;
     std::vector<uint8_t> vertex_scratch_;

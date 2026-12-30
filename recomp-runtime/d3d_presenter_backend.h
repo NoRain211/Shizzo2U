@@ -28,6 +28,9 @@ RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter);
 unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter);
 /* For tests: waits for the boot precompile to finish, where destroy would stop it. */
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter);
+/* SDL_GPU only, for tests: after the boot precompile, pipelines draws have used
+   and those built from an earlier run's records that no draw has taken yet. */
+void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting);
 /* SDL_GPU only, for tests: whether the presenter may switch the window to scRGB. */
 bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter);
 /* For tests: waits until the 2D art queued for xBRZ is drawn; the next draw of

@@ -7,6 +7,12 @@
 #include <cmath>
 #include <cstring>
 
+#if defined(__SSE2__) || defined(_M_X64)
+#define RECOMP_INTERP_SSE2 1
+#include <cfloat>
+#include <emmintrin.h>
+#endif
+
 namespace {
 
 constexpr float kCameraRotCosHalf = 0.9238795f; // cos(45 deg / 2): >45 deg turn in 1/60s = camera cut
@@ -105,38 +111,7 @@ float length3(const float v[3])
     return std::sqrt(dot3(v, v));
 }
 
-void slerpQuat(const float q0[4], const float q1_in[4], float alpha, float out[4])
-{
-    float q1[4] = {q1_in[0], q1_in[1], q1_in[2], q1_in[3]};
-    float dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
-    if (dot < 0.0f) {
-        dot = -dot;
-        for (int i = 0; i < 4; ++i) q1[i] = -q1[i];
-    }
-    float w0 = 1.0f - alpha;
-    float w1 = alpha;
-    if (dot <= 0.9995f) {
-        const float theta = std::acos((std::min)(dot, 1.0f));
-        const float sin_theta = std::sin(theta);
-        w0 = std::sin((1.0f - alpha) * theta) / sin_theta;
-        w1 = std::sin(alpha * theta) / sin_theta;
-    }
-    float len2 = 0.0f;
-    for (int i = 0; i < 4; ++i) {
-        out[i] = w0 * q0[i] + w1 * q1[i];
-        len2 += out[i] * out[i];
-    }
-    const float inv = len2 > 0.0f ? 1.0f / std::sqrt(len2) : 1.0f;
-    for (int i = 0; i < 4; ++i) out[i] *= inv;
-}
-
-struct Trs {
-    float pos[3];
-    float quat[4];   // (x, y, z, w), unit length
-    float scale[3];  // scale[0] carries negative sign for reflections
-};
-
-bool decomposeWorld(const float m[16], Trs &out)
+bool decomposeWorld(const float m[16], RecompInterpTrs &out)
 {
     out = {};
     if (!finiteMatrix(m)) return false;
@@ -220,7 +195,7 @@ bool decomposeWorld(const float m[16], Trs &out)
     return true;
 }
 
-void composeWorld(const Trs &trs, float out[16])
+void composeWorld(const RecompInterpTrs &trs, float out[16])
 {
     const float x = trs.quat[0], y = trs.quat[1], z = trs.quat[2], w = trs.quat[3];
     const float xx = x * x, yy = y * y, zz = z * z;
@@ -249,30 +224,12 @@ void composeWorld(const Trs &trs, float out[16])
     out[15] = 1.0f;
 }
 
-/* Decomposes prev and curr, rejects a mirror flip, a move past pos_cut or a
-   turn below min_quat_dot, and composes the TRS blend at alpha into out. */
 bool interpTrs(const float prev[16], const float curr[16], float alpha,
     float pos_cut, float min_quat_dot, float out[16])
 {
-    Trs t0{}, t1{};
-    if (!decomposeWorld(prev, t0) || !decomposeWorld(curr, t1) ||
-        (t0.scale[0] < 0.0f) != (t1.scale[0] < 0.0f)) {
-        return false;
-    }
-    const float dx = t1.pos[0] - t0.pos[0];
-    const float dy = t1.pos[1] - t0.pos[1];
-    const float dz = t1.pos[2] - t0.pos[2];
-    if (dx * dx + dy * dy + dz * dz > pos_cut * pos_cut) return false;
-    const float qdot = std::fabs(t0.quat[0] * t1.quat[0] + t0.quat[1] * t1.quat[1] +
-        t0.quat[2] * t1.quat[2] + t0.quat[3] * t1.quat[3]);
-    if (qdot < min_quat_dot) return false;
-    Trs blended{};
-    for (int i = 0; i < 3; ++i) {
-        blended.pos[i] = t0.pos[i] + alpha * (t1.pos[i] - t0.pos[i]);
-        blended.scale[i] = t0.scale[i] + alpha * (t1.scale[i] - t0.scale[i]);
-    }
-    slerpQuat(t0.quat, t1.quat, alpha, blended.quat);
-    composeWorld(blended, out);
+    RecompInterpTrsPair pair;
+    if (!recomp_interp_trs_pair(prev, curr, pos_cut, min_quat_dot, pair)) return false;
+    recomp_interp_trs_blend(pair, alpha, out);
     return true;
 }
 
@@ -319,6 +276,94 @@ bool interpVpConstants(unsigned vp_base, const float (*prev_c96_119)[4],
     return true;
 }
 
+#ifdef RECOMP_INTERP_SSE2
+// Three components of four vertices.
+struct Vec3x4 {
+    __m128 x, y, z;
+};
+
+__m128 load3(const uint8_t *at)
+{
+    const __m128i xy = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(at));
+    int32_t z;
+    std::memcpy(&z, at + 8, sizeof z);
+    return _mm_castsi128_ps(_mm_unpacklo_epi64(xy, _mm_cvtsi32_si128(z)));
+}
+
+void store3(__m128 v, uint8_t *at)
+{
+    _mm_storel_epi64(reinterpret_cast<__m128i *>(at), _mm_castps_si128(v));
+    const int32_t z = _mm_cvtsi128_si32(_mm_castps_si128(_mm_movehl_ps(v, v)));
+    std::memcpy(at + 8, &z, sizeof z);
+}
+
+Vec3x4 load3x4(const uint8_t *at, size_t stride)
+{
+    __m128 a = load3(at), b = load3(at + stride), c = load3(at + 2u * stride), d = load3(at + 3u * stride);
+    _MM_TRANSPOSE4_PS(a, b, c, d);
+    return {a, b, c};
+}
+
+void store3x4(const Vec3x4 &v, uint8_t *at, size_t stride)
+{
+    __m128 a = v.x, b = v.y, c = v.z, d = _mm_setzero_ps();
+    _MM_TRANSPOSE4_PS(a, b, c, d);
+    store3(a, at);
+    store3(b, at + stride);
+    store3(c, at + 2u * stride);
+    store3(d, at + 3u * stride);
+}
+
+__m128 dot3x4(const Vec3x4 &a, const Vec3x4 &b)
+{
+    return _mm_add_ps(_mm_add_ps(_mm_mul_ps(a.x, b.x), _mm_mul_ps(a.y, b.y)), _mm_mul_ps(a.z, b.z));
+}
+
+// a + alpha * d
+Vec3x4 lerp3x4(const Vec3x4 &a, const Vec3x4 &d, __m128 alpha)
+{
+    return {_mm_add_ps(a.x, _mm_mul_ps(alpha, d.x)), _mm_add_ps(a.y, _mm_mul_ps(alpha, d.y)),
+        _mm_add_ps(a.z, _mm_mul_ps(alpha, d.z))};
+}
+
+__m128 select4(__m128 mask, __m128 a, __m128 b)
+{
+    return _mm_or_ps(_mm_and_ps(mask, a), _mm_andnot_ps(mask, b));
+}
+
+__m128 bitsEqual(__m128 a, __m128 b)
+{
+    return _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_castps_si128(a), _mm_castps_si128(b)));
+}
+
+// recomp_interp_vertices' normal blend for four vertices; a lane it leaves alone stays n1.
+Vec3x4 lerpNormals(const Vec3x4 &n0, const Vec3x4 &n1, __m128 alpha)
+{
+    const __m128 same = _mm_and_ps(_mm_and_ps(bitsEqual(n0.x, n1.x), bitsEqual(n0.y, n1.y)), bitsEqual(n0.z, n1.z));
+    if (_mm_movemask_ps(same) == 15) return n1;
+    const __m128 one = _mm_set1_ps(1.0f), max = _mm_set1_ps(FLT_MAX);
+    const __m128 magnitude = _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff));
+    const Vec3x4 d = {_mm_sub_ps(n1.x, n0.x), _mm_sub_ps(n1.y, n0.y), _mm_sub_ps(n1.z, n0.z)};
+    const Vec3x4 n = lerp3x4(n0, d, alpha);
+    const __m128 len2 = dot3x4(n, n), len0_sq = dot3x4(n0, n0), len1_sq = dot3x4(n1, n1);
+    const auto isUnit = [&](__m128 len_sq) {
+        return _mm_cmplt_ps(_mm_and_ps(_mm_sub_ps(len_sq, one), magnitude), _mm_set1_ps(1e-3f));
+    };
+    const __m128 unit = _mm_and_ps(isUnit(len0_sq), isUnit(len1_sq));
+    __m128 length = one;
+    if (_mm_movemask_ps(unit) != 15) {
+        const __m128 len0 = _mm_sqrt_ps(len0_sq);
+        length = select4(unit, one,
+            _mm_add_ps(len0, _mm_mul_ps(alpha, _mm_sub_ps(_mm_sqrt_ps(len1_sq), len0))));
+    }
+    const __m128 scale = _mm_div_ps(length, _mm_sqrt_ps(len2));
+    __m128 keep = _mm_and_ps(_mm_cmpgt_ps(len2, _mm_set1_ps(1e-12f)), _mm_cmple_ps(len2, max));
+    keep = _mm_andnot_ps(same, _mm_and_ps(keep, _mm_cmple_ps(_mm_and_ps(scale, magnitude), max)));
+    return {select4(keep, _mm_mul_ps(n.x, scale), n1.x), select4(keep, _mm_mul_ps(n.y, scale), n1.y),
+        select4(keep, _mm_mul_ps(n.z, scale), n1.z)};
+}
+#endif
+
 } // namespace
 
 void recomp_interp_mul4(const float left[16], const float right[16], float out[16])
@@ -332,6 +377,56 @@ void recomp_interp_mul4(const float left[16], const float right[16], float out[1
         }
     }
     std::memcpy(out, tmp, sizeof tmp);
+}
+
+bool recomp_interp_trs_pair(const float prev[16], const float curr[16],
+    float pos_cut, float min_quat_dot, RecompInterpTrsPair &out)
+{
+    RecompInterpTrs &t0 = out.prev, &t1 = out.curr;
+    if (!decomposeWorld(prev, t0) || !decomposeWorld(curr, t1) ||
+        (t0.scale[0] < 0.0f) != (t1.scale[0] < 0.0f)) {
+        return false;
+    }
+    const float dx = t1.pos[0] - t0.pos[0];
+    const float dy = t1.pos[1] - t0.pos[1];
+    const float dz = t1.pos[2] - t0.pos[2];
+    if (dx * dx + dy * dy + dz * dz > pos_cut * pos_cut) return false;
+    float dot = t0.quat[0] * t1.quat[0] + t0.quat[1] * t1.quat[1] +
+        t0.quat[2] * t1.quat[2] + t0.quat[3] * t1.quat[3];
+    if (std::fabs(dot) < min_quat_dot) return false;
+    if (dot < 0.0f) {
+        dot = -dot;
+        for (float &q : t1.quat) q = -q;
+    }
+    out.theta = out.sin_theta = 0.0f;
+    if (dot <= 0.9995f) {
+        out.theta = std::acos(dot);
+        out.sin_theta = std::sin(out.theta);
+    }
+    return true;
+}
+
+void recomp_interp_trs_blend(const RecompInterpTrsPair &pair, float alpha, float out[16])
+{
+    const RecompInterpTrs &t0 = pair.prev, &t1 = pair.curr;
+    RecompInterpTrs blended;
+    for (int i = 0; i < 3; ++i) {
+        blended.pos[i] = t0.pos[i] + alpha * (t1.pos[i] - t0.pos[i]);
+        blended.scale[i] = t0.scale[i] + alpha * (t1.scale[i] - t0.scale[i]);
+    }
+    float w0 = 1.0f - alpha, w1 = alpha;
+    if (pair.sin_theta != 0.0f) {
+        w0 = std::sin((1.0f - alpha) * pair.theta) / pair.sin_theta;
+        w1 = std::sin(alpha * pair.theta) / pair.sin_theta;
+    }
+    float len2 = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        blended.quat[i] = w0 * t0.quat[i] + w1 * t1.quat[i];
+        len2 += blended.quat[i] * blended.quat[i];
+    }
+    const float inv = len2 > 0.0f ? 1.0f / std::sqrt(len2) : 1.0f;
+    for (float &q : blended.quat) q *= inv;
+    composeWorld(blended, out);
 }
 
 bool recomp_interp_world_matrix(const float prev[16], const float curr[16],
@@ -392,49 +487,70 @@ bool recomp_interp_vertices(const void *prev_bytes, const void *curr_bytes,
     const float max_jump_sq = max_jump * max_jump;
     const uint32_t jump_limit = vertex_count / 4u;
     uint32_t jumped = 0u;
-    for (uint32_t i = 0u; i < vertex_count; ++i) {
+    // Leaves the vertex at curr when it jumped; false once too many have.
+    const auto lerpVertex = [&](uint32_t i) {
         const size_t base = static_cast<size_t>(i) * vertex_stride;
         float p0[3], p1[3];
         std::memcpy(p0, src0 + base + layout.position_offset, sizeof p0);
         std::memcpy(p1, src1 + base + layout.position_offset, sizeof p1);
         const float dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
         const float d2 = dx * dx + dy * dy + dz * dz;
-        if (!std::isfinite(d2) || d2 > max_jump_sq) {
-            if (++jumped > jump_limit) return false;
-            continue;
-        }
+        if (!std::isfinite(d2) || d2 > max_jump_sq) return ++jumped <= jump_limit;
         const float p[3] = {p0[0] + alpha * dx, p0[1] + alpha * dy, p0[2] + alpha * dz};
         std::memcpy(dst + base + layout.position_offset, p, sizeof p);
-        if (has_normal) {
-            float n0[3], n1[3];
-            std::memcpy(n0, src0 + base + layout.normal_offset, sizeof n0);
-            std::memcpy(n1, src1 + base + layout.normal_offset, sizeof n1);
-            if (std::memcmp(n0, n1, sizeof n0) == 0) continue;
-            float n[3] = {
-                n0[0] + alpha * (n1[0] - n0[0]),
-                n0[1] + alpha * (n1[1] - n0[1]),
-                n0[2] + alpha * (n1[2] - n0[2]),
-            };
-            // Snow imprints use shorter normals for lighting. Preserve their
-            // length across subframes while avoiding extra sqrts for unit normals.
-            const float len2 = dot3(n, n);
-            if (std::isfinite(len2) && len2 > 1e-12f) {
-                const float len0_sq = dot3(n0, n0);
-                const float len1_sq = dot3(n1, n1);
-                float scale;
-                if (std::fabs(len0_sq - 1.0f) < 1e-3f && std::fabs(len1_sq - 1.0f) < 1e-3f) {
-                    scale = 1.0f / std::sqrt(len2);
-                } else {
-                    const float len0 = std::sqrt(len0_sq);
-                    scale = (len0 + alpha * (std::sqrt(len1_sq) - len0)) / std::sqrt(len2);
-                }
-                if (!std::isfinite(scale)) continue;
-                n[0] *= scale;
-                n[1] *= scale;
-                n[2] *= scale;
-                std::memcpy(dst + base + layout.normal_offset, n, sizeof n);
-            }
+        if (!has_normal) return true;
+        float n0[3], n1[3];
+        std::memcpy(n0, src0 + base + layout.normal_offset, sizeof n0);
+        std::memcpy(n1, src1 + base + layout.normal_offset, sizeof n1);
+        if (std::memcmp(n0, n1, sizeof n0) == 0) return true;
+        float n[3] = {
+            n0[0] + alpha * (n1[0] - n0[0]),
+            n0[1] + alpha * (n1[1] - n0[1]),
+            n0[2] + alpha * (n1[2] - n0[2]),
+        };
+        // Snow imprints use shorter normals for lighting. Preserve their
+        // length across subframes while avoiding extra sqrts for unit normals.
+        const float len2 = dot3(n, n);
+        if (!std::isfinite(len2) || len2 <= 1e-12f) return true;
+        const float len0_sq = dot3(n0, n0);
+        const float len1_sq = dot3(n1, n1);
+        float scale;
+        if (std::fabs(len0_sq - 1.0f) < 1e-3f && std::fabs(len1_sq - 1.0f) < 1e-3f) {
+            scale = 1.0f / std::sqrt(len2);
+        } else {
+            const float len0 = std::sqrt(len0_sq);
+            scale = (len0 + alpha * (std::sqrt(len1_sq) - len0)) / std::sqrt(len2);
         }
+        if (!std::isfinite(scale)) return true;
+        for (float &v : n) v *= scale;
+        std::memcpy(dst + base + layout.normal_offset, n, sizeof n);
+        return true;
+    };
+    uint32_t i = 0u;
+#ifdef RECOMP_INTERP_SSE2
+    // Four vertices at a time, bit-identical to lerpVertex, which takes a group where any vertex jumped.
+    const __m128 alpha4 = _mm_set1_ps(alpha);
+    const __m128 jump4 = _mm_set1_ps((std::min)(FLT_MAX, max_jump_sq));
+    for (; vertex_count - i >= 4u; i += 4u) {
+        const size_t base = static_cast<size_t>(i) * vertex_stride;
+        const Vec3x4 p0 = load3x4(src0 + base + layout.position_offset, vertex_stride);
+        const Vec3x4 p1 = load3x4(src1 + base + layout.position_offset, vertex_stride);
+        const Vec3x4 d = {_mm_sub_ps(p1.x, p0.x), _mm_sub_ps(p1.y, p0.y), _mm_sub_ps(p1.z, p0.z)};
+        if (_mm_movemask_ps(_mm_cmple_ps(dot3x4(d, d), jump4)) != 15) {
+            for (uint32_t k = i; k < i + 4u; ++k) {
+                if (!lerpVertex(k)) return false;
+            }
+            continue;
+        }
+        store3x4(lerp3x4(p0, d, alpha4), dst + base + layout.position_offset, vertex_stride);
+        if (!has_normal) continue;
+        const Vec3x4 n0 = load3x4(src0 + base + layout.normal_offset, vertex_stride);
+        const Vec3x4 n1 = load3x4(src1 + base + layout.normal_offset, vertex_stride);
+        store3x4(lerpNormals(n0, n1, alpha4), dst + base + layout.normal_offset, vertex_stride);
+    }
+#endif
+    for (; i < vertex_count; ++i) {
+        if (!lerpVertex(i)) return false;
     }
     return true;
 }
@@ -598,7 +714,7 @@ RecompInterpProgramResult recomp_interp_program_constants(const RecompInterpProg
     if (curr.has_interp_transforms && prev_view != nullptr && prev_proj != nullptr) {
         float curr_vp[16], inv_curr_vp[16], curr_w[16];
         recomp_interp_mul4(curr.interp_view, curr.projection, curr_vp);
-        Trs curr_trs{};
+        RecompInterpTrs curr_trs{};
         if (recomp_motion_invert(curr_vp, inv_curr_vp)) {
             recomp_interp_mul4(curr_wvp, inv_curr_vp, curr_w);
             if (decomposeWorld(curr_w, curr_trs)) {
