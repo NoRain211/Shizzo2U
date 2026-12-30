@@ -1203,7 +1203,9 @@ void recompSceneLightingReset(P &p, bool frame_end)
    adjacent pixels of a sloping wall can quantize to the same depth at 4K.
    Space the same four normal samples farther apart as resolution grows.
    That normal is the triangle's own. The shadow only fades (ndl_fade) on
-   surfaces turned far from the light, or low-poly snow and ice show facets. */
+   surfaces turned far from the light, or low-poly snow and ice show facets.
+   Only grazing light needs a depth bias on top of the normal offset; more
+   detaches the shadows from the fighters' feet. */
 #define RECOMP_SHADOW_FIELDS \
     "row_major float4x4 sh_inv_vp; row_major float4x4 sh_light_vp; " \
     "float4 sh_sun; float4 sh_screen; float4 sh_depth_map; float4 sh_fog; float4 sh_fog_depth;"
@@ -1251,15 +1253,15 @@ void recompSceneLightingReset(P &p, bool frame_end)
     " if (dot(N, eye - P) < 0.0) N = -N;\n" \
     " float ndl = dot(N, sh_sun.xyz);\n" \
     " if (ndl <= -0.95) discard;\n" \
-    " float ndl_pos = saturate(ndl);\n" \
     " float texel_w = sh_screen.w;\n" \
-    " float3 Pb = P + N * (texel_w * (3.0 + 3.0 * (1.0 - ndl_pos))) + sh_sun.xyz * (texel_w * 4.5);\n" \
+    " float graze = 1.0 - saturate(ndl);\n" \
+    " float3 Pb = P + N * (texel_w * (3.0 + 3.0 * graze));\n" \
     " float4 lp = mul(float4(Pb, 1.0), sh_light_vp);\n" \
     " float2 suv = lp.xy * float2(0.5, -0.5) + 0.5;\n" \
     " float sz_ref = lp.z;\n" \
     " if (suv.x <= 0.002 || suv.x >= 0.998 || suv.y <= 0.002 || suv.y >= 0.998 || sz_ref <= 0.0 || sz_ref >= 1.0) discard;\n" \
     " float edge = saturate(min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y)) * 8.0);\n" \
-    " float bias = max(0.0026, texel_w * (4.5 + 4.5 * (1.0 - ndl_pos)) * sh_fog_depth.y);\n" \
+    " float bias = texel_w * 9.0 * graze * graze * sh_fog_depth.y;\n" \
     " float occ = recompShadowOcclusion(suv, sz_ref - bias, sh_screen.z);\n" \
     " float ndl_fade = smoothstep(-0.95, -0.6, ndl);\n" \
     " float factor = lerp(1.0, sh_sun.w, occ * edge * ndl_fade * recompShadowFog(d));\n" \
