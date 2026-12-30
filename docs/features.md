@@ -132,7 +132,9 @@ Xbox Dashboard). See [Xbox Live](xbox-live.md) and
   sync and measure round-trip time and packet loss on paired peers (plus
   matchmaker-relayed `SEARCH_QOS` for lobby listings).
 - **Accounts and pairing.** First launch generates a local Ed25519 identity in
-  `.recomp-storage/live-identity.bin` (keep it private and backed up). Builds
+  `.recomp-storage/live-identity.bin`. Losing that file loses the account, so
+  copy it somewhere private with the launcher's **Updates > Backup Account**;
+  **Restore Account** puts a copy back. Builds
   pair on Git tree IDs and deterministic mod digests so mismatched builds or
   mods never desync each other.
 
@@ -170,7 +172,9 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   `Muted` (default: hear others, mic closed until you unmute, so Bluetooth
   headsets keep full-quality audio), `On` (mic
   unmuted), or `Off` (disables communicator and mic). Press **F7** anytime to
-  mute or unmute your microphone. Environment overrides: `RECOMP_VOICE=0|1`,
+  mute or unmute your microphone. **Voice Chat Volume** sets how loud the other
+  players are, and **Microphone** picks the recording device; a device plugged in
+  later is listed after a restart. Environment overrides: `RECOMP_VOICE=0|1`,
   `RECOMP_VOICE_MIC=<name>` and `RECOMP_VOICE_VOLUME=<0-200>`.
 
 ### Session text chat
@@ -182,6 +186,10 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   a panel in the bottom-left corner), `Stretch` (a panel across the bottom),
   `Float` (shadowed text across the bottom, no panel) or `Off` (no overlay,
   and **T** does nothing). Saved as `textChat` in `private/launcher.json`.
+- **Muting a player.** Send `/mute NAME` to hide a player's text and voice, and
+  `/unmute NAME` to undo it; `/mute` alone lists who is muted. The commands are
+  not sent to anyone, and the list is kept in
+  `.recomp-storage/muted-players.txt`. A muted player still hears you.
 - Chat lives in host memory only (cannot desync rollback) and runs through a
   word-aware slur filter on both client and matchmaker.
 
@@ -548,7 +556,11 @@ saved `private/launcher.json` settings.
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Dedication Card, Stage Select,
   Free Camera, Swimsuits, Start In Favorite, Texture Dump, Keyboard Player,
   Key Bindings), **Jukebox** (Music Folder), and **Updates** (Release Check,
-  Check at Startup).
+  Check at Startup, Backup Account, Restore Account, Create Bug Report).
+- **Create Bug Report** writes `private/bug-reports/doa2u-bug-report-<time>.zip`
+  with the version, your settings, mod folder names and the ends of the newest
+  logs, with private paths, user name and public IP addresses removed. It holds
+  no account file, saves, disc files or raw desync dumps.
 - **DOA1 Ultimate:** has no PC Settings page, so set Display Mode, Voice Chat and
   Text Chat in the launcher.
 - **Failed starts (macOS, Linux, Steam Deck):** when the game stops with an
@@ -586,6 +598,8 @@ profile).
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |
 | | Jukebox Toast | Off, On | Immediately offline (after DOA ONLINE if online) |
 | | Voice Chat | Muted, On, Off | Immediately |
+| | Voice Chat Volume | 0–200% in steps of 25% | Immediately |
+| | Microphone | Default, or a recording device | Immediately |
 | **Gameplay** | Unlocks | Everything, Earn | Immediately |
 | | CPU Costumes | Default, Random | Immediately offline (after DOA ONLINE if online) |
 | | Free Camera | Off, On | Immediately offline (after DOA ONLINE if online) |

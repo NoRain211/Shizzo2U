@@ -78,7 +78,7 @@ enum Item {
     SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE,
     DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS,
     MUSIC_FOLDER,
-    UPDATE, CHECK_UPDATES,
+    UPDATE, CHECK_UPDATES, BACKUP_ACCOUNT, RESTORE_ACCOUNT, BUG_REPORT,
     GAME, IMPORT_DISC, CHOOSE_ISO, PLAY,
     ITEM_COUNT
 };
@@ -115,6 +115,9 @@ Row kRows[] = {
     {"Music Folder", 1, false, "Custom Music", "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release automatically when the launcher opens"},
+    {"Backup Account", 1, false, "Support", "Saves your online account to a file you keep. Never share it: whoever has it can play as you"},
+    {"Restore Account", 1, false, nullptr, "Makes a backup file your online account again; the current one is kept as live-identity.bin.bak"},
+    {"Create Bug Report", 1, false, nullptr, "Makes a ZIP of settings and recent logs to attach to an issue; it holds no account, saves or game files"},
     {"Title", 2, false, nullptr, "Choose which Dead or Alive Ultimate game to launch"},
     {"Import Disc", 1, false, nullptr, "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, or Dimensions disc to import its music and extras"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
@@ -145,7 +148,8 @@ const Page kPages[] = {
     {"Gameplay", kGameplayHint, true,
         {SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, DEDICATION, STAGE_SELECT, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS}},
     {"Jukebox", "", false, {MUSIC_FOLDER}},
-    {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
+    {"Updates", "Checks GitHub for a newer release and installs it", true,
+        {UPDATE, CHECK_UPDATES, BACKUP_ACCOUNT, RESTORE_ACCOUNT, BUG_REPORT}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages));
 constexpr int kGamePage = 0, kVideoPage = 1, kAudioPage = 2, kGameplayPage = 3, kJukeboxPage = 4, kUpdatePage = 5;
@@ -942,7 +946,7 @@ struct Launcher {
     SDL_Process *build = nullptr;
     enum class TaskKind { Build, Import };
     TaskKind task_kind = TaskKind::Build;
-    enum class Disc { None, Game, ImportDisc };
+    enum class Disc { None, Game, ImportDisc, BackupAccount, RestoreAccount }; // what the open file dialog is for
     Disc picking = Disc::None;
     SDL_Process *optional_plan = nullptr;
     std::vector<OptionalDisc> optional_discs;
@@ -1143,6 +1147,9 @@ struct Launcher {
         if (item == CHOOSE_ISO) return "Choose ISO";
         if (item == IMPORT_DISC) return "Choose Disc";
         if (item == MUSIC_FOLDER) return "Open";
+        if (item == BACKUP_ACCOUNT) return "Backup";
+        if (item == RESTORE_ACCOUNT) return "Restore";
+        if (item == BUG_REPORT) return "Create";
         if (item == KEY_BINDINGS) return "Open Editor";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
@@ -1748,7 +1755,8 @@ struct Launcher {
     static bool isButton(int item)
     {
         return item == UPDATE || item == CHOOSE_ISO || item == PLAY ||
-            item == MUSIC_FOLDER || item == IMPORT_DISC || item == KEY_BINDINGS;
+            item == MUSIC_FOLDER || item == IMPORT_DISC || item == KEY_BINDINGS ||
+            item == BACKUP_ACCOUNT || item == RESTORE_ACCOUNT || item == BUG_REPORT;
     }
 
     void resetCurrentPage()
@@ -1766,21 +1774,70 @@ struct Launcher {
         }
     }
 
+    static bool openFolder(const std::filesystem::path &folder)
+    {
+        std::string url = "file://";
+        for (unsigned char c : folder.string()) {
+            if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
+            else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
+        }
+        return SDL_OpenURL(url.c_str());
+    }
+
     void openMusicFolder()
     {
         std::error_code error;
         const std::filesystem::path folder = std::filesystem::absolute(root + "/user_music", error);
         if (folder.empty()) return;
         std::filesystem::create_directories(folder, error);
-        std::string url = "file://";
-        for (unsigned char c : folder.string()) {
-            if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
-            else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
-        }
-        if (SDL_OpenURL(url.c_str()))
+        if (openFolder(folder))
             notice = "Put MP3, WAV or FLAC songs in user_music; they appear in the Jukebox as USER";
         else
             notice = "Open " + folder.string() + " for your own songs";
+    }
+
+    // Runs a short tools/support_tools.py command and shows its last line; false when it failed.
+    bool runSupport(const char *command, const char *path = nullptr, const char *option = nullptr)
+    {
+        if (hasTask() || installing) { notice = "Wait for the current task to finish"; return false; }
+        const std::string python = pythonExecutable(), script = root + "/tools/support_tools.py";
+        const char *args[] = {python.c_str(), script.c_str(), command, path, option, nullptr};
+        SDL_Process *support = SDL_CreateProcess(args, true);
+        if (support == nullptr) { notice = std::string("Cannot run python3: ") + SDL_GetError(); return false; }
+        int code = 1;
+        char *data = static_cast<char *>(SDL_ReadProcess(support, nullptr, &code));
+        SDL_DestroyProcess(support);
+        std::string output(data != nullptr ? data : "");
+        SDL_free(data);
+        output.erase(output.find_last_not_of(" \r\n") + 1);
+        output.erase(0, output.rfind('\n') + 1);
+        notice = output.empty() ? "support_tools.py failed" : output;
+        return code == 0 && !output.empty();
+    }
+
+    void createBugReport()
+    {
+        if (!runSupport("bug-report")) return;
+        const std::filesystem::path report = notice;
+        openFolder(report.parent_path());
+        notice = "Created " + report.filename().string() + ". Attach it to your issue";
+    }
+
+    void restoreAccount(const char *path)
+    {
+        const SDL_MessageBoxButtonData buttons[] = {
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Restore"},
+        };
+        SDL_MessageBoxData box{};
+        box.flags = SDL_MESSAGEBOX_WARNING;
+        box.window = window;
+        box.title = "Restore Account";
+        box.message = "Replace the online account on this computer with this backup?";
+        box.numbuttons = static_cast<int>(std::size(buttons));
+        box.buttons = buttons;
+        int chosen = 0;
+        if (SDL_ShowMessageBox(&box, &chosen) && chosen == 1) runSupport("restore-identity", path);
     }
 
     int activate(int item)
@@ -1792,6 +1849,9 @@ struct Launcher {
         if (item == KEY_BINDINGS) { openBindings(); return -1; }
         if (item == UPDATE) { startUpdate(false); return -1; }
         if (item == MUSIC_FOLDER) { openMusicFolder(); return -1; }
+        if (item == BACKUP_ACCOUNT) { chooseDisc(Disc::BackupAccount); return -1; }
+        if (item == RESTORE_ACCOUNT) { chooseDisc(Disc::RestoreAccount); return -1; }
+        if (item == BUG_REPORT) { createBugReport(); return -1; }
         return -1;
     }
 
@@ -1866,18 +1926,24 @@ struct Launcher {
         if (picking != Disc::None) return;
         if (hasTask() || installing) { notice = "Wait for the current task to finish"; return; }
         static SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
+        static SDL_DialogFileFilter account[] = {{"Account file", "bin;bak"}, {"All files", "*"}};
         static SDL_DialogFileFilter import_disc[] = {{"DOA disc images", "iso;xiso;cue;cci;3ds;afs;ssw"}, {"All files", "*"}};
         picking = disc;
         const SDL_PropertiesID props = SDL_CreateProperties();
         SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, disc == Disc::ImportDisc ? import_disc : iso);
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, disc == Disc::ImportDisc ? import_disc : disc == Disc::Game ? iso : account);
         SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 2);
         if (disc == Disc::Game)
             SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Dead or Alive Ultimate Disc 2 ISO");
+        else if (disc == Disc::BackupAccount) {
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Backup your online account");
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, "live-identity.bin");
+        } else if (disc == Disc::RestoreAccount)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Restore your online account from a backup");
         else
             SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
                 "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, or Dimensions disc");
-        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, discChosen, nullptr, props);
+        SDL_ShowFileDialogWithProperties(disc == Disc::BackupAccount ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE, discChosen, nullptr, props);
         SDL_DestroyProperties(props);
     }
 
@@ -1970,6 +2036,8 @@ struct Launcher {
         if (!path || disc == Disc::None) return;
         if (disc == Disc::Game) { useDisc(path); return; }
         if (disc == Disc::ImportDisc) { startDetect(normalizeDiscPick(path), false); return; }
+        if (disc == Disc::BackupAccount) runSupport("backup-identity", path, "--overwrite");
+        if (disc == Disc::RestoreAccount) restoreAccount(path);
     }
 
     // Drops are checked the same way as choosing Import Disc or the macOS/Windows launchers.

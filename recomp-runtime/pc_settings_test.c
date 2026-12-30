@@ -422,6 +422,8 @@ static void host_reset(unsigned device) { reset_device = device; }
 static const char *confirm_label_value = "Cross";
 static const char *host_confirm_label(void) { return confirm_label_value; }
 
+static const char *mic_names[3] = {"Headset Microphone (Realtek Audio)", "\xe3\x83\x9e\xe3\x82\xa4\xe3\x82\xaf", NULL};
+static const char *host_microphone(unsigned index, void *context) { (void)context; return index < 3u ? mic_names[index] : NULL; }
 static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
 static uint32_t kb_port;
 static uint32_t host_keyboard_port(void) { return kb_port; }
@@ -519,6 +521,7 @@ int main(void)
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
+    host.microphone = host_microphone;
     host.import_extras = host_import_extras;
     host.import_status = host_import_status;
     const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port, host_confirm_label};
@@ -572,6 +575,8 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_SPARRING_DUMMY) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_STAGE_SELECT) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_VERSUS_CPU) == 9u &&
+        recomp_pc_settings_choices(RECOMP_PC_CHAT_VOLUME) == 9u &&
+        recomp_pc_settings_choices(RECOMP_PC_MICROPHONE) == 3u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
@@ -587,6 +592,8 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_SPARRING_DUMMY) &&
         recomp_pc_settings_applies_now(RECOMP_PC_STAGE_SELECT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_VERSUS_CPU) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_CHAT_VOLUME) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_MICROPHONE) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -793,7 +800,7 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
     hook(draw, &context, 1u);
-    expect("audio values", value_count == 7u && ascii(values[0]) == 'S' &&
+    expect("audio values", value_count == 9u && ascii(values[0]) == 'S' &&
         ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
         ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q' &&
         ascii(values[5]) == 'O' && rd16(values[5] + 2u) == 'f'); /* the Jukebox toast row: Off, as saved */
@@ -828,6 +835,25 @@ int main(void)
         expect("voice chat steps", changed_setting == RECOMP_PC_VOICE_CHAT && changed_choice == (step + 1u) % 3u &&
             recomp_pc_settings_choice(RECOMP_PC_VOICE_CHAT) == (step + 1u) % 3u &&
             strcmp(value_str[6], voice_chats[step]) == 0);
+    }
+    /* Voice Chat Volume steps by 25%; Microphone steps Default, then the host's devices. */
+    wr16(CURSORS + 2u, 7u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(draw, &context, 1u);
+    expect("chat volume row", strcmp(label_str[7], "Voice Chat Volume") == 0 && changed_setting == RECOMP_PC_CHAT_VOLUME &&
+        changed_choice == 1u && strcmp(value_str[7], "25%") == 0);
+    expect("microphone row", strcmp(label_str[8], "Microphone") == 0 && strcmp(value_str[8], "Default") == 0);
+    wr16(CURSORS + 2u, 8u);
+    static const char *const microphones[3] = {"Headset Microphone...", "Mic 2", "Default"};
+    for (unsigned step = 0u; step < 3u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("microphone steps", changed_setting == RECOMP_PC_MICROPHONE && changed_choice == (step + 1u) % 3u &&
+            strcmp(value_str[8], microphones[step]) == 0);
     }
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u); /* back to the categories, on Audio */
@@ -1637,7 +1663,7 @@ int main(void)
     quick_press(0x2u), quick_press(0x2u), quick_press(0x8u), quick_press(0x2u); /* Audio, then Music */
     right_texts = 0u;
     recomp_pc_settings_quick_draw();
-    expect("quick volume text", right_texts == 7u && ascii(right_text[1]) == '8' &&
+    expect("quick volume text", right_texts == 9u && ascii(right_text[1]) == '8' &&
         rd16(right_text[1] + 2u) == '1' && ascii(right_text[3]) == '1' && rd16(right_text[3] + 4u) == '0');
     volume_set[0] = 999u;
     quick_press(0x8u);

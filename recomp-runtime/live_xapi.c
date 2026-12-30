@@ -869,7 +869,7 @@ static void live_string_verify_results(void)
    kernel's change bits, so only report actual changes to the backend; the
    game calls this every frame from online_update 0x2a5530. */
 /* The session's players as the game keeps them: g_session_players (0xf096f8),
-   8 slots of 0x5e bytes with the XUID at +0x24, and g_session_player_count
+   8 slots of 0x5e bytes with the XUID at +0x24 and the gamertag at +0x2c, and g_session_player_count
    (0xf099ec). A host's session_players_start (0x29ea90) puts the host in slot
    0, session_add_joining_player (0x29eb80) appends each player it lets in and
    session_remove_player (0x29cd60) takes one out, so the host's table is its
@@ -877,9 +877,27 @@ static void live_string_verify_results(void)
 enum {
     SESSION_PLAYER_BYTES = 0x5eu,
     SESSION_PLAYER_XUID = 0x24u,
-    SESSION_PLAYER_SLOTS = 8u,
+    SESSION_PLAYER_TAG = 0x2cu,
+    SESSION_PLAYER_SLOTS = RECOMP_LIVE_SESSION_PLAYERS,
     PRESENCE_IN_SESSION = 0x10u, /* XONLINE_NOTIFICATION's in-a-session bit */
 };
+
+unsigned recomp_live_session_players(uint64_t xuids[RECOMP_LIVE_SESSION_PLAYERS],
+    char gamertags[RECOMP_LIVE_SESSION_PLAYERS][RECOMP_LIVE_SESSION_TAG_BYTES])
+{
+    const RecompXdk5849Config *cfg = recomp_xdk5849_config();
+    if (cfg->live.session_players == 0u || cfg->live.session_player_count == 0u) return 0u;
+    const uint32_t players = live_xapi_u32(cfg->live.session_player_count);
+    unsigned count = 0u;
+    for (uint32_t i = 0u; i < players && i < SESSION_PLAYER_SLOTS; ++i) {
+        const uint32_t slot = cfg->live.session_players + i * SESSION_PLAYER_BYTES;
+        live_xapi_load(&xuids[count], slot + SESSION_PLAYER_XUID, sizeof xuids[0]);
+        live_xapi_load(gamertags[count], slot + SESSION_PLAYER_TAG, RECOMP_LIVE_SESSION_TAG_BYTES);
+        gamertags[count][RECOMP_LIVE_SESSION_TAG_BYTES - 1] = '\0';
+        if (xuids[count] != 0u) ++count;
+    }
+    return count;
+}
 
 static void report_members(const RecompLiveBackend *backend, uint32_t state, const uint8_t kid[8])
 {

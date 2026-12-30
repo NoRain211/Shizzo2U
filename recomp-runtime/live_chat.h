@@ -49,23 +49,28 @@ typedef struct RecompLiveChatSnapshot {
 } RecompLiveChatSnapshot;
 
 typedef bool (*RecompLiveChatSender)(const uint8_t kid[8], const char *text);
+/* The XUID of the player with this name in the session, for one who has not chatted. */
+typedef bool (*RecompLiveChatRoster)(const char *name, uint64_t *xuid);
 
 void recomp_live_chat_reset(void);
 void recomp_live_chat_set_sender(RecompLiveChatSender sender);
+void recomp_live_chat_set_roster(RecompLiveChatRoster roster); /* survives recomp_live_chat_reset, as the sender does */
 /* Survives recomp_live_chat_reset; under Off the next tick closes an open input box. */
 void recomp_live_chat_set_placement(unsigned placement);
 /* Pass the joined or watched session id each frame, or NULL outside a session.
    Leaving or switching sessions clears history and draft. */
 void recomp_live_chat_set_session(const uint8_t kid[8], bool watching_tv);
 /* Appends a chat message received from the matchmaker (drops mismatched session
-   or messages rejected by the client-side slur filter). */
+   or messages rejected by the client-side slur filter, and players muted here). */
 void recomp_live_chat_receive(const uint8_t kid[8], uint64_t xuid, const char *gamertag,
     const char *text, uint64_t now_ms);
 /* A local system notice, seen only here. False while the overlay does not draw
    (no session, hidden, or Text Chat off); the caller may try again. */
 bool recomp_live_chat_notice(const char *text, uint64_t now_ms);
 /* Submits a local chat line; runs the slur filter first and shows a local
-   notice when blocked. Returns true when handed to the sender. */
+   notice when blocked. Returns true when handed to the sender. "/mute NAME"
+   and "/unmute NAME" change this PC's mute list (live_mute.h) and are never
+   sent; "/mute" alone lists it. */
 bool recomp_live_chat_submit(const char *text, uint64_t now_ms);
 /* Processes hotkeys (T to open chat input, F8 to toggle visibility) and drains
    typed characters while typing. */

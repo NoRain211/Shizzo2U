@@ -87,13 +87,14 @@ Online play (work in progress): DOA ONLINE on the main menu opens the game's
 own Xbox Live pages, which run on the project's server. The first start writes
 `live-identity.bin` to the play folder's `.recomp-storage`, next to the saves,
 and the first logon makes an account from it, named after your game profile;
-losing that file loses the account. Quick Match, OptiMatch and the lobby have
-been played. Fights use rollback netcode, except Survival and Team Battle with
-more than one fighter on a team, which use the game's own lockstep. Friends,
-invites and rankings have only been tested without the game. Both players need
-this same release built from the same disc; players of other builds, or with
-different mods (added costumes aside), do not see each other's sessions.
-On Windows, allow the game through the firewall when asked.
+losing that file loses the account. UPDATES > BACKUP ACCOUNT in the launcher
+copies it somewhere safe; never share the copy. Quick Match, OptiMatch and the
+lobby have been played. Fights use rollback netcode, except Survival and Team
+Battle with more than one fighter on a team, which use the game's own lockstep.
+Friends, invites and rankings have only been tested without the game. Both
+players need this same release built from the same disc; players of other
+builds, or with different mods (added costumes aside), do not see each other's
+sessions. On Windows, allow the game through the firewall when asked.
 
 - DOA TV (DOA2 Ultimate only): the DOA TV icon on the DOA ONLINE menu watches
   public lobbies without taking a player slot.
@@ -137,7 +138,8 @@ Help and matchmaking chat on Discord: https://discord.gg/56TGGxZnE3
 
 Reporting problems: open an issue at
 https://github.com/NoRain211/Shizzo2U/issues and say what you did and what
-happened. Copy the "recomp stop" or crash lines from the end of the newest
+happened. UPDATES > CREATE BUG REPORT in the launcher makes a ZIP you can
+attach, with private paths removed. Or copy the "recomp stop" or crash lines from the end of the newest
 log in private\play-logs, the error Launcher.exe shows if there is no log, or
 the error from the newest private\build-logs folder if the build failed.
 Logs show your home folder and user name as ~; remove any other private paths,

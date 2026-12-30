@@ -1070,7 +1070,7 @@ void buildChatPanel(float width, float height, float display_aspect)
         char line[RECOMP_LIVE_CHAT_TEXT_MAX + 4];
         std::snprintf(line, sizeof line, "> %s%s", snap.draft, blink ? "_" : " ");
         chatText(ImVec4(0.95f, 0.96f, 0.98f, 1.0f), line, wrap_w, floating);
-        chatText(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide", wrap_w, floating);
+        chatText(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide   /mute NAME", wrap_w, floating);
     }
 
     ImGui::PopTextWrapPos();

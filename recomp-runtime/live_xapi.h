@@ -44,6 +44,11 @@ void recomp_live_pump(uint64_t now_ms);
 typedef struct { uint32_t picks, wins; } RecompCharacterCounts;
 const RecompCharacterCounts *recomp_live_character_counts(uint32_t array, bool summed);
 
+/* The session's players as the game lists them; returns how many. */
+enum { RECOMP_LIVE_SESSION_PLAYERS = 8, RECOMP_LIVE_SESSION_TAG_BYTES = 16 };
+unsigned recomp_live_session_players(uint64_t xuids[RECOMP_LIVE_SESSION_PLAYERS],
+    char gamertags[RECOMP_LIVE_SESSION_PLAYERS][RECOMP_LIVE_SESSION_TAG_BYTES]);
+
 /* Forget every guest pool address and task the glue holds. */
 void recomp_live_xapi_reset(void);
 

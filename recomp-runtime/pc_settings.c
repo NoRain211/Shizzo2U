@@ -56,6 +56,7 @@ enum {
     SHORTCUT_PC,                   /* the list's rows, one after another */
     SHORTCUTS_VIEW = CATEGORIES,   /* the list's settings column; the category list does not hold it */
     PORT_TEXT = 32,                /* UTF-16 units per controller row label or value buffer */
+    DEVICE_TEXTS = 2 * PORTS + 1,  /* those buffers, then the microphone's name */
     SHOWN = 10,                    /* the most settings a category holds */
     CATEGORY_X = 0x24,             /* the category bars' x; the settings' are at 0x10a */
     LABEL_X = 0x1d4,               /* where 0x91440 right-aligns a label, 0xca past its bar */
@@ -188,7 +189,7 @@ extern void sub_000FE450(void);
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
     COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
     101u, 101u, 101u, 2u, RECOMP_PC_HUD_SCOPES, RECOMP_PC_HUD_SCOPES, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES), 3u, 4u, 2u, 2u,
-    RECOMP_VS_CPU_LEVEL_CHOICES};
+    RECOMP_VS_CPU_LEVEL_CHOICES, RECOMP_PC_CHAT_VOLUMES, 1u}; /* the microphone's Default; choices_of counts the devices */
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -207,6 +208,8 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_SPARRING_DUMMY] = true,
     [RECOMP_PC_STAGE_SELECT] = true,
     [RECOMP_PC_VERSUS_CPU] = true,
+    [RECOMP_PC_CHAT_VOLUME] = true,
+    [RECOMP_PC_MICROPHONE] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
@@ -214,7 +217,8 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
      RECOMP_PC_FPS, -1, -1, -1, -1},
     {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, RECOMP_PC_LIGHTING, -1, -1, -1, -1, -1},
     {RECOMP_PC_AUDIO, RECOMP_PC_MUSIC_VOLUME, RECOMP_PC_EFFECTS_VOLUME, RECOMP_PC_VOICE_VOLUME,
-     RECOMP_PC_HIT_VOICES, RECOMP_PC_JUKEBOX_TOAST, RECOMP_PC_VOICE_CHAT, -1, -1, -1},
+     RECOMP_PC_HIT_VOICES, RECOMP_PC_JUKEBOX_TOAST, RECOMP_PC_VOICE_CHAT, RECOMP_PC_CHAT_VOLUME,
+     RECOMP_PC_MICROPHONE, -1},
     {RECOMP_PC_UNLOCKS, RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_KO_REPLAY, RECOMP_PC_INTRO,
      RECOMP_PC_DEDICATION, RECOMP_PC_REMEMBER_PICKS, RECOMP_PC_STAGE_SELECT, RECOMP_PC_VERSUS_CPU, IMPORT_ROW_PC},
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_NETPLAY_STATS, RECOMP_PC_FRAME_DATA,
@@ -236,7 +240,7 @@ static bool live[PC_ROWS], after_online[PC_ROWS];
    row shows when it has no name, and the selected setting's help line, which
    format_setting_help writes into a guest buffer. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + RECOMP_PC_CHAT_VOLUMES + 1,
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
@@ -318,7 +322,7 @@ static unsigned jb_quads;        /* ... and how many the frame has drawn */
 static float jb_shown;           /* the page's fade as the draw got it: 1 is shown */
 static unsigned jb_focus;        /* 0 deck, 1 cards, 2 Versus Music, 3 Stage Music */
 static unsigned jb_play_in;      /* frames until what plays follows the deck; 0 for never */
-static uint32_t port_text;       /* guest UTF-16 buffers: PORTS labels, then PORTS values */
+static uint32_t port_text;       /* guest UTF-16 buffers: PORTS labels, PORTS values, then the microphone's name */
 static uint32_t pc_help;         /* guest UTF-16 buffer: the selected setting's help line */
 static uint32_t shortcut_text;   /* guest UTF-16 buffers: the list's names, its keys, then Controllers' row */
 
@@ -378,7 +382,16 @@ static void change(unsigned setting, uint16_t choice)
     if (host.changed != NULL) host.changed(setting, choice, host.context);
 }
 
-/* A row's value text: a volume's number, or the choice's message. */
+/* The choices a setting has now. */
+static unsigned choices_of(unsigned setting)
+{
+    unsigned count = CHOICES[setting];
+    if (setting == RECOMP_PC_MICROPHONE && host.microphone != NULL)
+        while (count < UINT8_MAX && host.microphone(count - 1u, host.context) != NULL) ++count;
+    return count;
+}
+
+/* A row's value text: a volume's number, a microphone's name, or the choice's message. */
 static uint32_t value_for(unsigned language, unsigned setting, unsigned choice)
 {
     const int which = game_volume(setting);
@@ -386,6 +399,12 @@ static uint32_t value_for(unsigned language, unsigned setting, unsigned choice)
         char number[VOLUME_TEXT];
         snprintf(number, sizeof number, "%u", choice < VOLUME_MAX ? choice : VOLUME_MAX);
         return put_text(volume_text + 2u * VOLUME_TEXT * (unsigned)which, VOLUME_TEXT, number);
+    }
+    if (setting == RECOMP_PC_MICROPHONE && choice != 0u && choice < choices_of(setting)) {
+        char name[RECOMP_CONTROLLER_NAME_MAX + 1];
+        if (!recomp_controller_name(host.microphone(choice - 1u, host.context), name))
+            snprintf(name, sizeof name, "Mic %u", choice); /* the game's font has none of its letters */
+        return put_text(port_text + 2u * PORT_TEXT * 2u * PORTS, PORT_TEXT, name);
     }
     return text_in(language, value_message(setting) + (choice < CHOICES[setting] ? choice : 0u));
 }
@@ -424,7 +443,7 @@ static uint32_t format_setting_help(unsigned language, int setting)
 
 /* ---- Install -------------------------------------------------------- */
 
-unsigned recomp_pc_settings_choices(unsigned setting) { return setting < PC_ROWS ? CHOICES[setting] : 0u; }
+unsigned recomp_pc_settings_choices(unsigned setting) { return setting < PC_ROWS ? choices_of(setting) : 0u; }
 bool recomp_pc_settings_applies_now(unsigned setting) { return setting < PC_ROWS && live[setting]; }
 void recomp_pc_settings_set_live(unsigned setting, bool on) { if (setting < PC_ROWS) live[setting] = on; }
 void recomp_pc_settings_set_after_online(unsigned setting, bool on) { if (setting < PC_ROWS) after_online[setting] = on; }
@@ -654,12 +673,13 @@ void recomp_pc_settings_quick_input(void)
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
     const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
+    const unsigned count = choices_of((unsigned)setting);
     if ((pressed & 0x40004u) != 0u)
         *value = volume ? (uint16_t)(*value > 0u ? *value - 1u : 0u)
-                        : (uint16_t)((*value + CHOICES[setting] - 1u) % CHOICES[setting]);
+                        : (uint16_t)((*value + count - 1u) % count);
     else if ((pressed & 0x80008u) != 0u)
         *value = volume ? (uint16_t)(*value < VOLUME_MAX ? *value + 1u : VOLUME_MAX)
-                        : (uint16_t)((*value + 1u) % CHOICES[setting]);
+                        : (uint16_t)((*value + 1u) % count);
     if (*value != before) {
         play_sound(0x23u);
         quick_dirty = true;
@@ -729,7 +749,7 @@ void recomp_pc_settings_quick_draw(void)
             host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
     }
     drawing_pc = false;
-    memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
+    memset(recomp_memory(port_text, 2u * PORT_TEXT * DEVICE_TEXTS), 0, 2u * PORT_TEXT * DEVICE_TEXTS);
 
     const int setting = on_categories ? -1 : setting_at(cursor);
     const uint32_t formatted = format_setting_help(language, setting);
@@ -757,11 +777,11 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     probe = recomp_runner_alloc(4u, 4u);
     empty_text = recomp_runner_alloc(2u, 2u);
     quick = false;
-    port_text = recomp_runner_alloc(2u * 2u * PORT_TEXT * PORTS, 4u);
+    port_text = recomp_runner_alloc(2u * PORT_TEXT * DEVICE_TEXTS, 4u);
     pc_help = recomp_runner_alloc(2u * PC_HELP, 4u);
     shortcut_text = recomp_runner_alloc(2u * PORT_TEXT * (2u * RECOMP_PC_SHORTCUTS + 1u), 4u);
     for (unsigned row = 0u; row < PC_ROWS; ++row)
-        set_u16(values + 2u * row, choices[row] < CHOICES[row] ? choices[row] : 0u);
+        set_u16(values + 2u * row, choices[row] < choices_of(row) ? choices[row] : 0u);
 
     /* Page 8's row record (0) and value record (4), 26 apart, then the end. */
     reset_layout();
@@ -883,7 +903,7 @@ static void pc_input(void)
     const uint32_t value = values + 2u * (unsigned)setting;
     const uint16_t before = u16(value);
     const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
-    const uint32_t step[4] = {value, volume ? VOLUME_MAX : CHOICES[setting], volume ? 0u : 1u, 0u};
+    const uint32_t step[4] = {value, volume ? VOLUME_MAX : choices_of((unsigned)setting), volume ? 0u : 1u, 0u};
     kernel_call_lifted(sub_0011B9F0, step, 4u);
     const uint16_t after = u16(value);
     if (after != before) change((unsigned)setting, after);
@@ -1519,7 +1539,7 @@ static void pc_page_draw(uint32_t leaving)
     const uint32_t mark[6] = {context, layout, mask, row_cursor, rows_shown, leaving};
     const uint32_t eax = kernel_call_lifted(sub_00090F00, mark, 6u);
     drawing_pc = false;
-    memset(recomp_memory(port_text, 2u * 2u * PORT_TEXT * PORTS), 0, 2u * 2u * PORT_TEXT * PORTS);
+    memset(recomp_memory(port_text, 2u * PORT_TEXT * DEVICE_TEXTS), 0, 2u * PORT_TEXT * DEVICE_TEXTS);
     kernel_return_caller_cleanup(eax);
 }
 static void pc_draw(void) { pc_page_draw(0u); }

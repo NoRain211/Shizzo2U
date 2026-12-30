@@ -34,7 +34,11 @@ none. Each line counts the accounts, sessions, friends, requests, invites,
 mutes, stats and feedback, the CONNECT pairs and the cached answers and their
 KiB, then the relayed packets and KiB, the packets over a cap and the packets
 whose cookie was refused since the line before (a new socket's first request
-is one of them). It holds no addresses or names.
+is one of them), and last the deployed version. It holds no addresses or names.
+
+`--healthcheck` asks the server at `--address` (127.0.0.1 by default) and
+`--port` for an answer and exits 0 when one comes, 1 when none does. It asks
+without a cookie, so it creates nothing on the server.
 
 SIGTERM or Ctrl+C ends the server cleanly: it closes the socket and writes
 what changed to the store before it exits, so `systemctl stop` or a restart
@@ -105,6 +109,11 @@ These steps set up one like it.
    (systemd makes the folder, readable by the service alone), so accounts,
    friends, stats and the server's Ed25519 key outlive a restart.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
+
+   The startup and status lines name the deployed version from a `VERSION`
+   file beside `matchmaker.py`. Write it with each install, before the restart:
+
+       git describe --tags --always | sudo tee /opt/doa2u-matchmaker/VERSION
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
    (or `[<VM IPv6 address>]:47700` for a literal IPv6 address)
    and log on. The next status line
@@ -119,6 +128,31 @@ These steps set up one like it.
    built-in server instead. Both should log on and see the other's
    session in the Live pages, which is also the first test of punching
    through real routers.
+
+## Backup and uptime
+
+The store is one JSON file that the server replaces whole (write, sync,
+rename), so a plain copy is always a complete store, even while it runs. It
+holds every account's key and the server's Ed25519 seed: keep each copy as
+private as the original. Losing the seed locks out players whose runner
+pinned the old key. As root, `/etc/cron.d/doa2u-matchmaker` keeps 30 daily
+copies and restarts a server that stopped answering:
+
+    0 5 * * * root install -D -m 0600 /var/lib/doa2u-matchmaker/live.json /var/backups/doa2u-matchmaker/live-$(date +\%F).json && find /var/backups/doa2u-matchmaker -name 'live-*.json' -mtime +30 -delete
+    */5 * * * * root python3 /opt/doa2u-matchmaker/matchmaker.py --healthcheck >/dev/null || systemctl restart doa2u-matchmaker
+
+Copy the newest one off the VM too, for example with `scp`. To restore, stop
+the service, put the copy back as `live.json` in the same folder and start it:
+
+    sudo systemctl stop doa2u-matchmaker
+    sudo cp /var/backups/doa2u-matchmaker/live-<date>.json /var/lib/doa2u-matchmaker/live.json
+    sudo systemctl start doa2u-matchmaker
+
+`cp` onto the existing file keeps its owner, which the service needs. From
+another machine, the same probe checks the firewalls and DNS as well; run it
+from any scheduler that reports a failed command:
+
+    python3 tools/matchmaker.py --healthcheck --address <name or address> --port 47700
 
 ## Packets
 
@@ -207,7 +241,7 @@ rather than applied twice.
 The periodic status line holds only counts:
 `live: accounts 3, online 1, sessions 1, spectators 0, connects 0, pushes 0, friends 2,
 requests 1, invites 0, mutes 0, stats 4, feedback 0, pairs 0, cache 1 (0 KiB),
-relayed 0 (0 KiB), over the cap 0, bad cookies 0`. Per-event `live event:` lines
+relayed 0 (0 KiB), over the cap 0, bad cookies 0, version v0.9.0-3-g1a2b3c4`. Per-event `live event:` lines
 controlled by `--log-level` identify players only by gamertag and virtual
 `10.x.x.x` address, never by public endpoint.
 

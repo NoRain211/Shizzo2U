@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 namespace {
 
@@ -28,6 +29,7 @@ CaptureStream guest_capture;
 CaptureStream host_capture;
 bool failure_logged;
 bool device_logged;
+std::string chosen_device;
 std::atomic<bool> capture_muted{true};
 std::atomic<bool> chat_off{false};
 RecompVoiceCaptureSource custom_source;
@@ -44,12 +46,13 @@ void closeLocked(CaptureStream &capture)
     }
 }
 
-/* RECOMP_VOICE_MIC names the device: its exact name, else the first whose name
-   contains it (both ignoring case); the default device when unset or absent. */
+/* RECOMP_VOICE_MIC or PC SETTINGS names the device: its exact name, else the first
+   whose name contains it (both ignoring case); the default device when unset or absent. */
 SDL_AudioDeviceID recordingDevice()
 {
     const char *wanted = std::getenv("RECOMP_VOICE_MIC");
-    if (wanted == nullptr || wanted[0] == '\0') return SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+    if (wanted == nullptr || wanted[0] == '\0') wanted = chosen_device.c_str();
+    if (wanted[0] == '\0') return SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
     int count = 0;
     SDL_AudioDeviceID *devices = SDL_GetAudioRecordingDevices(&count);
     SDL_AudioDeviceID exact = 0, partial = 0;
@@ -63,8 +66,9 @@ SDL_AudioDeviceID recordingDevice()
     const SDL_AudioDeviceID found = exact != 0 ? exact : partial;
     if (!device_logged) {
         device_logged = true;
-        if (found != 0) std::fprintf(stderr, "recomp voice: RECOMP_VOICE_MIC uses %s\n", SDL_GetAudioDeviceName(found));
-        else std::fprintf(stderr, "recomp voice: no microphone matches RECOMP_VOICE_MIC; using the default\n");
+        // Without the name: players post logs, and a microphone is often named after its owner.
+        std::fprintf(stderr, found != 0 ? "recomp voice: using the chosen microphone\n"
+            : "recomp voice: the chosen microphone is not connected; using the default\n");
     }
     return found != 0 ? found : SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
 }
@@ -263,6 +267,28 @@ void recomp_voice_capture_set_muted(bool muted)
         }
     }
     capture_muted.store(false, std::memory_order_relaxed);
+}
+
+void recomp_voice_capture_set_device(const char *name)
+{
+    std::lock_guard<std::mutex> lock(capture_mutex);
+    if (chosen_device == name) return;
+    chosen_device = name;
+    device_logged = false;
+    for (CaptureStream *capture : {&guest_capture, &host_capture})
+        if (capture->wanted && !capture_muted.load(std::memory_order_relaxed)) openLocked(*capture);
+}
+
+void recomp_voice_capture_devices(void (*each)(const char *name, void *context), void *context)
+{
+    std::lock_guard<std::mutex> lock(capture_mutex);
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return;
+    int count = 0;
+    SDL_AudioDeviceID *devices = SDL_GetAudioRecordingDevices(&count);
+    for (int i = 0; devices != nullptr && i < count; ++i)
+        if (const char *name = SDL_GetAudioDeviceName(devices[i]); name != nullptr) each(name, context);
+    SDL_free(devices);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
 }
 
 bool recomp_voice_capture_device_open(void)

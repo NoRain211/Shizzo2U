@@ -905,6 +905,9 @@ static void check_type_counts(void)
     check("a short buffer stays terminated", strlen(tight) < sizeof tight);
 }
 
+static uint32_t filtered_ina;
+static bool filter_voice(uint32_t virtual_ina) { return virtual_ina == filtered_ina; }
+
 int main(void)
 {
     check_game_datagrams();
@@ -1239,6 +1242,17 @@ int main(void)
         send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
         check("voice off: the game's voice is heard again", guest_read(data, sizeof data, &from_ina, &from_port) ==
             (int)sizeof game_voice && data[2] == 7u);
+
+        /* A muted player's game voice is dropped; the rest of their datagrams are not. */
+        filtered_ina = ina_b;
+        recomp_live_transport_set_voice_filter(filter_voice);
+        size = (int)guest_wire(packet, ina_b, port_1000, game_voice, sizeof game_voice);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        size = (int)guest_wire(packet, ina_b, port_1000, game_other, sizeof game_other);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        check("a muted player's voice is dropped and their game goes on", guest_read(data, sizeof data, &from_ina,
+            &from_port) == (int)sizeof game_other && data[2] == 3u);
+        recomp_live_transport_set_voice_filter(NULL);
     }
 
     /* A lockstep batch (type 9) goes out a second time: before the next

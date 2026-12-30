@@ -2,8 +2,10 @@
 #include "live_chat.h"
 
 #include "input_keyboard_win32.h"
+#include "live_mute.h"
 #include "netplay.h"
 
+#include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -30,6 +32,7 @@ static struct {
     bool t_was_down;
     bool f8_was_down;
     RecompLiveChatSender sender;
+    RecompLiveChatRoster roster;
 } chat;
 static RecompLiveChatPlacement placement; /* outside chat so reset keeps it */
 
@@ -84,9 +87,11 @@ void recomp_live_chat_reset(void)
 {
     lock();
     const RecompLiveChatSender saved = chat.sender;
+    const RecompLiveChatRoster roster = chat.roster;
     const bool was_typing = chat.typing;
     memset(&chat, 0, sizeof chat);
     chat.sender = saved;
+    chat.roster = roster;
     unlock();
     if (was_typing) recomp_input_keyboard_want_text(false);
 }
@@ -95,6 +100,13 @@ void recomp_live_chat_set_sender(RecompLiveChatSender sender)
 {
     lock();
     chat.sender = sender;
+    unlock();
+}
+
+void recomp_live_chat_set_roster(RecompLiveChatRoster roster)
+{
+    lock();
+    chat.roster = roster;
     unlock();
 }
 
@@ -129,7 +141,7 @@ void recomp_live_chat_set_session(const uint8_t kid[8], bool watching_tv)
 void recomp_live_chat_receive(const uint8_t kid[8], uint64_t xuid, const char *gamertag,
     const char *text, uint64_t now_ms)
 {
-    if (kid == NULL || text == NULL) return;
+    if (kid == NULL || text == NULL || recomp_live_mute_has(xuid)) return;
     char clean[RECOMP_LIVE_CHAT_TEXT_MAX + 1];
     if (sanitize_line(text, clean) == 0u) return;
     if (recomp_netplay_chat_banned(clean)) return;
@@ -168,10 +180,55 @@ bool recomp_live_chat_notice(const char *text, uint64_t now_ms)
     return shown;
 }
 
+/* The player a name on screen stands for: the last to chat under it, else one in the session. */
+static bool find_player(const char *name, uint64_t *xuid)
+{
+    bool found = false;
+    lock();
+    for (uint32_t i = chat.count; i > 0u && !found; --i) {
+        const RecompLiveChatMessage *msg = &chat.messages[(chat.head + i - 1u) % RECOMP_LIVE_CHAT_HISTORY];
+        found = msg->xuid != 0u && recomp_live_mute_same_name(msg->gamertag, name);
+        if (found) *xuid = msg->xuid;
+    }
+    const RecompLiveChatRoster roster = chat.roster;
+    unlock();
+    return found || (roster != NULL && roster(name, xuid));
+}
+
+/* Runs a mute command; false when the line is not one. */
+static bool run_command(const char *line, uint64_t now_ms)
+{
+    char word[8];
+    const size_t length = strcspn(line, " ");
+    if (length >= sizeof word) return false;
+    memcpy(word, line, length);
+    word[length] = '\0';
+    const bool mute = recomp_live_mute_same_name(word, "/mute");
+    if (!mute && !recomp_live_mute_same_name(word, "/unmute")) return false;
+    const char *name = line + length + strspn(line + length, " ");
+    char notice[RECOMP_LIVE_CHAT_TEXT_MAX + 1], muted[RECOMP_LIVE_CHAT_TEXT_MAX - 32];
+    uint64_t xuid = 0u;
+    if (*name == '\0') {
+        recomp_live_mute_names(muted, sizeof muted);
+        if (muted[0] != '\0') snprintf(notice, sizeof notice, "Muted: %s", muted);
+        else snprintf(notice, sizeof notice, "Type /mute NAME to hide a player's chat and voice, /unmute NAME to undo it.");
+    } else if (mute ? !find_player(name, &xuid) : !recomp_live_mute_find(name, &xuid)) {
+        snprintf(notice, sizeof notice, mute ? "No player named %.32s here." : "%.32s is not muted.", name);
+    } else {
+        const bool saved = recomp_live_mute_set(xuid, name, mute);
+        snprintf(notice, sizeof notice, "%s %.32s%s", mute ? "Muted chat and voice from" : "Unmuted", name,
+            saved ? "." : " until the game closes; the list could not be saved.");
+    }
+    lock();
+    if (chat.active) push_message_locked(0u, "CHAT", notice, now_ms);
+    unlock();
+    return true;
+}
+
 bool recomp_live_chat_submit(const char *text, uint64_t now_ms)
 {
     char clean[RECOMP_LIVE_CHAT_TEXT_MAX + 1];
-    if (sanitize_line(text, clean) == 0u) return false;
+    if (sanitize_line(text, clean) == 0u || run_command(clean, now_ms)) return false;
     if (recomp_netplay_chat_banned(clean)) {
         lock();
         if (chat.active) push_message_locked(0u, "CHAT", "Message blocked by chat filter.", now_ms);

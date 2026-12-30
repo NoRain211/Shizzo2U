@@ -20,6 +20,7 @@ import re
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -2630,11 +2631,51 @@ async def save_loop(matchmaker, lock, stop, transport=None, dual_stack=False):
             await save_store(matchmaker, lock, now)
 
 
+def deployed_version():
+    """What this copy was deployed as: the VERSION file beside it (docs/matchmaking.md), else its checkout's commit."""
+    folder = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(folder, "VERSION"), encoding="utf-8") as file:
+            version = file.readline()
+    except (OSError, ValueError):
+        try:
+            version = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=folder, capture_output=True,
+                                     encoding="utf-8", errors="replace", timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            version = ""
+    return printable(version.strip().encode("utf-8")[:64]).decode("ascii") or "unknown"
+
+
+def healthcheck(address, port, timeout=1.0, tries=3):
+    """Whether a matchmaker answers there: a request without a cookie gets one back and changes nothing."""
+    try:
+        family, _, _, _, target = socket.getaddrinfo(address, port, type=socket.SOCK_DGRAM)[0]
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(target)
+            for _ in range(tries):
+                nonce = os.urandom(TOKEN)
+                try:
+                    sock.send(header(FRIENDS) + nonce + bytes(TOKEN) + bytes(4))
+                    answer = sock.recv(MAX_PACKET)
+                except socket.timeout:
+                    continue
+                except ConnectionError:  # refused at once, as while the service restarts
+                    time.sleep(timeout)
+                    continue
+                if answer[:len(COOKIE_HEAD) + TOKEN] == COOKIE_HEAD + nonce:
+                    return True
+    except OSError as error:
+        print(f"matchmaker: {error}", file=sys.stderr, flush=True)
+    return False
+
+
 async def serve(address, port, relay_only, status_seconds, store=None, log_level="info"):
     """Serves on address, or with None on IPv6 and IPv4 at once ("::"), falling back to
     "0.0.0.0" on a host without a dual-stack socket."""
     loop = asyncio.get_running_loop()
     log = (lambda line: print(line, flush=True)) if log_level != "none" else None
+    version = deployed_version()
     matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False, log=log, log_level=log_level,
                             latest_version=latest_version())
     if matchmaker.store_unreadable:
@@ -2656,7 +2697,7 @@ async def serve(address, port, relay_only, status_seconds, store=None, log_level
         except OSError:
             pass  # the OS keeps its own size
     print(f"matchmaker: UDP {address}:{port}{' relay only' if relay_only else ''}"
-          f"{' storing ' + store if store else ''} log={log_level}", flush=True)
+          f"{' storing ' + store if store else ''} log={log_level} version={version}", flush=True)
     lock, stop, shutdown = asyncio.Lock(), asyncio.Event(), asyncio.Event()
     signals = []
     for signum in (signal.SIGTERM, signal.SIGINT):  # systemctl stop sends SIGTERM: save, then end
@@ -2672,7 +2713,7 @@ async def serve(address, port, relay_only, status_seconds, store=None, log_level
                 await asyncio.wait_for(shutdown.wait(), status_seconds if status_seconds > 0 else None)
                 break
             except asyncio.TimeoutError:
-                print(matchmaker.live_status(loop.time()), flush=True)
+                print(f"{matchmaker.live_status(loop.time())}, version {version}", flush=True)
     finally:
         for signum in signals:
             loop.remove_signal_handler(signum)
@@ -2693,7 +2734,14 @@ def main():
     parser.add_argument("--store", metavar="PATH", help="keep Live accounts, friends and stats in this JSON file")
     parser.add_argument("--log-level", choices=LOG_LEVELS, default="info",
                         help="Live event log level: none, info or debug (default info; never logs public IPs)")
+    parser.add_argument("--healthcheck", action="store_true",
+                        help="ask the server at --address (default 127.0.0.1) and --port for an answer, then exit 0 or 1")
     arguments = parser.parse_args()
+    if arguments.healthcheck:
+        address = arguments.address or "127.0.0.1"
+        healthy = healthcheck(address, arguments.port)
+        print(f"matchmaker: UDP {address}:{arguments.port} {'answers' if healthy else 'does not answer'}", flush=True)
+        sys.exit(0 if healthy else 1)
     try:
         asyncio.run(serve(arguments.address, arguments.port, arguments.relay_only, arguments.status,
                           arguments.store, arguments.log_level))

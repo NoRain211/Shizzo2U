@@ -838,6 +838,7 @@ add_executable(recomp_live_voice_test live_voice.c voice_mask_dsp.c xdk5849_conf
 target_link_libraries(recomp_live_voice_test PRIVATE opus)
 add_test(NAME recomp-runtime-live-voice COMMAND recomp_live_voice_test)
 set_tests_properties(recomp-runtime-live-voice PROPERTIES ENVIRONMENT "RECOMP_VOICE_VOLUME=50")
+add_test(NAME recomp-runtime-live-voice-volume COMMAND recomp_live_voice_test volume)
 add_test(NAME recomp-runtime-live-voice-xhv COMMAND recomp_live_voice_test xhv)
 set_tests_properties(recomp-runtime-live-voice-xhv PROPERTIES ENVIRONMENT "RECOMP_VOICE_CODEC=xhv")
 if(NOT MSVC)
@@ -1074,7 +1075,7 @@ set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlays, chat and save screenshots.
-add_library(recomp_live_chat STATIC live_chat.c host_notice.c netplay_names.c)
+add_library(recomp_live_chat STATIC live_chat.c host_notice.c live_mute.cpp settings_file.cpp netplay_names.c)
 target_include_directories(recomp_live_chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(recomp_live_chat PUBLIC recomp_keyboard)
 add_executable(recomp_live_chat_test live_chat_test.c)

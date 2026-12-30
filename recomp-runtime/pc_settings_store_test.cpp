@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -62,7 +63,7 @@ int main()
         c[RECOMP_PC_REMEMBER_PICKS] == 0u && c[RECOMP_PC_KEYBOARD_PORT] == 0u &&
         c[RECOMP_PC_FPS] == 0u && c[RECOMP_PC_VOICE_CHAT] == 0u && c[RECOMP_PC_TEXT_CHAT] == 0u &&
         c[RECOMP_PC_SPARRING_DUMMY] == 0u && c[RECOMP_PC_STAGE_SELECT] == 0u &&
-        c[RECOMP_PC_VERSUS_CPU] == 0u);
+        c[RECOMP_PC_VERSUS_CPU] == 0u && c[RECOMP_PC_CHAT_VOLUME] == 4u && c[RECOMP_PC_MICROPHONE] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -304,6 +305,49 @@ int main()
         expect("other voice chat is muted", recomp_pc_settings_read(path, store, again) &&
             again[RECOMP_PC_VOICE_CHAT] == 0u);
     }
+
+    // Voice Chat Volume round trips 0% to 200%; a missing or unknown one is 100%, any other the nearest.
+    for (unsigned choice = 0u; choice < RECOMP_PC_CHAT_VOLUMES; ++choice) {
+        write(path, "{}");
+        again[RECOMP_PC_CHAT_VOLUME] = static_cast<uint8_t>(choice);
+        recomp_pc_settings_write(path, store, again);
+        expect("chat volume saved",
+            read(path).find("\"voiceVolume\":" + std::to_string(choice * 25u) + ",") != std::string::npos ||
+            read(path).find("\"voiceVolume\":" + std::to_string(choice * 25u) + "}") != std::string::npos);
+        again[RECOMP_PC_CHAT_VOLUME] = 0xffu;
+        expect("chat volume read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_CHAT_VOLUME] == choice);
+    }
+    for (const auto &[text, choice] : {std::pair{"{}", 4u}, {"{\"voiceVolume\":\"loud\"}", 4u},
+             {"{\"voiceVolume\":130}", 5u}, {"{\"voiceVolume\":-20}", 0u}, {"{\"voiceVolume\":999}", 8u}}) {
+        write(path, text);
+        expect("other chat volumes", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_CHAT_VOLUME] == choice);
+    }
+
+    // The microphone is saved by name, whatever its letters, and read however a launcher escaped them.
+    RecompPcSettingsStore devices = store;
+    devices.microphones = {"Line In", "Bob's \"Mic\" \\ \xc3\xa9"};
+    write(path, "{}");
+    recomp_pc_settings_read(path, devices, again);
+    recomp_pc_settings_write(path, devices, again);
+    expect("an unchosen microphone is not saved", read(path).find("voiceMic") == std::string::npos &&
+        recomp_pc_settings_microphone(path).empty());
+    again[RECOMP_PC_MICROPHONE] = 2u;
+    recomp_pc_settings_write(path, devices, again);
+    expect("microphone saved", recomp_pc_settings_microphone(path) == devices.microphones[1]);
+    expect("microphone read", recomp_pc_settings_read(path, devices, again) && again[RECOMP_PC_MICROPHONE] == 2u);
+    write(path, "{\"voiceMic\":\"Bob\\u0027s \\\"Mic\\\" \\\\ \\u00e9\"}");
+    expect("escaped microphone read", recomp_pc_settings_read(path, devices, again) && again[RECOMP_PC_MICROPHONE] == 2u);
+    write(path, "{\"voiceMic\":\"\\ud83c\\udfa4 \\u20ac\\/\"}");
+    expect("emoji and slash", recomp_pc_settings_microphone(path) == "\xf0\x9f\x8e\xa4 \xe2\x82\xac/");
+    write(path, "{\"voiceMic\":\"Unplugged\"}");
+    expect("an unlisted microphone shows Default and stays", recomp_pc_settings_read(path, devices, again) &&
+        again[RECOMP_PC_MICROPHONE] == 0u && recomp_pc_settings_write(path, devices, again) &&
+        recomp_pc_settings_microphone(path) == "Unplugged");
+    write(path, "{\"voiceMic\":\"Line In\"}");
+    recomp_pc_settings_read(path, devices, again);
+    again[RECOMP_PC_MICROPHONE] = 0u;
+    recomp_pc_settings_write(path, devices, again);
+    expect("back to Default", recomp_pc_settings_microphone(path).empty());
 
     // Text Chat round trips Left, Stretch, Float and Off; a missing or unknown value is Left.
     static const char *const textChats[4] = {"\"textChat\":\"left\"", "\"textChat\":\"stretch\"",

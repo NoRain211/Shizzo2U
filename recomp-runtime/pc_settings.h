@@ -52,6 +52,8 @@ enum RecompPcSetting {
     RECOMP_PC_SPARRING_DUMMY, /* CPU, 2P: first free pad controls the Sparring dummy (sparring_dummy.h) */
     RECOMP_PC_STAGE_SELECT,  /* Wide Hero, Original: Stage Select's layout (stage_select.h) */
     RECOMP_PC_VERSUS_CPU,    /* Options, Level 1-8: offline Versus CPU difficulty (vs_cpu.h) */
+    RECOMP_PC_CHAT_VOLUME,   /* 0-200% by 25: how loud Live voice chat plays (live_voice.h) */
+    RECOMP_PC_MICROPHONE,    /* Default, then the host's recording devices (voice_capture.h) */
     RECOMP_PC_SETTING_COUNT
 };
 
@@ -85,6 +87,8 @@ static inline uint16_t recomp_pc_fps_value(unsigned choice)
     return RECOMP_PC_FPS_VALUES[choice % RECOMP_PC_FPS_COUNT];
 }
 enum { RECOMP_PC_ULTRAWIDE = 3 };
+/* Voice Chat Volume's percent a choice. */
+enum { RECOMP_PC_CHAT_VOLUME_STEP = 25, RECOMP_PC_CHAT_VOLUMES = 9 };
 
 /* The number of choices a setting has. */
 unsigned recomp_pc_settings_choices(unsigned setting);
@@ -117,6 +121,9 @@ typedef struct RecompPcSettingsHost {
     /* The host's name for the controller on a player port, or NULL for none;
        the Controllers category shows it. Read as the page draws. */
     const char *(*pad_name)(unsigned port, void *context);
+    /* The Microphone row's choices after Default: a recording device's name by
+       index, NULL past the last. NULL leaves only Default. */
+    const char *(*microphone)(unsigned index, void *context);
     /* Gameplay's Costumes & Christie row: confirm imports a disc, and the help
        line shows how that went ("" for nothing to say). */
     void (*import_extras)(void);

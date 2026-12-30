@@ -386,6 +386,12 @@ final class LauncherView: NSView {
                         : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0, section: "Release Updates")
     let checkAtStart = Row("Check at Startup", "Looks for a newer release automatically when the launcher opens", ["Off", "On"],
                            boolSetting("checkUpdates", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
+    let backupAccount = Row("Backup Account", "Saves your online account to a file you keep. Never share it: whoever has it can play as you",
+                            ["Backup"], 0, section: "Support")
+    let restoreAccount = Row("Restore Account", "Makes a backup file your online account again; the current one is kept as live-identity.bin.bak",
+                             ["Restore"], 0)
+    let bugReport = Row("Create Bug Report", "Makes a ZIP of settings and recent logs to attach to an issue; it holds no account, saves or game files",
+                        ["Create"], 0)
     let unlock = Row("Unlocks", "Earn offers only profile-earned items; Everything never overwrites your save",
                      ["Everything", "Earn"], boolSetting("unlockAll", true) ? 0 : 1, defaultIndex: 0)
     let freeCamera = Row("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", ["Off", "On"],
@@ -421,7 +427,7 @@ final class LauncherView: NSView {
              rows: [musicFolder], hasDefaults: false),
         Page(name: "Updates", info: updaterAvailable ? "Checks GitHub for a newer release and installs it"
              : "Updates are for the release ZIP; this is a source checkout",
-             rows: [updateRow, checkAtStart], hasDefaults: true),
+             rows: [updateRow, checkAtStart, backupAccount, restoreAccount, bugReport], hasDefaults: true),
     ]
 
     var tab = LauncherView.gamePage, row = isBuilt(for: stringSetting("game", "doa2u") == "doa1u" ? "doa1u" : "doa2u") ? 0 : 2, inPage = true
@@ -510,6 +516,15 @@ final class LauncherView: NSView {
         for (key, schemaRow) in schemaRows { schemaRow.applySchema(key) }
         importDiscRow.action = { [weak self] in self?.chooseImportDisc() }
         updateRow.action = { [weak self] in self?.update(quiet: false) }
+        backupAccount.action = { [weak self] in self?.chooseAccountBackup() }
+        restoreAccount.action = { [weak self] in self?.chooseAccountRestore() }
+        bugReport.action = { [weak self] in
+            self?.runSupport(["bug-report"]) { path in
+                let report = URL(fileURLWithPath: path)
+                NSWorkspace.shared.activateFileViewerSelecting([report])
+                self?.notice = "Created \(report.lastPathComponent). Attach it to your issue"
+            }
+        }
         playRow.action = { [weak self] in self?.startGame() }
         chooseGame.action = { [weak self] in self?.chooseGameDisc() }
         keyBindingsRow.action = { [weak self] in self?.chooseKeyBindings() }
@@ -705,6 +720,37 @@ final class LauncherView: NSView {
             panel.allowedFileTypes = ["iso", "xiso"]
         }
         return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    func chooseAccountBackup() {
+        let panel = NSSavePanel()
+        panel.message = "Backup your online account. Never share this file"
+        panel.nameFieldStringValue = "live-identity.bin"
+        if panel.runModal() == .OK, let path = panel.url?.path { runSupport(["backup-identity", "--overwrite", path]) }
+    }
+
+    func chooseAccountRestore() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a backup of your online account (live-identity.bin)"
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+        let alert = NSAlert()
+        alert.messageText = "Replace the online account on this Mac with this backup?"
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { runSupport(["restore-identity", path]) }
+    }
+
+    // Runs a short tools/support_tools.py command and shows its last line, which success also gets.
+    func runSupport(_ args: [String], success: ((String) -> Void)? = nil) {
+        guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
+        runPythonHelper("tools/support_tools.py", args) { [weak self] status, text in
+            guard let self = self else { return }
+            let last = text.split(whereSeparator: \.isNewline).last.map(String.init)
+            self.notice = last ?? "support_tools.py failed (exit \(status))"
+            if status == 0, let last = last { success?(last) }
+            self.needsDisplay = true
+        }
     }
 
     func chooseImportDisc() {

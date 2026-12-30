@@ -104,8 +104,12 @@ class ReleaseSelectionTest(unittest.TestCase):
     def test_developer_notes_stay_out(self):
         for path in ("AGENTS.md", "CONTEXT.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
                      ".github/PULL_REQUEST_TEMPLATE.md", "docs/bring-up.md", "tools/test_run_game.py",
-                     "tools/matchmaker_tv.py", "tools/decomp_audit.py", "tools/desync_diff.py"):
+                     "tools/matchmaker_tv.py", "tools/decomp_audit.py"):
             self.assertFalse(shipped(path, "windows"), path)
+        # The launchers run support_tools.py, which reads desync dumps through desync_diff.py.
+        for path in ("tools/support_tools.py", "tools/desync_diff.py"):
+            for platform in PLATFORM_FILES:
+                self.assertTrue(shipped(path, platform), (path, platform))
         # Texture dumps are extracted game art and replacement packs are the player's.
         self.assertFalse(shipped("textures/dumps/title.png", "windows"))
         self.assertFalse(shipped("textures/replacement/title.png", "linux"))

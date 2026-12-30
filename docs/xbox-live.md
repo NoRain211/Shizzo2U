@@ -23,7 +23,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   `.recomp-storage/live-identity.bin`. The account's Ed25519 key pair and
   XUID, and the older HMAC account's XUID, proof and key, all come from it
   ([Accounts](matchmaking.md#accounts)), so copying
-  the file moves the account and losing it loses the account. Anyone who
+  the file moves the account and losing it loses the account. The launchers'
+  **Backup Account** and **Restore Account** rows run `tools/support_tools.py`,
+  which copies it and keeps the replaced one as `live-identity.bin.bak`. Anyone who
   reads the file can log on as the account. `RECOMP_LIVE_IDENTITY=<file>` uses
   another file, which is how two runners on one machine get two accounts.
   Keep the identity file, and any `RECOMP_LIVE_IDENTITY` file, out of shared or synced
@@ -114,7 +116,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   back instead of the game's loopback. `RECOMP_VOICE_MIC` picks the
   microphone by name (exact, else a substring, ignoring case; the default
   device otherwise) and `RECOMP_VOICE_VOLUME` sets the voice playback
-  volume in percent (0 to 200, default 100). Voice Chat Off (or
+  volume in percent (0 to 200, default 100). Without them, PC SETTINGS'
+  **Microphone** and **Voice Chat Volume** rows decide (`voiceMic` and
+  `voiceVolume` in `launcher.json`). Voice Chat Off (or
   `RECOMP_VOICE=0`) and VOICE OUTPUT OFF turn all voice off: the runner
   still offers Opus, but it captures, sends and plays nothing and drops the
   frames that arrive.
@@ -125,6 +129,12 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   bottom-left, stretched or floating across the bottom, or turns it off. Chat lives in host memory only so it cannot
   desync rollback, and both the matchmaker and client apply a word-aware slur
   filter (`recomp_netplay_chat_banned` / `chat_banned`).
+- **Mutes.** `/mute NAME` and `/unmute NAME` in the chat edit
+  `.recomp-storage/muted-players.txt` (`live_mute.cpp`), one XUID and gamertag
+  a line, so a rename does not undo a mute. `live_chat.c` drops a muted
+  player's text, `live_voice.c` their Opus voice and `live_transport.c` the
+  game's own type 7 voice datagrams. A console two players share is only silent
+  when both are muted. Nothing is written to guest memory or sent to the server.
 
 ## Online and offline
 

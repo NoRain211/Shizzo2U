@@ -87,6 +87,11 @@ bool recomp_live_transport_peer_opus(uint32_t virtual_ina);
 bool recomp_live_transport_voice_send(uint32_t virtual_ina, const uint8_t *data, size_t size);
 int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, size_t capacity);
 
+/* Asked in the pump for each of the game's own voice datagrams (type 7); true
+   drops it. NULL, the default, drops none. */
+typedef bool (*RecompLiveVoiceFilter)(uint32_t virtual_ina);
+void recomp_live_transport_set_voice_filter(RecompLiveVoiceFilter filter);
+
 /* What runners tell each other about installed content (live_costumes.c). It
    travels as kind 4 too, told from voice by its first byte, since the
    matchmaker relays no later kind. The handler gets the bytes after it, in

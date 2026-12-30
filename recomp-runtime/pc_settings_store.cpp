@@ -3,7 +3,9 @@
 #include "combo_hud.h"
 #include "settings_file.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <utility>
@@ -42,6 +44,59 @@ std::string text(const Entries &entries, const char *key, const std::string &fal
     const std::string *v = find(entries, key);
     std::string out;
     return v != nullptr && recomp_settings_string(*v, &out) ? out : fallback;
+}
+
+// A JSON string with its escapes undone, which text() refuses: a launcher that saves the file again
+// may escape a device name's apostrophe or accents. "" for anything else.
+std::string unescaped(const std::string *value)
+{
+    if (value == nullptr || value->size() < 2u || value->front() != '"') return "";
+    std::string out;
+    std::uint32_t high = 0u;
+    for (std::size_t i = 1u; i + 1u < value->size(); ++i) {
+        char c = (*value)[i];
+        if (c != '\\') {
+            out += c;
+            continue;
+        }
+        c = (*value)[++i];
+        if (c != 'u') {
+            static const char codes[] = "b\bf\fn\nr\rt\t";
+            for (std::size_t at = 0u; at < 10u; at += 2u)
+                if (codes[at] == c) {
+                    c = codes[at + 1u];
+                    break;
+                }
+            out += c;
+            continue;
+        }
+        unsigned unit = 0u;
+        if (std::sscanf(value->substr(i + 1u, 4u).c_str(), "%4x", &unit) != 1) return "";
+        i += 4u;
+        if (unit >= 0xd800u && unit < 0xdc00u) {
+            high = unit;
+            continue;
+        }
+        const std::uint32_t code = unit >= 0xdc00u && unit < 0xe000u
+            ? 0x10000u + ((high & 0x3ffu) << 10) + (unit & 0x3ffu) : unit;
+        if (code < 0x80u) out += static_cast<char>(code);
+        else {
+            const unsigned tail = code < 0x800u ? 1u : code < 0x10000u ? 2u : 3u;
+            out += static_cast<char>((0xff00u >> (tail + 1u) & 0xffu) | code >> 6u * tail);
+            for (unsigned left = tail; left-- > 0u;) out += static_cast<char>(0x80u | (code >> 6u * left & 0x3fu));
+        }
+    }
+    return out;
+}
+
+std::string escaped(const std::string &value)
+{
+    std::string out = "\"";
+    for (const char c : value) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (static_cast<unsigned char>(c) >= 0x20u) out += c; // no device name needs a control character
+    }
+    return out + "\"";
 }
 
 // A HUD panel's scope; legacy true maps to Always so upgrading keeps online display.
@@ -128,6 +183,13 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     // Options is choice 0; an explicit Versus CPU level 1..8 is that choice.
     const int vsCpu = integer(entries, "versusCpuLevel", 0);
     choices[RECOMP_PC_VERSUS_CPU] = 1 <= vsCpu && vsCpu <= 8 ? static_cast<std::uint8_t>(vsCpu) : 0u;
+    const int percent = std::clamp(integer(entries, "voiceVolume", 100), 0, 200);
+    choices[RECOMP_PC_CHAT_VOLUME] =
+        static_cast<std::uint8_t>((percent + RECOMP_PC_CHAT_VOLUME_STEP / 2) / RECOMP_PC_CHAT_VOLUME_STEP);
+    // Default is choice 0, and also shows for a device the host does not list.
+    const auto mic = std::find(store.microphones.begin(), store.microphones.end(), unescaped(find(entries, "voiceMic")));
+    choices[RECOMP_PC_MICROPHONE] = mic == store.microphones.end() ? 0u
+        : static_cast<std::uint8_t>(mic - store.microphones.begin() + 1);
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -151,6 +213,14 @@ bool recomp_pc_settings_read(const std::string &path, const RecompPcSettingsStor
     if (!read) entries.clear();
     choose(entries, store, choices);
     return read;
+}
+
+std::string recomp_pc_settings_microphone(const std::string &path)
+{
+    Entries entries;
+    std::string content;
+    if (!recomp_settings_read(path, &content) || !recomp_settings_parse(content, &entries)) return "";
+    return unescaped(find(entries, "voiceMic"));
 }
 
 std::uint32_t recomp_pc_settings_custom_life_bar(const std::string &path)
@@ -240,6 +310,12 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
         put(&entries, "versusCpuLevel", std::to_string(choices[RECOMP_PC_VERSUS_CPU]));
     else
         put(&entries, "versusCpuLevel", "\"options\"");
+    put(&entries, "voiceVolume", std::to_string(std::min<unsigned>(choices[RECOMP_PC_CHAT_VOLUME],
+        RECOMP_PC_CHAT_VOLUMES - 1u) * RECOMP_PC_CHAT_VOLUME_STEP));
+    // Only a new choice is saved, so a name the host does not list stays.
+    const std::size_t mic = choices[RECOMP_PC_MICROPHONE];
+    if (mic != saved[RECOMP_PC_MICROPHONE] && mic <= store.microphones.size())
+        put(&entries, "voiceMic", mic == 0u ? "\"\"" : escaped(store.microphones[mic - 1u]));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

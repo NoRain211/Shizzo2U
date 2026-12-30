@@ -420,6 +420,7 @@ static bool replaying(void)
 }
 
 static RecompLiveContentHandler content_handler;
+static RecompLiveVoiceFilter voice_filter;
 static RecompLiveGuestFilter guest_filter;
 
 static LivePeer *peer_find(uint32_t virtual_ina)
@@ -1208,6 +1209,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
             (peer->start.size != 0u && memcmp(payload + 3u, peer->start.data + 3u, 8u) == 0)))
         peer->start.size = 0u;
     if (peer_voice_replaced(peer, payload, payload_size)) return; /* its Opus voice plays instead */
+    if (voice_filter != NULL && payload_size >= 3u && payload[2] == 7u && voice_filter(virtual_ina)) return;
     queue_guest(virtual_ina, port, payload, payload_size);
 }
 
@@ -2043,6 +2045,8 @@ int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, si
     --live.voice_count;
     return (int)copied;
 }
+
+void recomp_live_transport_set_voice_filter(RecompLiveVoiceFilter filter) { voice_filter = filter; }
 
 void recomp_live_transport_set_content_handler(RecompLiveContentHandler handler) { content_handler = handler; }
 void recomp_live_transport_set_guest_filter(RecompLiveGuestFilter filter) { guest_filter = filter; }

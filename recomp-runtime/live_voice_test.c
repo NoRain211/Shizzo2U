@@ -161,6 +161,10 @@ static void deliver(uint32_t ina, uint16_t seq, const uint8_t *opus, int size)
     memcpy(packet->data + 3, opus, (size_t)size);
 }
 
+/* This PC's mute list (live_mute.cpp). */
+static uint64_t muted_xuid;
+bool recomp_live_mute_has(uint64_t xuid) { return muted_xuid != 0u && xuid == muted_xuid; }
+
 /* --- the guest's voice state --- */
 enum {
     REMOTE_TALKER = 0x00f24bf8u,
@@ -240,8 +244,37 @@ static void check_xhv(void)
     check("xhv: no preview takes over the game's", !recomp_live_voice_preview_active());
 }
 
+/* PC SETTINGS' Voice Chat Volume, without RECOMP_VOICE_VOLUME: the preview of
+   the same tone at each volume, changed while it plays. */
+static double heard_at(unsigned percent)
+{
+    recomp_live_voice_set_volume(percent);
+    frames_ready = 4u;
+    pump_frames(4u);
+    return frame_rms(played[PREVIEW_SLOT][(submits[PREVIEW_SLOT] - 1u) % 64u]);
+}
+
+static void check_volume(void)
+{
+    setup_guest();
+    put32(0x00f24b00u, 1u);
+    put32(0x00f24cbcu, 1u);
+    const double normal = heard_at(100u);
+    check("volume: 100% leaves the voice as it is", normal > 0.7 * TONE_AMPLITUDE / sqrt(2.0));
+    const double half = heard_at(50u), twice = heard_at(200u);
+    check("volume: 50% halves it", half > 0.4 * normal && half < 0.6 * normal);
+    check("volume: 200% doubles it", twice > 1.8 * normal && twice < 2.2 * normal);
+    check("volume: 0% is silent", heard_at(0u) == 0.0);
+    recomp_live_voice_reset();
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "volume") == 0) {
+        check_volume();
+        if (failures == 0) printf("live_voice (volume): all tests passed\n");
+        return failures == 0 ? 0 : 1;
+    }
     if (argc > 1 && strcmp(argv[1], "xhv") == 0) {
         check_xhv();
         if (failures == 0) printf("live_voice (xhv): all tests passed\n");
@@ -249,6 +282,7 @@ int main(int argc, char **argv)
     }
 
     setup_guest();
+    recomp_live_voice_set_volume(200u); /* RECOMP_VOICE_VOLUME=50 outranks it */
     /* --- off from the first pump: nothing latches --- */
     voice_off = true;
     frames_ready = 2u;
@@ -466,6 +500,40 @@ int main(int argc, char **argv)
     deliver(ina_of(2u), 511u, loud_opus, loud_size);
     pump_frames(1u);
     check("back on: the talker is heard again", submits[PEER_SLOT] == 2u);
+    pump_frames(20u);
+
+    /* --- this PC's mute list --- */
+    clear_output();
+    check("nobody muted: the game's voice passes", !recomp_live_voice_muted_from(ina_of(2u)));
+    deliver(ina_of(2u), 600u, loud_opus, loud_size);
+    deliver(ina_of(2u), 601u, loud_opus, loud_size);
+    pump_frames(1u);
+    muted_xuid = XUID_REMOTE;
+    deliver(ina_of(2u), 602u, loud_opus, loud_size);
+    pump_frames(1u);
+    check("muting stops the talker at once", submits[PEER_SLOT] == 1u && resets[PEER_SLOT] == 1u);
+    check("muted: the talk icon is off", recomp_live_voice_talking(XUID_REMOTE, &talking) && talking == 0u);
+    check("muted: the transport drops the game's voice too", recomp_live_voice_muted_from(ina_of(2u)) &&
+        !recomp_live_voice_muted_from(ina_of(1u)) && !recomp_live_voice_muted_from(0u));
+    /* A second player on the same console stays audible. */
+    enum { MEMBER_GUEST = 0x00800300u, XUID_GUEST = 0x3333u };
+    put32(REMOTE_TALKER + 0x1cu, 1u);
+    put32(REMOTE_TALKER + 0x1cu + 0x04u, 0u);
+    put64(REMOTE_TALKER + 0x1cu + 0x08u, XUID_GUEST);
+    put32(0x00f099ecu, 3u);
+    put32(0x00f192b0u, MEMBER_GUEST);
+    put64(MEMBER_GUEST, XUID_GUEST);
+    put32(MEMBER_GUEST + 0x18u, ina_of(2u));
+    deliver(ina_of(2u), 610u, loud_opus, loud_size);
+    deliver(ina_of(2u), 611u, loud_opus, loud_size);
+    pump_frames(1u);
+    check("another player on the muted one's console is heard", submits[PEER_SLOT] == 2u &&
+        !recomp_live_voice_muted_from(ina_of(2u)));
+    put32(REMOTE_TALKER + 0x1cu + 0x04u, 1u);
+    check("until the game mutes that one", recomp_live_voice_muted_from(ina_of(2u)));
+    put32(REMOTE_TALKER + 0x1cu, 0u);
+    put32(0x00f099ecu, 2u);
+    muted_xuid = 0u;
     pump_frames(20u);
 
     /* --- the engine stops with the game's --- */

@@ -302,6 +302,10 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_NETPLAY_STATS: recomp_netplay_stats_set_enabled(choice == 1u); break;
     case RECOMP_PC_NETPLAY_DELAY: recomp_netplay_session_set_delay_choice(choice); break;
     case RECOMP_PC_VOICE_CHAT: recomp_voice_capture_set_chat(choice); break;
+    case RECOMP_PC_CHAT_VOLUME: recomp_live_voice_set_volume(choice * RECOMP_PC_CHAT_VOLUME_STEP); break;
+    case RECOMP_PC_MICROPHONE:
+        recomp_voice_capture_set_device(choice != 0u ? pcStore.microphones[choice - 1u].c_str() : "");
+        break;
     case RECOMP_PC_TEXT_CHAT: recomp_live_chat_set_placement(choice); break;
     case RECOMP_PC_SPARRING_DUMMY: recomp_sparring_dummy_set_enabled(choice == 1u); break;
     case RECOMP_PC_STAGE_SELECT: applyStageSelect(choice); break;
@@ -331,6 +335,23 @@ static const char *hostPadName(unsigned port)
     return port < RECOMP_INPUT_PORT_COUNT && recomp_input_host_pad_name(port, names[port]) ? names[port] : nullptr;
 }
 static const char *pcPadName(unsigned port, void *) { return hostPadName(port); }
+static const char *pcMicrophone(unsigned index, void *)
+{
+    return index < pcStore.microphones.size() ? pcStore.microphones[index].c_str() : nullptr;
+}
+
+/* The Microphone row's devices, and the saved one while it is unplugged.
+   shortcut: listed at boot, so one plugged in later shows at the next start; list again as the page opens if players ask. */
+static void listMicrophones(const std::string &saved)
+{
+    const auto add = [](const char *name, void *) {
+        std::vector<std::string> &names = pcStore.microphones;
+        if (name[0] != '\0' && names.size() < 32u && std::find(names.begin(), names.end(), name) == names.end())
+            names.emplace_back(name);
+    };
+    add(saved.c_str(), nullptr);
+    recomp_voice_capture_devices(add, nullptr);
+}
 
 static void pcSettingsClosed(void *)
 {
@@ -429,6 +450,8 @@ static void installPcSettings(bool online)
     if (height > 0) pcStore.primaryHeight = height;
     if (width * 9 > height * 16 && width < height * 3) pcStore.ultrawideShape = std::to_string(width) + ":" + std::to_string(height);
 #endif
+    const std::string microphone = recomp_pc_settings_microphone(launcherSettings);
+    listMicrophones(microphone);
     std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
     recomp_pc_settings_read(launcherSettings, pcStore, choices);
     // The rows that apply at once show what is running. Online turns the free camera
@@ -459,11 +482,13 @@ static void installPcSettings(bool online)
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
+    recomp_voice_capture_set_device(microphone.c_str());
     recomp_voice_capture_set_chat(choices[RECOMP_PC_VOICE_CHAT]);
+    recomp_live_voice_set_volume(choices[RECOMP_PC_CHAT_VOLUME] * RECOMP_PC_CHAT_VOLUME_STEP);
     recomp_live_chat_set_placement(choices[RECOMP_PC_TEXT_CHAT]);
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
-        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName,
+        recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName, pcMicrophone,
         recomp_extras_import_confirm, recomp_extras_import_status};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.

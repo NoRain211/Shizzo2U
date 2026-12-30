@@ -877,7 +877,10 @@ class LauncherForm : Form
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
                 new Row { Label = "Music Folder", Section = "Custom Music", Info = "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER", Action = "music" },
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
-            new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart } },
+            new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart,
+                new Row { Label = "Backup Account", Section = "Support", Info = "Saves your online account to a file you keep. Never share it: whoever has it can play as you", Action = "backup-account" },
+                new Row { Label = "Restore Account", Info = "Makes a backup file your online account again; the current one is kept as live-identity.bin.bak", Action = "restore-account" },
+                new Row { Label = "Create Bug Report", Info = "Makes a ZIP of settings and recent logs to attach to an issue; it holds no account, saves or game files", Action = "bug-report" } } },
         };
         var schema = Game.LoadSchema();
         foreach (var pair in new Dictionary<string, Row> {
@@ -1219,6 +1222,9 @@ class LauncherForm : Form
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
         if (action == "game") return "Choose ISO";
         if (action == "import") return "Choose Disc";
+        if (action == "backup-account") return "Backup";
+        if (action == "restore-account") return "Restore";
+        if (action == "bug-report") return "Create";
         return "Open";
     }
 
@@ -2369,6 +2375,27 @@ class LauncherForm : Form
         else { Tag = "play"; Close(); }
     }
 
+    // Runs a short tools\support_tools.py command, shows its last line and returns that line, or null when it failed.
+    string RunSupport(string arguments)
+    {
+        if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return null; }
+        if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return null; }
+        string last = null;
+        Cursor = Cursors.WaitCursor;
+        try
+        {
+            // The report's own path must come back whole, and the tool redacts its errors itself.
+            using (Process support = Game.StartPython(@"tools\support_tools.py", arguments, line => last = line, false))
+            {
+                support.WaitForExit();
+                notice = last ?? "support_tools.py failed";
+                return support.ExitCode == 0 ? last : null;
+            }
+        }
+        catch (Exception error) { notice = "Cannot run support_tools.py: " + error.Message; return null; }
+        finally { Cursor = Cursors.Default; }
+    }
+
     void PressPrimaryCta()
     {
         if (installing || build != null || detecting) { notice = "Wait for the current task to finish"; return; }
@@ -2410,6 +2437,27 @@ class LauncherForm : Form
             catch (Exception error) { notice = "Could not open Voice Editor: " + error.Message; }
         }
         else if (r.Action == "update") Update(false);
+        else if (r.Action == "backup-account")
+        {
+            using (var dialog = new SaveFileDialog { Title = "Backup your online account", FileName = "live-identity.bin", Filter = "Account file|*.bin|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) RunSupport("backup-identity --overwrite " + Game.QuoteArg(dialog.FileName));
+        }
+        else if (r.Action == "restore-account")
+        {
+            using (var dialog = new OpenFileDialog { Title = "Restore your online account from a backup", Filter = "Account file|*.bin;*.bak|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK &&
+                    MessageBox.Show(this, "Replace the online account on this PC with this backup?", Game.Title,
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
+                    RunSupport("restore-identity " + Game.QuoteArg(dialog.FileName));
+        }
+        else if (r.Action == "bug-report")
+        {
+            string report = RunSupport("bug-report");
+            if (report == null) return;
+            notice = "Created " + Path.GetFileName(report) + ". Attach it to your issue";
+            try { Process.Start("explorer.exe", "/select," + Game.QuoteArg(report)); }
+            catch (Exception) { notice = "Created " + report; }
+        }
         else if (r.Action == "music")
         {
             string folder = Game.UserMusic();

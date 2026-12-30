@@ -501,7 +501,10 @@ int main(int argc, char **argv)
     std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
     recomp_pc_settings_read(launcherSettings != nullptr ? launcherSettings : "", {}, choices);
     recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
+    recomp_voice_capture_set_device(
+        recomp_pc_settings_microphone(launcherSettings != nullptr ? launcherSettings : "").c_str());
     recomp_voice_capture_set_chat(choices[RECOMP_PC_VOICE_CHAT]);
+    recomp_live_voice_set_volume(choices[RECOMP_PC_CHAT_VOLUME] * RECOMP_PC_CHAT_VOLUME_STEP);
     recomp_live_chat_set_placement(choices[RECOMP_PC_TEXT_CHAT]);
     recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
