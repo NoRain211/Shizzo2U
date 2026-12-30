@@ -34,7 +34,7 @@ inline RecompD3dPresenter *replayBackend(void *context)
 }
 
 /* Submits, releases, paces PRESENT (unless the backend paces it), reports
-   textures and, on SDL_GPU, names replayed draws on the backend. The threaded presenter adds coverage, guest lag,
+   textures and names replayed draws on the backend. The threaded presenter adds coverage, guest lag,
    stop and error callbacks. */
 inline D3dInterpReplayHost backendReplayHost(BackendReplayContext &context)
 {
@@ -52,11 +52,9 @@ inline D3dInterpReplayHost backendReplayHost(BackendReplayContext &context)
     };
     host.take_pace_sleep_us = [](void *) { return recomp_d3d_take_thread_sleep_us(); };
     host.report_textures = [](void *) { d3d_backend_report_draw_textures(); };
-#ifdef RECOMP_PRESENTER_SDL_GPU
-    host.replay_draw = [](void *p, uint64_t serial, uint32_t index, bool packet_geometry) {
-        d3d_backend_replay_draw(replayBackend(p), serial, index, packet_geometry);
+    host.replay_draw = [](void *p, uint64_t serial, uint32_t index, bool packet_geometry, bool packet_draw) {
+        d3d_backend_replay_draw(replayBackend(p), serial, index, packet_geometry, packet_draw);
     };
-#endif
     return host;
 }
 

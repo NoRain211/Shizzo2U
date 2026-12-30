@@ -59,12 +59,18 @@ void d3d_backend_set_release_device(bool enabled);
 /* Direct3D 11 only, for tests: true when creation fell back to WARP. */
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter);
 #endif
-#ifdef RECOMP_PRESENTER_SDL_GPU
-/* D3dInterpReplayHost::replay_draw, SDL_GPU only: names the next DRAW submit
-   as record index of the packet replayed as serial, so later passes of that
-   packet reuse what its first resolved and the geometry it uploaded. */
-void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry);
-#endif
+/* D3dInterpReplayHost::replay_draw: names the next DRAW submit as record index
+   of the packet replayed as serial, so later passes of that packet reuse what
+   its first resolved and the geometry it uploaded. packet_draw says the submit
+   is the packet's own command, whose constants Direct3D 11 reuses too. */
+void d3d_backend_replay_draw(
+    RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry, bool packet_draw);
+/* For tests: process-wide totals over every presenter so far, as of its last
+   performance line or its destruction: replayed draws that took an earlier
+   pass's resolution, draws drawn from vertices an earlier pass uploaded, draws
+   whose geometry did not fit SDL_GPU's packet geometry, draws that took the
+   previous draw's resolution (SDL_GPU) and draws that took cached constants. */
+void d3d_backend_replay_counts(uint64_t counts[5]);
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
 /* Ends a frame without a flip: sends its other work (offscreen draws, copies,

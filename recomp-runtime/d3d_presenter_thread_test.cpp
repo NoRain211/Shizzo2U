@@ -3042,7 +3042,9 @@ static bool testCard()
     return passed;
 }
 
-static bool testScaledMsaaDepthBias()
+/* live starts without MSAA, draws a biased receiver and only then turns 4x on:
+   its single-sample depth shader must not serve the new sample count. */
+static bool testScaledMsaaDepthBias(bool live = false)
 {
 #ifndef RECOMP_TEST_D3D11
     /* Lavapipe (Linux CI) evaluates the position at each sample when a shader
@@ -3057,7 +3059,8 @@ static bool testScaledMsaaDepthBias()
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "msb", 0, path)) return false;
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
     _putenv_s("RECOMP_D3D_SCALE", "2");
-    _putenv_s("RECOMP_D3D_MSAA", "4");
+    _putenv_s("RECOMP_D3D_MSAA", live ? "1" : "4");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", live ? "2" : "1");
     _putenv_s("RECOMP_D3D_WIDESCREEN", "0");
     auto bias_config = config;
     bias_config.width = 360; // Host 640x480: unequal X/Y scale, integer panel spacing.
@@ -3080,6 +3083,19 @@ static bool testScaledMsaaDepthBias()
         draw.index_bytes = indices;
         draw.blend.color_write_mask = 15;
         draw.depth.depth_test_enable = true;
+        if (live) {
+            const Vertex vertices[] = {{0, 0, 0.5f, 1, 0}, {8, 0, 0.5f, 1, 0}, {0, 8, 0.5f, 1, 0}, {8, 8, 0.5f, 1, 0}};
+            draw.vertex_bytes = vertices;
+            draw.slope_scaled_depth_bias = 0.25f;
+            draw.depth.alpha_test_enable = true;
+            draw.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
+            passed &= expect("single-sample receiver", d3d_backend_submit(presenter, &command));
+            RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+            present.data.present = {5, 1};
+            d3d_backend_set_quality(2.0f, 4u, false, 0.0f, false);
+            passed &= expect("present then 4x", d3d_backend_submit(presenter, &present));
+            passed &= expect("live MSAA bias clear", d3d_backend_submit(presenter, &clear));
+        }
         // Each pair compares an unbiased plane with an equivalent biased plane.
         // Native depth interpolation is the oracle, including partial sample visibility.
         for (unsigned pair = 0; pair < 2; ++pair) {
@@ -3120,6 +3136,7 @@ static bool testScaledMsaaDepthBias()
         passed &= expect("MSAA bias present", d3d_backend_submit(presenter, &present));
     }
     d3d_backend_destroy(&presenter);
+    if (live) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
     if (passed) {
         FILE *file = std::fopen(path, "rb");
         if (!file) passed = false;
@@ -3156,6 +3173,7 @@ static bool testScaledMsaaDepthBias()
         }
     }
     _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", "");
     _putenv_s("RECOMP_D3D_SCALE", "");
     _putenv_s("RECOMP_D3D_MSAA", "");
     _putenv_s("RECOMP_D3D_WIDESCREEN", "");
@@ -3164,7 +3182,6 @@ static bool testScaledMsaaDepthBias()
     return passed;
 }
 
-#ifndef RECOMP_TEST_D3D11
 /* The same receivers with the rasterizer's slope bias instead of SV_Depth. The
    MSAA panels tilt along Y, the larger scale, so they match exactly; the X-tilted
    unit panel still clears the receiver with the larger scale's extra bias. */
@@ -3176,7 +3193,6 @@ static bool testNativeDepthBias()
     if (passed) std::puts("PASS native rasterizer slope bias on scaled and scaled MSAA targets");
     return passed;
 }
-#endif
 
 static bool testDrawCoverage(bool scaled_msaa = false)
 {
@@ -4878,10 +4894,11 @@ int main(int argc, char **argv)
         {"depth_bias_scaled", [] { return testDepthBias(true); }, false},
         {"card", [] { return testCard(); }, false},
         {"scaled_msaa_depth_bias", [] { return testScaledMsaaDepthBias(); }, false},
+        {"scaled_msaa_depth_bias_live", [] { return testScaledMsaaDepthBias(true); }, false},
+        {"native_depth_bias", [] { return testNativeDepthBias(); }, false},
         {"program_max_slt", [] { return testProgramMaxSlt(); }, false},
 #ifndef RECOMP_TEST_D3D11
         {"upgraded_msaa_target", [] { return testUpgradedMsaaTarget(); }, false},
-        {"native_depth_bias", [] { return testNativeDepthBias(); }, false},
         {"boot_program_shaders", [] { return testBootProgramShaders(false); }, false},
         {"boot_program_shaders_msaa", [] { return testBootProgramShaders(true); }, false},
         {"hdr_allowed", [] { return testHdrAllowed(); }, false},
@@ -4901,9 +4918,7 @@ int main(int argc, char **argv)
         {"motion_vectors", [] { return testMotionVectors(false); }, false},
         {"motion_vectors_msaa", [] { return testMotionVectors(true); }, false},
         {"native_interpolation", [] { return testNativeInterpolation(); }, false},
-#ifndef RECOMP_TEST_D3D11
         {"native_interpolation_replay_cache", [] { return testReplayCache(); }, false},
-#endif
 #ifdef RECOMP_TEST_D3D11
         {"device_recovery", [] { return testDeviceRecovery(); }, false},
 #endif

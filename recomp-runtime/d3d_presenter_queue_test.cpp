@@ -166,6 +166,7 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter) { return presenter
 bool d3d_backend_recover_device(RecompD3dPresenter *) { return false; }
 bool d3d_backend_uses_warp(RecompD3dPresenter *) { return false; }
 void d3d_backend_flush(RecompD3dPresenter *) {}
+void d3d_backend_replay_draw(RecompD3dPresenter *, uint64_t, uint32_t, bool, bool) {}
 void d3d_backend_discard_present(RecompD3dPresenter *presenter)
 {
     presenter->display.discarded_presents.fetch_add(1u, std::memory_order_release);
