@@ -209,12 +209,12 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
 }
 
 /* ponytail: unlisted FVFs still compile on first use.
-   The quality arguments are a snapshot from creation: applyQuality changes the live ones. */
-void precompileDrawShaders(RecompD3dPresenter *presenter, bool scaled, uint32_t samples, bool depth_copy)
+   The arguments are a snapshot: the render thread changes the live settings. */
+void precompileDrawShaders(RecompD3dPresenter *presenter, bool scaled, uint32_t samples, bool depth_copy, bool motion)
 {
     const auto start = std::chrono::steady_clock::now();
     unsigned compiled = 0u;
-    const uint8_t copy_output = presenter->motion.vectors ? kOutputDepthCopy : kOutputDepthCopyR16;
+    const uint8_t copy_output = motion ? kOutputDepthCopy : kOutputDepthCopyR16;
     recomp_d3d_for_each_boot_shader(&presenter->config, scaled, samples,
         [&](const RecompD3dDrawShaderKey &key, uint8_t output) {
             if (presenter->precompile_stop.load()) return false;

@@ -123,8 +123,8 @@ void restartPrecompile(RecompD3dPresenter *presenter)
     presenter->precompile_stop = false;
     try {
         presenter->precompile = std::thread([presenter, scale = presenter->scale, msaa = presenter->msaa_count,
-                depth_copy = depthCopyWanted(presenter)] {
-            precompileDrawShaders(presenter, scale != 1.0f && !presenter->native_depth_bias, msaa, depth_copy);
+                depth_copy = depthCopyWanted(presenter), motion = presenter->motion.vectors] {
+            precompileDrawShaders(presenter, scale != 1.0f && !presenter->native_depth_bias, msaa, depth_copy, motion);
             precompilePipelines(presenter, scale, msaa);
         });
     } catch (const std::system_error &) {
