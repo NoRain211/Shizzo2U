@@ -1168,8 +1168,24 @@ if(WIN32)
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${imgui_SOURCE_DIR}")
     option(RECOMP_ENABLE_RTGI "Build optional DXR 1.1 RTGI backend for the Direct3D 11 presenter" ON)
     if(RECOMP_ENABLE_RTGI)
+        # Prebuilt DXC under SDL_shadercross sits ~150 chars below the binary dir,
+        # pushing dxc.exe's sibling dxcompiler.dll past Windows MAX_PATH (260).
+        # Stage dxc.exe and its DLLs in a short build-dir folder first.
+        set(_rtgi_dxc_dir "${CMAKE_CURRENT_BINARY_DIR}/dxc")
+        if(EXISTS "${_dxc_dir}/bin/x64/dxc.exe")
+            file(MAKE_DIRECTORY "${_rtgi_dxc_dir}")
+            foreach(_dxc_file IN ITEMS dxc.exe dxcompiler.dll dxil.dll)
+                set(_dxc_src "${_dxc_dir}/bin/x64/${_dxc_file}")
+                set(_dxc_dst "${_rtgi_dxc_dir}/${_dxc_file}")
+                if(EXISTS "${_dxc_src}" AND
+                        (NOT EXISTS "${_dxc_dst}" OR "${_dxc_src}" IS_NEWER_THAN "${_dxc_dst}"))
+                    file(REMOVE "${_dxc_dst}")
+                    file(CREATE_LINK "${_dxc_src}" "${_dxc_dst}" COPY_ON_ERROR)
+                endif()
+            endforeach()
+        endif()
         find_program(RECOMP_DXC_EXECUTABLE NAMES dxc
-            HINTS "${_dxc_dir}/bin/x64")
+            HINTS "${_rtgi_dxc_dir}" "${_dxc_dir}/bin/x64")
         if(NOT RECOMP_DXC_EXECUTABLE)
             message(STATUS "RTGI disabled: DXC executable not found")
         endif()
@@ -1179,15 +1195,19 @@ if(WIN32)
         $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     if(RECOMP_ENABLE_RTGI AND RECOMP_DXC_EXECUTABLE)
+        set(_rtgi_dxc "${RECOMP_DXC_EXECUTABLE}")
+        if(_rtgi_dxc STREQUAL "${_dxc_dir}/bin/x64/dxc.exe" AND EXISTS "${_rtgi_dxc_dir}/dxc.exe")
+            set(_rtgi_dxc "${_rtgi_dxc_dir}/dxc.exe")
+        endif()
         set(_rtgi_headers)
         foreach(_stage IN ITEMS Trace Temporal Spatial)
             string(TOLOWER "${_stage}" _name)
             set(_header "${CMAKE_CURRENT_BINARY_DIR}/rtgi_${_name}_shader.h")
             add_custom_command(OUTPUT "${_header}"
-                COMMAND "${RECOMP_DXC_EXECUTABLE}" -T cs_6_5 -E ${_name}Main -WX -O3
+                COMMAND "${_rtgi_dxc}" -T cs_6_5 -E ${_name}Main -WX -O3
                     -Fh "${_header}" -Vn kRtgi${_stage}Shader
                     "${CMAKE_CURRENT_SOURCE_DIR}/d3d_rtgi.hlsl"
-                DEPENDS d3d_rtgi.hlsl "${RECOMP_DXC_EXECUTABLE}"
+                DEPENDS d3d_rtgi.hlsl "${_rtgi_dxc}"
                 VERBATIM)
             list(APPEND _rtgi_headers "${_header}")
         endforeach()
