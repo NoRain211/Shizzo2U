@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #if defined(_MSC_VER) && defined(_M_X64)
 #include <intrin.h>
 #endif
@@ -511,6 +512,8 @@ bool readPng(const fs::path &path, RecompTexturePackImage &image)
             return false;
         }
     }
+    // Freed even when the copy below runs out of memory.
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> owner(bgra, SDL_DestroySurface);
     image = {};
     image.format = RECOMP_TEXTURE_PACK_BGRA8;
     image.width = width;
@@ -525,7 +528,6 @@ bool readPng(const fs::path &path, RecompTexturePackImage &image)
         std::memcpy(level.bytes.data() + static_cast<size_t>(y) * level.pitch,
             static_cast<const uint8_t *>(bgra->pixels) + static_cast<size_t>(y) * bgra->pitch,
             level.pitch);
-    SDL_DestroySurface(bgra);
     image.levels.push_back(std::move(level));
     return true;
 }
