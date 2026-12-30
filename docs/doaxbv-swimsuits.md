@@ -208,6 +208,11 @@ toes bend each frame as DOAXBV bends them (`suit_joints.c`, with
 `suit_skirt.c` and `suit_chain.c`. `costume_teams.c` keeps each girl's suit per
 player team, so each Tag Battle partner keeps her own.
 
+Suits build on a background thread with its own pack and disc handles, so
+browsing does not stall: the fighter keeps what she wears until the new suit is
+ready, and only the latest pick is built. A fight that starts first builds the
+suit on the spot.
+
 The fighter's own head, hair and eyes stay DOA2U's, so the overlay joins them
 to the DOAXBV body at the neck. Tina, Lei Fang and Christie use DOA2U's live
 animated hands, re-seated onto the DOAXBV wrist in bone-local space

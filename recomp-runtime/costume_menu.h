@@ -31,8 +31,13 @@ bool recomp_costume_menu_star(int index);
 /* Toggles a suit's favorite for the in-fight shortcuts, keeping the change
    for this session if saving fails. Returns whether it was saved. */
 bool recomp_costume_menu_star_session(int index);
-/* -1 selects stock, RECOMP_COSTUME_UNSET returns to the startup policy. */
+/* -1 selects stock, RECOMP_COSTUME_UNSET returns to the startup policy. A suit
+   not built yet loads in the background and the fighter keeps what it wears
+   until then. False when the suit is not this girl's or has failed to load. */
 bool recomp_costume_menu_select(unsigned team, int girl, int index);
+/* True once pack[index] has failed to build, which a background build can
+   report after the select that asked for it. */
+bool recomp_costume_menu_failed(int index);
 void recomp_costume_menu_set_picker_active(unsigned team, bool active);
 void recomp_costume_menu_reset_selection(void);
 bool recomp_costume_menu_keep_head(void);

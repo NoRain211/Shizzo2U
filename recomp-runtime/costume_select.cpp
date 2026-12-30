@@ -838,6 +838,11 @@ void draw(unsigned slot, unsigned group)
     if (p.items.empty()) return;
     syncBaseVariant(p);
     if (syncFavorites(p)) refreshFavorites(slot);
+    /* A suit that failed to build in the background: step on to the next match. */
+    if (p.selected && recomp_costume_menu_failed(p.suitIndex)) {
+        p.suitIndex = -1;
+        preview(slot, 0, false);
+    }
     auto &out = overlay.suits[slot % 2];
     out = {};
     out.visible = true;
