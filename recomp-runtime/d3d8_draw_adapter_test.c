@@ -786,6 +786,26 @@ static int lighting_tests(void)
     CHECK(lit->normal_transforms[0][0] == 0.5f && lit->normal_transforms[0][10] == 0.25f);
     CHECK(lit->world_transforms[0][12] == 5.0f && lit->view[2] == -1.0f && lit->view[3] == 16.0f);
     CHECK(lit->stage[0] == 1.0f && lit->stage[1] == 1.0f && lit->stage[2] == 1.0f && lit->stage[3] == 1.0f);
+    /* Guest code writes material, ambient and lights without a setter: each
+       byte must reach the next draw, and a restored byte must restore it. */
+    const RecompD3dDirectionalLighting first = *lit;
+    const uint32_t sources[] = {DEVICE + 0xf00u, 0x35542cu, lights + 4u,
+        lights + 3u * (uint32_t)sizeof point + 4u};
+    for (uint32_t i = 0u; i < sizeof sources / sizeof sources[0]; ++i) {
+        const uint32_t saved = *recomp_memory_u32(sources[i]);
+        *recomp_memory_u32(sources[i]) = i == 1u ? 0xff102030u : 0x3e800000u;
+        invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+        CHECK(memcmp(lit, &first, sizeof first) != 0);
+        *recomp_memory_u32(sources[i]) = saved;
+        invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+        CHECK(memcmp(lit, &first, sizeof first) == 0);
+    }
+    *recomp_memory_u32(DEVICE + 0x7acu + 12u) = 0u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(lit->count == 1u && lit->positions[1][3] == 0.0f);
+    *recomp_memory_u32(DEVICE + 0x7acu + 12u) = lights + 3u * sizeof(RecompD3dLightRecord);
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(memcmp(lit, &first, sizeof first) == 0);
     /* SELECTARG2(DIFFUSE) alpha is the lit material alpha, not white. */
     *recomp_memory_u32(STAGES + 64u) = 3u;
     invoke(0x348240u, 5u, 3u, VERTICES, 32u);

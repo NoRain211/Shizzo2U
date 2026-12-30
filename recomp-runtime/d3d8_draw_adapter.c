@@ -730,6 +730,138 @@ static bool stage0_select(const uint32_t *stage, float select[4], bool *alpha_tf
     return true;
 }
 
+/* The material and light block of the last lit draw, with every guest byte read
+   to pack it. Guest code writes this state without calling a setter, so a hit is
+   decided by comparing the bytes, never by a dirty flag. Material and scene
+   ambient change between meshes far more than lights do, so they alone are
+   reapplied to the packed lights. */
+typedef struct LightBlock {
+    float material[17];
+    uint32_t ambient;
+    uint32_t header[10]; /* device+0x7a4: record array, capacity, eight slots. */
+    bool specular, valid;
+    RecompD3dLightRecord records[8];
+    /* Only count and the material and light fields are filled. */
+    RecompD3dDirectionalLighting lit;
+    RecompD3d8SceneLights scene;
+    float power;
+} LightBlock;
+
+static LightBlock light_block;
+
+static bool lights_current(uint32_t device, bool specular)
+{
+    const LightBlock *b = &light_block;
+    if (!b->valid || b->specular != specular ||
+        memcmp(recomp_memory_fast(device + 0x7a4u, sizeof b->header), b->header, sizeof b->header) != 0)
+        return false;
+    for (uint32_t slot = 0u; slot < 8u; ++slot) {
+        const uint32_t address = b->header[2u + slot];
+        if (address != 0u && memcmp(recomp_memory_fast(address, sizeof b->records[slot]),
+                &b->records[slot], sizeof b->records[slot]) != 0)
+            return false;
+    }
+    return true;
+}
+
+RECOMP_NOINLINE
+static void pack_lights(uint32_t device, bool specular, uint32_t fvf)
+{
+    LightBlock *b = &light_block;
+    memset(b, 0, sizeof *b); /* Invalid until apply_material finishes. */
+    RecompD3dDirectionalLighting *result = &b->lit;
+    recomp_guest_load(b->header, device + 0x7a4u, sizeof b->header);
+    const uint32_t array = b->header[0], capacity = b->header[1];
+    if (capacity > RECOMP_XBOX_RAM_SIZE / sizeof(RecompD3dLightRecord) ||
+        (capacity != 0u && array == 0u)) recomp_stop(2, "d3d8:lighting-array");
+    if (capacity != 0u) recomp_memory(array, capacity * sizeof(RecompD3dLightRecord));
+    for (uint32_t slot = 0u; slot < 8u; ++slot) {
+        const uint32_t address = b->header[2u + slot];
+        if (address == 0u) continue;
+        if (address < array || (address - array) / sizeof(RecompD3dLightRecord) >= capacity ||
+            (address - array) % sizeof(RecompD3dLightRecord) != 0u)
+            recomp_stop(2, "d3d8:lighting-slot");
+        RecompD3dLightRecord *record = &b->records[slot];
+        recomp_guest_load(record, address, sizeof *record);
+        const RecompD3dLightDesc *light = &record->desc;
+        if (record->slot != slot || (light->type != 1u && light->type != 3u))
+            recomp_stop(2, "d3d8:lighting-type-or-slot");
+        const bool point = light->type == 1u;
+        const float *values = (const float *)(const void *)((const uint8_t *)light + 4u);
+        for (uint32_t i = 0u; i < 25u; ++i) {
+            /* 0x34fb90 reads RGB only; 0x34ff80 selects direction or point data. */
+            const bool used = i < 3u || (i >= 8u && i <= 10u) ||
+                (specular && i >= 4u && i <= 6u) ||
+                (point && ((i >= 12u && i <= 14u) || i == 18u || (i >= 20u && i <= 22u)));
+            if (used && !isfinite(values[i])) {
+                uint32_t bits;
+                memcpy(&bits, &values[i], sizeof bits);
+                recomp_stop(2, "d3d8:lighting-nonfinite:slot=%u:type=%u:field=%u:bits=%08x:fvf=%x:spec=%u:ret=%08x",
+                    slot, light->type, i, bits, fvf, specular,
+                    *recomp_memory_u32(recomp_runtime.registers.esp));
+            }
+        }
+        const uint32_t i = result->count++;
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            b->scene.light_ambient[i][c] = light->ambient[c];
+            b->scene.light_specular[i][c] = specular ? light->specular[c] : 0.0f;
+            result->colors[i][c] = light->diffuse[c];
+            result->positions[i][c] = point ? light->position[c] : 0.0f;
+            result->directions[i][c] = point ? 0.0f : record->normalized_direction[c];
+            result->attenuation[i][c] = point ? light->attenuation[c] : 0.0f;
+            if (!isfinite(result->directions[i][c])) recomp_stop(2, "d3d8:lighting-direction");
+        }
+        result->positions[i][3] = point;
+        result->attenuation[i][3] = point ? light->range : 0.0f;
+    }
+    b->specular = specular;
+}
+
+RECOMP_NOINLINE
+static void apply_material(uint32_t device, bool specular, uint32_t ambient)
+{
+    LightBlock *b = &light_block;
+    b->valid = false;
+    RecompD3dDirectionalLighting *result = &b->lit;
+    float material[17];
+    recomp_guest_load(b->material, device + 0xf00u, sizeof b->material);
+    memcpy(material, b->material, sizeof material);
+    /* 0x34fc80 sends diffuse alpha unchanged as the lit alpha (NV097 0x3b4),
+       where a passthrough NaN saturates by its sign bit. */
+    /* shortcut: sign saturation is observed for vertex-color passthrough, not
+       material alpha; verify on hardware if a lit NaN alpha looks wrong. */
+    if (isnan(material[3])) material[3] = signbit(material[3]) ? 0.0f : 1.0f;
+    /* The light upload (0x34fb90) reads diffuse, ambient and specular RGB;
+       0x34fc80 reads emissive RGB and diffuse alpha; the specular LUT
+       (0x34fe40) reads power. Specular terms and the ambient, specular and
+       emissive alphas never reach the image when unused. */
+    for (uint32_t i = 0u; i < 17u; ++i) {
+        const bool used = i <= 6u || (i >= 12u && i <= 14u) ||
+            (specular && ((i >= 8u && i <= 10u) || i == 16u));
+        uint32_t bits;
+        memcpy(&bits, &material[i], sizeof bits);
+        if (used && !isfinite(material[i])) recomp_stop(2, "d3d8:lighting-material:%u:%08x", i, bits);
+    }
+    b->scene.valid = true;
+    b->scene.specular_enabled = specular;
+    for (uint32_t c = 0u; c < 3u; ++c) {
+        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
+        b->scene.scene_ambient[c] = scene_c;
+        result->ambient_emissive[c] = material[12u + c] + material[4u + c] * scene_c;
+    }
+    memcpy(result->material_diffuse, material, sizeof result->material_diffuse);
+    for (uint32_t i = 0u; i < result->count; ++i) {
+        for (uint32_t c = 0u; c < 3u; ++c) {
+            result->specular[i][c] = specular ? b->scene.light_specular[i][c] * material[8u + c] : 0.0f;
+            result->ambient[i][c] = b->scene.light_ambient[i][c] * material[4u + c];
+        }
+    }
+    /* shortcut: zero power uses epsilon until the presenter has a separate specular-enable bit. */
+    b->power = material[16] > 0.0f ? material[16] : 1e-6f;
+    b->ambient = ambient;
+    b->valid = true;
+}
+
 static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout,
     RecompD3dPresenterDrawCommand *draw, RecompD3d8SceneLights *scene_lights)
 {
@@ -747,9 +879,6 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
     if (shade != 0x1d01u)
         recomp_stop(2, "d3d8:lighting-shade-mode");
     RecompD3dDirectionalLighting *result = &draw->directional;
-    memset((uint8_t *)result + offsetof(RecompD3dDirectionalLighting, normal_transforms), 0,
-        offsetof(RecompD3dDirectionalLighting, stage) -
-            offsetof(RecompD3dDirectionalLighting, normal_transforms));
     const uint32_t *stage = recomp_memory_u32(STAGES);
     if (draw->has_texture && !stage0_select(stage, result->stage, NULL))
         recomp_stop(2, "d3d8:lighting-stage:%u,%u,%u/%u,%u,%u:fvf=%x:ps=%x:ret=%08x:s1=%u,%u",
@@ -758,84 +887,32 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
             *recomp_memory_u32(device + PIXEL_HANDLE), *recomp_memory_u32(recomp_runtime.registers.esp),
             *recomp_memory_u32(STAGES + 128u + RECOMP_D3D_TSS_COLOROP * 4u),
             *recomp_memory_u32(STAGES + 128u + RECOMP_D3D_TSS_ALPHAOP * 4u));
-    float material[17];
-    recomp_guest_load(material, device + 0xf00u, sizeof material);
-    /* 0x34fc80 sends diffuse alpha unchanged as the lit alpha (NV097 0x3b4),
-       where a passthrough NaN saturates by its sign bit. */
-    /* shortcut: sign saturation is observed for vertex-color passthrough, not
-       material alpha; verify on hardware if a lit NaN alpha looks wrong. */
-    if (isnan(material[3])) material[3] = signbit(material[3]) ? 0.0f : 1.0f;
     const bool specular = *recomp_memory_u32(DIRTY + 0x3a4u) != 0u || (*recomp_memory_u32(device + 8u) & 0x40u) != 0u;
-    /* The light upload (0x34fb90) reads diffuse, ambient and specular RGB;
-       0x34fc80 reads emissive RGB and diffuse alpha; the specular LUT
-       (0x34fe40) reads power. Specular terms and the ambient, specular and
-       emissive alphas never reach the image when unused. */
-    for (uint32_t i = 0u; i < 17u; ++i) {
-        const bool used = i <= 6u || (i >= 12u && i <= 14u) ||
-            (specular && ((i >= 8u && i <= 10u) || i == 16u));
-        uint32_t bits;
-        memcpy(&bits, &material[i], sizeof bits);
-        if (used && !isfinite(material[i])) recomp_stop(2, "d3d8:lighting-material:%u:%08x", i, bits);
-    }
     const uint32_t ambient = *recomp_memory_u32(DIRTY + 0x3d4u);
-    if (scene_lights != NULL) {
-        scene_lights->valid = true;
-        scene_lights->specular_enabled = specular;
+    const bool lights = lights_current(device, specular);
+    if (!lights || ambient != light_block.ambient || memcmp(recomp_memory_fast(device + 0xf00u,
+            sizeof light_block.material), light_block.material, sizeof light_block.material) != 0) {
+        if (!lights) pack_lights(device, specular, draw->fvf);
+        apply_material(device, specular, ambient);
     }
-    for (uint32_t c = 0u; c < 3u; ++c) {
-        const float scene_c = (float)((ambient >> (16u - 8u * c)) & 255u) / 255.0f;
-        if (scene_lights != NULL) scene_lights->scene_ambient[c] = scene_c;
-        result->ambient_emissive[c] = material[12u + c] + material[4u + c] * scene_c;
-    }
-    memcpy(result->material_diffuse, material, sizeof result->material_diffuse);
-    const uint32_t array = *recomp_memory_u32(device + 0x7a4u);
-    const uint32_t capacity = *recomp_memory_u32(device + 0x7a8u);
-    if (capacity > RECOMP_XBOX_RAM_SIZE / sizeof(RecompD3dLightRecord) ||
-        (capacity != 0u && array == 0u)) recomp_stop(2, "d3d8:lighting-array");
-    if (capacity != 0u) recomp_memory(array, capacity * sizeof(RecompD3dLightRecord));
-    for (uint32_t slot = 0u; slot < 8u; ++slot) {
-        const uint32_t address = *recomp_memory_u32(device + 0x7acu + slot * 4u);
-        if (address == 0u) continue;
-        if (address < array || (address - array) / sizeof(RecompD3dLightRecord) >= capacity ||
-            (address - array) % sizeof(RecompD3dLightRecord) != 0u)
-            recomp_stop(2, "d3d8:lighting-slot");
-        RecompD3dLightRecord record;
-        recomp_guest_load(&record, address, sizeof record);
-        const RecompD3dLightDesc *light = &record.desc;
-        if (record.slot != slot || (light->type != 1u && light->type != 3u))
-            recomp_stop(2, "d3d8:lighting-type-or-slot");
-        const bool point = light->type == 1u;
-        const float *values = (const float *)(const void *)((const uint8_t *)light + 4u);
-        for (uint32_t i = 0u; i < 25u; ++i) {
-            /* 0x34fb90 reads RGB only; 0x34ff80 selects direction or point data. */
-            const bool used = i < 3u || (i >= 8u && i <= 10u) ||
-                (specular && i >= 4u && i <= 6u) ||
-                (point && ((i >= 12u && i <= 14u) || i == 18u || (i >= 20u && i <= 22u)));
-            if (used && !isfinite(values[i])) {
-                uint32_t bits;
-                memcpy(&bits, &values[i], sizeof bits);
-                recomp_stop(2, "d3d8:lighting-nonfinite:slot=%u:type=%u:field=%u:bits=%08x:fvf=%x:spec=%u:ret=%08x",
-                    slot, light->type, i, bits, draw->fvf, specular,
-                    *recomp_memory_u32(recomp_runtime.registers.esp));
-            }
-        }
-        const uint32_t i = result->count++;
-        for (uint32_t c = 0u; c < 3u; ++c) {
-            if (scene_lights != NULL) {
-                scene_lights->light_ambient[i][c] = light->ambient[c];
-                scene_lights->light_specular[i][c] = specular ? light->specular[c] : 0.0f;
-            }
-            result->colors[i][c] = light->diffuse[c];
-            result->specular[i][c] = specular ? light->specular[c] * material[8u + c] : 0.0f;
-            result->ambient[i][c] = light->ambient[c] * material[4u + c];
-            result->positions[i][c] = point ? light->position[c] : 0.0f;
-            result->directions[i][c] = point ? 0.0f : record.normalized_direction[c];
-            result->attenuation[i][c] = point ? light->attenuation[c] : 0.0f;
-            if (!isfinite(result->directions[i][c])) recomp_stop(2, "d3d8:lighting-direction");
-        }
-        result->positions[i][3] = point;
-        result->attenuation[i][3] = point ? light->range : 0.0f;
-    }
+    _Static_assert(offsetof(RecompD3dDirectionalLighting, normal_transforms) +
+            sizeof result->normal_transforms == offsetof(RecompD3dDirectionalLighting, ambient_emissive) &&
+        offsetof(RecompD3dDirectionalLighting, world_transforms) +
+            sizeof result->world_transforms == offsetof(RecompD3dDirectionalLighting, positions) &&
+        offsetof(RecompD3dDirectionalLighting, view) +
+            sizeof result->view == offsetof(RecompD3dDirectionalLighting, stage),
+        "the cached light block skips only the matrices and the view");
+    /* The matrices and the view are per draw; everything else comes from the block. */
+    memset(result->normal_transforms, 0, sizeof result->normal_transforms);
+    memcpy(result->ambient_emissive, light_block.lit.ambient_emissive,
+        offsetof(RecompD3dDirectionalLighting, world_transforms) -
+            offsetof(RecompD3dDirectionalLighting, ambient_emissive));
+    memset(result->world_transforms, 0, sizeof result->world_transforms);
+    memcpy(result->positions, light_block.lit.positions,
+        offsetof(RecompD3dDirectionalLighting, view) - offsetof(RecompD3dDirectionalLighting, positions));
+    memset(result->view, 0, sizeof result->view);
+    result->count = light_block.lit.count;
+    if (scene_lights != NULL) *scene_lights = light_block.scene;
     for (uint32_t i = 0u; i <= layout->blend_weight_count; ++i) {
         if (draw->has_interp_transforms) {
             memcpy(result->world_transforms[i], draw->interp_world[i], 64u);
@@ -859,8 +936,7 @@ static void attach_lighting(uint32_t device, const RecompD3dVertexLayout *layout
         const float length = sqrtf(view[2] * view[2] + view[6] * view[6] + view[10] * view[10]);
         if (!isfinite(length) || length <= 0.0f) recomp_stop(2, "d3d8:lighting-view");
         for (uint32_t c = 0u; c < 3u; ++c) result->view[c] = -view[2u + 4u * c] / length;
-        /* shortcut: zero power uses epsilon until the presenter has a separate specular-enable bit. */
-        result->view[3] = material[16] > 0.0f ? material[16] : 1e-6f;
+        result->view[3] = light_block.power;
     }
     result->normalize = *recomp_memory_u32(DIRTY + 0x440u) != 0u;
     result->stage_mode = result->enabled = true;
