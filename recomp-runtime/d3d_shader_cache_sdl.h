@@ -430,6 +430,9 @@ void precompilePipelines(RecompD3dPresenter *presenter, float scale, uint32_t ms
             recompD3dShaderCacheHexKey(hashBytes(bytes.data(), bytes.size())) != name) continue;
         std::memcpy(static_cast<void *>(&record), bytes.data(), sizeof record);
         if (std::memcmp(&record, &settings, offsetof(PipelineRecord, shader)) != 0) continue;
+        // An older build may have saved stray padding, which the key lookups would compare.
+        std::memset(record.shader.pad, 0, sizeof record.shader.pad);
+        std::memset(record.key.pad, 0, sizeof record.key.pad);
         const ShaderKey &shader = record.shader;
         const RecompD3dBootProgram *program = bootProgram(presenter, shader);
         if (shader.program_count != 0u && program == nullptr) continue;
