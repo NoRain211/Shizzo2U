@@ -781,7 +781,12 @@ static bool testPipelineCache()
     const std::filesystem::path root = std::filesystem::path(temp) /
         ("recomp-pipeline-cache-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
     std::error_code error;
-    std::filesystem::create_directories(root, error);
+    std::filesystem::create_directories(root / "cache", error);
+    // The suite's compiled shaders, without the pipelines its tests drew with.
+    for (const auto &entry : std::filesystem::directory_iterator(recompD3dShaderCacheDir(), error)) {
+        if (entry.path().extension() != ".pipeline")
+            std::filesystem::copy_file(entry.path(), root / "cache" / entry.path().filename(), error);
+    }
     _putenv_s("RECOMP_SHADER_CACHE", (root / "cache").string().c_str());
     constexpr unsigned kDraws = 3u;
     const auto run = [&](const char *name, unsigned ready, std::string &picture) {
