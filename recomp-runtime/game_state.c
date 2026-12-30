@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "game_state.h"
 
+#include "game_guest_structs.h"
 #include "game_rollback_config.h"
 #include "runtime.h"
 
@@ -15,13 +16,13 @@
    live_page_apply_navigation sets while a page is up. Both games' records match;
    addresses in the comments below are DOA2U's. */
 enum {
-    SESSION_PLAYER_XUID = 0x00u,
-    SESSION_PLAYER_SOCKADDR_INA = 0x18u,
-    SESSION_PLAYER_LOCAL = 0x2cu,
+    SESSION_PLAYER_XUID = offsetof(GuestSessionPlayer, xuid),
+    SESSION_PLAYER_SOCKADDR_INA = offsetof(GuestSessionPlayer, ina),
+    SESSION_PLAYER_LOCAL = offsetof(GuestSessionPlayer, local),
     SESSION_SLOTS = 8u,
     FIGHTER_SLOTS = 2u,
-    LIVE_PAGE_INDEX = 0x96u,
-    LIVE_PAGE_SHOWN = 0x9cu,
+    LIVE_PAGE_INDEX = offsetof(GuestLivePageStack, top),
+    LIVE_PAGE_SHOWN = offsetof(GuestLivePageStack, shown),
     LIVE_PAGE_STACK = 0x20u,
 };
 
@@ -264,6 +265,21 @@ bool recomp_game_in_active_fight(void)
     return true;
 }
 
+RecompGameProgress recomp_game_progress(void)
+{
+    const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
+    if (!recomp_game_in_fight()) {
+        return *recomp_memory(GUEST_GAME_MODE_STATE, 1u) == GUEST_GAME_MODE_FRONTEND
+            ? RECOMP_GAME_PROGRESS_MENU : RECOMP_GAME_PROGRESS_BOOT;
+    }
+    /* The KO freeze can be shorter than the replay and the result after it (battle states 4 and 5). */
+    if (*recomp_memory_u32(cfg->state.battle_state_addr) >= cfg->state.battle_state_round_end)
+        return RECOMP_GAME_PROGRESS_ROUND_OVER;
+    if (!recomp_game_in_active_fight() || *recomp_memory(cfg->state.tasks_suspended_addr, 1u) != 0u)
+        return RECOMP_GAME_PROGRESS_BATTLE;
+    return recomp_game_round_live() ? RECOMP_GAME_PROGRESS_FIGHT : RECOMP_GAME_PROGRESS_ROUND_OVER;
+}
+
 uint32_t recomp_game_active_pad(void)
 {
     const uint32_t addr = recomp_game_rollback_config()->state.frontend_active_pad;
@@ -438,11 +454,11 @@ const char *recomp_game_character_name(uint8_t id)
 
 /* DOA2U's alone: only its runner shows presence. */
 enum {
-    TAG_MATCH = 0x0087d49du,        /* g_game_tag_match */
+    TAG_MATCH = GUEST_GAME_TAG_MATCH,
     TEAM_PICKS = 0x0087ae0cu,       /* u8 per member, 7 a side; a tag pair is the first two */
     TEAM_PICKS_SIDE = 7u,
-    SIDE_HUMAN = 0x0087ae30u,       /* u8; the character follows */
-    SIDE_STRIDE = 0x94u,
+    SIDE_HUMAN = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, human), /* u8; the character follows */
+    SIDE_STRIDE = sizeof(GuestMatchSide),
     GAME_MODE_LIVE_MENUS = 21u,
     BATTLE_PLAYERS_DEMO = 4u,
 };
@@ -479,19 +495,30 @@ static void side_names(char *out, size_t size, uint32_t side, bool tag)
     snprintf(out, size, "%s%s%s", recomp_game_character_name(first), partner[0] != '\0' ? " & " : "", partner);
 }
 
-void recomp_game_presence(char *details, size_t details_size, char *state, size_t state_size)
+static const char *battle_mode_name(uint8_t mode)
 {
     static const char *const modes[] = {
         [3] = "Story", [4] = "Time Attack", [5] = "Versus", [6] = "Survival", [7] = "Tag Battle",
         [8] = "Team Battle", [9] = "Sparring", [10] = "Tag Sparring", [11] = "Watch", [12] = "Tag Watch",
         [13] = "Replay", [14] = "Replay", [15] = "Replay", [16] = "Replay",
     };
+    return mode < sizeof modes / sizeof *modes ? modes[mode] : NULL;
+}
+
+const char *recomp_game_mode_name(void)
+{
+    const char *name = battle_mode_name(*recomp_memory(GUEST_BATTLE_GAME_MODE, 1u));
+    return name != NULL ? name : "none";
+}
+
+void recomp_game_presence(char *details, size_t details_size, char *state, size_t state_size)
+{
     const RecompGameRollbackConfig *cfg = recomp_game_rollback_config();
     const uint32_t session = *recomp_memory_u32(cfg->state.session_player_count);
     const uint8_t mode = *recomp_memory(cfg->state.battle_game_mode_addr, 1u);
     const uint8_t players = *recomp_memory(cfg->state.battle_players_addr, 1u);
     state[0] = '\0';
-    if (!recomp_game_in_fight() || mode >= sizeof modes / sizeof *modes || modes[mode] == NULL ||
+    if (!recomp_game_in_fight() || battle_mode_name(mode) == NULL ||
         players == BATTLE_PLAYERS_DEMO || *recomp_memory(cfg->state.battle_demo_scene_addr, 1u) != 0u) {
         if (session != 0u) {
             snprintf(details, details_size, "Online lobby");
@@ -508,7 +535,7 @@ void recomp_game_presence(char *details, size_t details_size, char *state, size_
     const int online_side = session != 0u ? online_local_side() : 0;
     const bool watching = online_side < 0; /* the player flag's 3 also follows an offline fight */
     snprintf(details, details_size, "%s%s%s%s", watching ? "Spectating " : "", session != 0u ? "Online " : "",
-        modes[mode], tag && !named_tag ? " Tag" : "");
+        battle_mode_name(mode), tag && !named_tag ? " Tag" : "");
 
     uint32_t first = online_side > 0 ? 1u : 0u;
     if (session == 0u && *recomp_memory(SIDE_HUMAN, 1u) == 0u &&

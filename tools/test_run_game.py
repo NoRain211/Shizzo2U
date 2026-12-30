@@ -614,6 +614,15 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                                   "--input-buttons-pulse-at", "4000", "1"])
                 self.assertEqual(command[-6:], ["--input-analog-pulse-at", "4500", "3",
                                                "--input-analog-pulse-at", "4600", "1"])
+
+                self.assertEqual(run(1, isolated=True, analog_repeats=[(100, 40, 9000, 3)], probe=3,
+                                     stop_milestone="round_end:2", input_from_menu=True), 0)
+                command = execute.call_args.args[0]
+                self.assertEqual(command[command.index("--disc-root") + 1],
+                                 str(root / "private/probe-disc-3"))
+                self.assertEqual(command[-5:], ["--input-analog-pulse-every", "100", "40", "9000", "3"])
+                self.assertEqual(command[command.index("--stop-on-milestone") + 1], "round_end:2")
+                self.assertIn("--input-from-menu", command)
             self.assertEqual(save.read_text(), "user save")
             self.assertFalse((root / "private/probe-disc/.recomp-storage").exists())
 
@@ -892,6 +901,19 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                       [(1, 3)] * 1025):
             with self.assertRaisesRegex(ValueError, "Analog polls"):
                 run(1, analog_polls=polls)
+
+    def test_rejects_invalid_analog_repeats_probes_and_doa1u_milestones_before_reading_inputs(self):
+        for repeat in ((0, 1, 5, 0), (1, 0, 5, 0), (6, 1, 5, 0), (1, 1, 2**64, 0), (1, 1, 5, 8), (1, 1, 5, -1)):
+            with self.assertRaisesRegex(ValueError, "Analog repeats"):
+                run(1, analog_repeats=[repeat])
+        with self.assertRaisesRegex(ValueError, "Analog repeats"):
+            run(1, analog_repeats=[(1, 1, 5, 0)] * 9)
+        for probe in (0, 9):
+            with self.assertRaisesRegex(ValueError, "Probe"):
+                run(1, isolated=True, probe=probe)
+        for extra in (dict(stop_milestone="menu"), dict(input_from_menu=True)):
+            with self.assertRaisesRegex(ValueError, "Dead or Alive 2 Ultimate"):
+                run(1, game="doa1u", **extra)
 
     def test_links_files_and_keeps_source_saves_out(self):
         with tempfile.TemporaryDirectory() as folder:

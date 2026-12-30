@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_fight.h"
 
+#include "game_guest_structs.h"
 #include "game_state.h"
 #include "kernel_abi.h"
 #include "live_fight_rules.h"
@@ -121,8 +122,8 @@
    0x30-byte pads, slot 5 the local and slot 6 the remote fighter. */
 
 enum {
-    PAD_STATE = 0x00a94a70u,        /* g_pad_state */
-    PAD_BYTES = 0x30u,
+    PAD_STATE = GUEST_PAD_STATE,
+    PAD_BYTES = sizeof(GuestPad),
     LOCAL_PAD_SLOT = 5u,
     REMOTE_PAD_SLOT = 6u,
     LOCKSTEP_STALLED = 0x00f0a540u, /* g_lockstep_stalled */
@@ -133,16 +134,16 @@ enum {
     SESSION_KEY = 0x00f21cdcu,      /* two words */
     ONLINE_MATCH_SEQ = 0x00f19a57u, /* g_online_match_seq */
     LOCKSTEP_RESET = 0x002936a0u,   /* online_lockstep_reset */
-    MATCH_SIDE_SETUP = 0x0087ae30u, /* g_match_side_setup: 1 while human-controlled */
-    MATCH_SIDE_FIGHTER = 0x0087ae31u, /* side 0/1 character, then costume */
-    MATCH_SIDE_BANK_SLOT = 0x0087ae51u, /* side 0/1 active bank slot (+0x21 in fighter record) */
-    FIGHTER_STRIDE = 0x94u,
+    MATCH_SIDE_SETUP = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, human),
+    MATCH_SIDE_FIGHTER = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, character), /* then costume */
+    MATCH_SIDE_BANK_SLOT = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, bank_slot),
+    FIGHTER_STRIDE = sizeof(GuestMatchSide),
     VIDEO_MODE_FLAGS = 0x00e65a98u, /* g_video_mode_flags (bit 0 = widescreen) */
-    BATTLE_GAME_MODE = 0x0087cfa0u, /* g_battle_game_mode */
+    BATTLE_GAME_MODE = GUEST_BATTLE_GAME_MODE,
     BATTLE_MODE_6 = 6u, /* brings fighters in through slots 2 and 3 (battle_team_member_enter_mode6) */
     BATTLE_MODE_TEAM = 8u,
     MATCH_CONTINUES = 0x008a3b00u, /* set as a Survival or Team Battle goes on to its next pair */
-    GAME_TAG_MATCH = 0x0087d49du,      /* g_game_tag_match */
+    GAME_TAG_MATCH = GUEST_GAME_TAG_MATCH,
     FIGHTER_BANK_LOADED = 0x0087ad74u, /* g_fighter_bank_loaded: one byte per fighter slot */
     FIGHTER_BANK_UNLOAD = 0x000d3ac0u, /* fighter_bank_unload (cdecl, 1 argument: the slot) */
     STACK_KEPT = 0x400u,               /* stack below ESP the unload call may write (it used 0x60) */
@@ -155,7 +156,7 @@ enum {
     TEAM_PICK_COSTUMES = 0x0087d3b8u,   /* 2 teams x 7 bytes */
     TEAM_SELECT_COPY = 0x0087d3d0u,     /* 2 teams x 7 x 2 bytes (frontend_selection_copy_to_side_setup scratch) */
     TEAM_SELECT_COPY_BYTES = 28u,
-    MATCH_WINNER_SIDE = 0x0087d23au,    /* g_match_winner_side: 2 when undecided */
+    MATCH_WINNER_SIDE = GUEST_MATCH_WINNER_SIDE,
     ROUND_END_BANNER = 0x0087d492u, /* g_round_end_banner_id: 0xff when no banner pending */
     LOCKSTEP_NEXT_DELAY = 0x00f0a734u,  /* the next start's delay in batches */
     LOCKSTEP_NEXT_FRAMES = 0x00f09a54u, /* the next start's frames per batch */

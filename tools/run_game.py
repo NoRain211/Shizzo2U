@@ -543,9 +543,11 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
         dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None,
-        ui_upscale=None, menu_categories=None, game="doa2u", gui_errors=False):
+        ui_upscale=None, menu_categories=None, game="doa2u", gui_errors=False, analog_repeats=(),
+        stop_milestone=None, probe=1, input_from_menu=False):
     """saved: settings left as None take launcher.json's choices (settings_env).
-    gui_errors: show a failed game in a dialog."""
+    gui_errors: show a failed game in a dialog.
+    probe: which isolated play folder to use, so runners on one machine keep separate saves."""
     if game not in ("doa2u", "doa1u"):
         raise ValueError(f"Game must be doa2u or doa1u, not {game!r}")
     if seconds is not None and seconds <= 0:
@@ -593,6 +595,15 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     if len(analog_polls) > 1024 or any(poll <= 0 or poll > 2**64 - 1 or index < 0 or index > 7
                                       for poll, index in analog_polls):
         raise ValueError("Analog polls require positive uint64 polls and indices 0..7, at most 1024")
+    if len(analog_repeats) > 8 or any(first <= 0 or period <= 0 or last < first or last > 2**64 - 1
+                                      or period > 2**64 - 1 or index < 0 or index > 7
+                                      for first, period, last, index in analog_repeats):
+        raise ValueError("Analog repeats require positive uint64 first, period and last polls, last not before"
+                         " first, and indices 0..7, at most 8")
+    if not 1 <= probe <= 8:
+        raise ValueError("Probe must be 1..8")
+    if game != "doa2u" and (stop_milestone is not None or input_from_menu):
+        raise ValueError("Milestones and input from the menu need Dead or Alive 2 Ultimate")
     program_dir = ROOT / ("private/program-doa1u" if game == "doa1u" else "private/program")
     receipt_path = program_dir / "receipt.json"
     if not receipt_path.is_file():
@@ -626,8 +637,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     if sha256(runner) != expected:
         raise ValueError("Runner differs from its successful build receipt")
     # A finale run clears Story, so it keeps its unlocks out of the player's saves.
-    disc = ROOT / ("private/probe-disc" if isolated or (story_finale and game == "doa2u")
-                   else "private/play-disc")
+    disc = ROOT / ("private/probe-disc" + (f"-{probe}" if probe > 1 else "")
+                   if isolated or (story_finale and game == "doa2u") else "private/play-disc")
     prepare_disc(selected.parent, disc)
     if game == "doa2u":
         seed_hdd_cache(disc)
@@ -671,6 +682,10 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
                     command.append("--skip-intro")
                 if not unlock_all:
                     command.append("--no-unlock-all")
+                if input_from_menu:
+                    command.append("--input-from-menu")
+                if stop_milestone is not None:
+                    command.extend(["--stop-on-milestone", stop_milestone])
             for poll in start_polls:
                 command.extend(["--input-start-pulse-at", str(poll)])
             for poll in a_polls:
@@ -679,6 +694,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
                 command.extend(["--input-buttons-pulse-at", str(poll), str(mask)])
             for poll, index in analog_polls:
                 command.extend(["--input-analog-pulse-at", str(poll), str(index)])
+            for repeat in analog_repeats:
+                command.extend(["--input-analog-pulse-every", *map(str, repeat)])
             code = RELAUNCH
             # The game's soft reset relaunches its own XBE; a fresh runner is that cold boot.
             while code == RELAUNCH:
@@ -776,6 +793,15 @@ if __name__ == "__main__":
                         help="Use separate probe saves and ignore physical input")
     parser.add_argument("--input-analog-pulse-at", type=int, nargs=2, action="append", default=[],
                         metavar=("POLL", "INDEX"), help="Press A/B/X/Y/Black/White/LTrig/RTrig (0..7)")
+    parser.add_argument("--input-analog-pulse-every", type=int, nargs=4, action="append", default=[],
+                        metavar=("FIRST", "PERIOD", "LAST", "INDEX"),
+                        help="Press that button at poll FIRST and every PERIOD polls through LAST")
+    parser.add_argument("--input-from-menu", action="store_true",
+                        help="Open the main menu first and count the scripted polls from there")
+    parser.add_argument("--stop-on-milestone", metavar="NAME[:COUNT]",
+                        help="Exit 0 when the game reaches this milestone, the COUNTth time (docs/bring-up.md)")
+    parser.add_argument("--probe", type=int, default=1, metavar="N",
+                        help="With --isolated: use separate probe save folder N (1..8)")
     parser.add_argument("--story-finale", action="store_true",
                         help="Debug: Story skips to its last fights with each CPU at 1 life")
     parser.add_argument("--skip-intro", action="store_true",
@@ -819,7 +845,9 @@ if __name__ == "__main__":
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
                              args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
                              swimsuits=args.swimsuits, ui_upscale=args.ui_upscale,
-                             menu_categories=args.menu_categories, game=game, gui_errors=gui_errors))
+                             menu_categories=args.menu_categories, game=game, gui_errors=gui_errors,
+                             analog_repeats=args.input_analog_pulse_every, stop_milestone=args.stop_on_milestone,
+                             probe=args.probe, input_from_menu=args.input_from_menu))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         if gui_errors:

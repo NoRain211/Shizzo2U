@@ -34,6 +34,21 @@ bool recomp_game_round_live(void);
    0xd..0x10), and no Live overlay page is shown. Used to scope controller
    button rebinds to fights so menus keep their standard pad layout. */
 bool recomp_game_in_active_fight(void);
+/* How far the run is, for the acceptance milestones (milestones.h): BOOT is
+   anything before the frontend, MENU the frontend (g_game_mode_state 4), FIGHT
+   a live round the player fights in, ROUND_OVER that round after a KO or
+   time-over, and BATTLE the rest of a match: intros, results, pauses, demos
+   and matches only watched. */
+typedef enum RecompGameProgress {
+    RECOMP_GAME_PROGRESS_BOOT,
+    RECOMP_GAME_PROGRESS_MENU,
+    RECOMP_GAME_PROGRESS_FIGHT,
+    RECOMP_GAME_PROGRESS_ROUND_OVER,
+    RECOMP_GAME_PROGRESS_BATTLE,
+} RecompGameProgress;
+RecompGameProgress recomp_game_progress(void);
+/* g_battle_game_mode's name as recomp_game_presence shows it; "none" for no battle mode. */
+const char *recomp_game_mode_name(void);
 /* A Live match's two fighters. In a session the game's own lockstep picks them
    (g_lockstep_player0_id/player1_id, 0xf1a190/0xf1a198, valid while bit 0 of
    g_online_lockstep_flags 0xf0a548 is set), so a 3+ player lobby's fighters

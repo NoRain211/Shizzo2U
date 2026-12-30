@@ -274,6 +274,40 @@ The runner also accepts up to eight `--input-analog-pulse-every <first>
 every period polls after it through poll last, so long automated fights fit on
 the command line and can stop before an ending scene.
 `--isolated` keeps probe storage separate and disables physical input and rumble.
+`tools/run_game.py` passes all of these through, and `--probe <n>` (1 to 8)
+picks one of several isolated play folders so runners can play side by side.
+
+`--input-from-menu` presses START and A until the frontend is up and counts
+scripted polls from there. How long the title takes depends on the save, so
+polls counted from boot land on different screens from run to run.
+
+### Milestones and scripted acceptance
+
+The DOA2U runner prints a `[milestone] <name> count=N swap=N mode=<battle mode>`
+line for `menu`, `fight_start`, `round_end`, `match_end` and, under
+`RECOMP_SYNCTEST=loop`, `synctest_fight` (`milestones.h`).
+`--stop-on-milestone <name>[:<count>]` ends the run with exit 0 there, so a
+script that never leaves the title still ends in 124. A phase counts once it
+has held for 20 swaps, longer than a rollback window. The attract demo and
+watched fights are no `fight_start`. The probes in `game_state.c` only read
+guest RAM.
+
+`tools/run_acceptance.py` plays the scenarios below on the built runner, muted,
+hidden and in the probe folders, and judges them on those lines and the netplay
+log, never on how long they ran.
+
+| Scenario | Passes when |
+| --- | --- |
+| `story_fight` | a Story fight is live |
+| `tag_results` | a Tag Battle ends and its results are left |
+| `survival` | the second opponent's fight starts, with no lost match before it |
+| `synctest` | 300 SyncTest replays match during a Story fight |
+| `live_winner_stays` | three runners in one winner-stays room on a local matchmaker each fight, and no match desyncs (issue #781) |
+
+`--all --out private/acceptance.json` runs them all;
+`--render-status private/acceptance.json` prints the table in
+[features](features.md#scripted-acceptance). Without a built runner every
+scenario is reported as skipped and the command exits 1.
 
 ## Audio API contract
 

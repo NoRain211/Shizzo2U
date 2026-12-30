@@ -104,7 +104,8 @@ class ReleaseSelectionTest(unittest.TestCase):
     def test_developer_notes_stay_out(self):
         for path in ("AGENTS.md", "CONTEXT.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
                      ".github/PULL_REQUEST_TEMPLATE.md", "docs/bring-up.md", "tools/test_run_game.py",
-                     "tools/matchmaker_tv.py", "tools/decomp_audit.py"):
+                     "tools/matchmaker_tv.py", "tools/decomp_audit.py",
+                     "tools/run_acceptance.py", "tools/test_run_acceptance.py"):
             self.assertFalse(shipped(path, "windows"), path)
         # The launchers run support_tools.py, which reads desync dumps through desync_diff.py.
         for path in ("tools/support_tools.py", "tools/desync_diff.py"):

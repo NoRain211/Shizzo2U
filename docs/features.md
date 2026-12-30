@@ -909,6 +909,25 @@ the runner with a diagnostic line in `private/play-logs`.
 | DOA1 Ultimate | Builds from the same disc; a Live match and rematch verified between two scripted runners on one machine; offline modes not systematically verified |
 | Hand-written game logic (decompilation) | In progress: 109 game-owned functions (1.14%, 1.53% of game-owned code bytes) plus 4 library functions are replaced by hand-written, tested C (`RECOMP_DECOMP`). The rest runs as translated code ([README](../README.md#decompilation-progress), [decomp guide](decomp-guide.md)) |
 
+### Scripted acceptance
+
+`tools/run_acceptance.py` plays these on the built game and prints this table
+([how each is judged](bring-up.md#milestones-and-scripted-acceptance)).
+
+Scripted runs on Windows AMD64, commit `361c39c06b`, 2026-12-29:
+
+| Scenario | Result | Evidence |
+| --- | --- | --- |
+| Main menu to a live Story fight | Pass | fight_start x1 in Story |
+| Tag Battle through its results | Pass | match_end x1 in Tag Battle |
+| Survival past its first opponent | Pass | fight_start x2 in Survival |
+| SyncTest through a Story fight | Pass | synctest_fight x300 in Story |
+| Winner-stays room, three runners | **Fail** | runner 2: desync at frame 1; runner 3: desync at frame 1 |
+
+The winner-stays failure is
+[#781](https://github.com/NoRain211/Shizzo2U/issues/781): the winner's next
+match, against the player who watched, starts out of sync.
+
 ### Known issues
 
 - A demanding moment on **The Burai Zenin** can still drop a single frame.

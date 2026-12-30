@@ -67,6 +67,10 @@ The lift reads the committed function list in `tools/doa2u/functions`;
 `--disassemble` rebuilds that list from the executable (about 25 minutes)
 after a change to `tools/doa2u/seed_functions.json` or the lifter pin.
 
+With a built game, `python tools/run_acceptance.py --all` plays the
+[scripted scenarios](bring-up.md#milestones-and-scripted-acceptance) hidden and
+muted, and exits 0 only if the game reached what each one asks for.
+
 `tools/doa2u/function_status.json` is the decompilation registry. It records
 the Ghidra name for each tracked function and, once it is more than a name,
 its `status` (`named`, `decompiled`, `bound` or `tested`). A bound or tested

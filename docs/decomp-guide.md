@@ -96,6 +96,27 @@ call graph is decompiled and guest-RAM parity is no longer needed:
   "void" functions whose callers read `AL`), `ESP` cleanup (`kernel_return` vs
   `kernel_return_caller_cleanup`), and callee-saved registers (`EBX`/`ESI`/`EDI`/`EBP`).
 
+- **Guest layouts:** Take shared addresses, strides and field offsets from
+  `game_guest_structs.h`. It holds only layouts existing code already relies
+  on, each with its source; add a field once it is confirmed, never as a guess.
+
+To check a replacement against the original, run both from one state with
+`recomp_decomp_diff()` (`decomp_diff_harness.h`). It restores guest RAM, the
+registers and the x87 stack before each side, compares them bit for bit and
+names the first difference:
+
+```c
+const RecompDecompIgnore scrap[] = {{esp - 0x20u, esp, "callee frame, read by no caller"}};
+const RecompDecompDiffConfig config = {.ram = recomp_fast_ram, .ram_size = size, .ignore = scrap, .ignore_count = 1u};
+RecompDecompDiff diff;
+if (recomp_decomp_diff(reference, candidate, &config, &diff) != RECOMP_DECOMP_DIFF_MATCH) fputs(diff.text, stderr);
+```
+
+`decomp_diff_harness_test.c` does this for `cos_u16` (`0x2835c0`) against a
+reference written from its disassembly. The lifted function is retail-derived,
+so a check against `sub_XXXXXXXX` itself links into a private build only and is
+never committed. Every ignored range needs its reason.
+
 ### 3. Registration, Testing and Auditing
 
 Every decompiled module must:
