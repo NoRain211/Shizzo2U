@@ -22,6 +22,13 @@ static bool read_all(Image *f, void *p, size_t n)
     return true;
 }
 
+/* Synthetic guest addresses, one range per cache slot, so cached assets do not
+   collide in the presenter's texture cache. */
+static uint32_t texture_address(unsigned slot, uint32_t texture)
+{
+    return 0xd0000000u + slot * 0x00800000u + texture * 0x00008000u;
+}
+
 static bool load_textures(Image *f, RecompCostumeAsset *a, uint32_t count, unsigned slot)
 {
     a->texture_count = count;
@@ -38,7 +45,7 @@ static bool load_textures(Image *f, RecompCostumeAsset *a, uint32_t count, unsig
         x->desc.bits_per_pixel = t[4];
         x->desc.linear = t[5] != 0u;
         x->desc.pitch = t[6];
-        x->desc.data = 0xd0000000u + slot * 0x00800000u + i * 0x00008000u;
+        x->desc.data = texture_address(slot, i);
         x->byte_count = t[7];
         x->palette_count = t[8];
         x->bytes = malloc(t[7] ? t[7] : 1u);
@@ -382,22 +389,23 @@ static bool asset_in_use(const RecompCostumeAsset *a, RecompCostumeAsset *const 
     return false;
 }
 
-RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
-    RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
-    RecompCostumeAsset *const *worn, unsigned worn_count)
+RecompCostumeAsset *recomp_costume_cache_find(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index)
 {
-    if (!cache || !pack || index < 0 || (uint32_t)index >= recomp_suit_pack_suit_count(pack) ||
-        (failed && failed[index]))
-        return NULL;
-    ++cache->clock;
-    int slot = -1;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k)
         if (cache->slots[k].asset && cache->slots[k].index == index &&
             cache->slots[k].pack == pack && cache->slots[k].disc == disc) {
-            cache->slots[k].used = cache->clock;
+            cache->slots[k].used = ++cache->clock;
             return cache->slots[k].asset;
         }
-    if (!disc) return NULL;
+    return NULL;
+}
+
+RecompCostumeAsset *recomp_costume_cache_put(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index, RecompCostumeAsset *a,
+    RecompCostumeAsset *const *worn, unsigned worn_count)
+{
+    int slot = -1;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k) {
         if (cache->slots[k].asset && asset_in_use(cache->slots[k].asset, worn, worn_count)) continue;
         if (slot < 0 || !cache->slots[k].asset ||
@@ -405,17 +413,14 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
             slot = k;
         if (!cache->slots[k].asset) break;
     }
-    if (slot < 0) return NULL;
-    RecompCostumeAsset *a = calloc(1, sizeof *a);
-    if (!a) return NULL;
-    a->serial = ++cache->serial;
-    const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, (uint32_t)index);
-    if (!recomp_costume_asset_load(pack, (uint32_t)index, (unsigned)slot, disc, a)) {
-        fprintf(stderr, "recomp costume inject: failed to load %s\n", su->name);
+    if (slot < 0) {
         recomp_costume_asset_free(a);
-        if (failed) failed[index] = true;
         return NULL;
     }
+    a->serial = ++cache->serial;
+    for (uint32_t i = 0; i < a->texture_count; ++i)
+        a->textures[i].desc.data = texture_address((unsigned)slot, i);
+    const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, (uint32_t)index);
     const RecompSuitPackGirl *gi = recomp_suit_pack_girl(pack, su->girl);
     a->head_up = gi->head_up / 100.0f;
     a->head_forward = gi->head_forward / 100.0f;
@@ -424,6 +429,27 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     cache->slots[slot].index = index;
     cache->slots[slot].pack = pack;
     cache->slots[slot].disc = disc;
-    cache->slots[slot].used = cache->clock;
+    cache->slots[slot].used = ++cache->clock;
     return a;
+}
+
+RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
+    RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
+    RecompCostumeAsset *const *worn, unsigned worn_count)
+{
+    if (!cache || !pack || index < 0 || (uint32_t)index >= recomp_suit_pack_suit_count(pack) ||
+        (failed && failed[index]))
+        return NULL;
+    RecompCostumeAsset *a = recomp_costume_cache_find(cache, pack, disc, index);
+    if (a || !disc) return a;
+    a = calloc(1, sizeof *a);
+    if (!a) return NULL;
+    if (!recomp_costume_asset_load(pack, (uint32_t)index, 0u, disc, a)) {
+        fprintf(stderr, "recomp costume inject: failed to load %s\n",
+            recomp_suit_pack_suit(pack, (uint32_t)index)->name);
+        recomp_costume_asset_free(a);
+        if (failed) failed[index] = true;
+        return NULL;
+    }
+    return recomp_costume_cache_put(cache, pack, disc, index, a, worn, worn_count);
 }

@@ -135,6 +135,17 @@ typedef struct RecompCostumeCache {
     uint32_t serial;
 } RecompCostumeCache;
 
+/* The cached asset for pack[index], or NULL; never builds. */
+RecompCostumeAsset *recomp_costume_cache_find(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index);
+
+/* Takes ownership of a built pack[index] asset, possibly one built on another
+   thread, evicting as recomp_costume_cache_get does. Frees it and returns NULL
+   when every slot is worn. */
+RecompCostumeAsset *recomp_costume_cache_put(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index, RecompCostumeAsset *asset,
+    RecompCostumeAsset *const *worn, unsigned worn_count);
+
 /* Returns a cached or freshly built asset for pack[index], evicting the least
    recently used slot not currently worn by any fighter in worn[worn_count]. */
 RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,

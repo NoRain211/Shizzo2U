@@ -46,6 +46,7 @@ uint8_t sideInUse[4], sideSlots[4], padSlots[32];
 uint32_t pads[4][12]; /* held at 0, pressed at 2, repeating at 4 */
 bool hasDisc, starred[4], failedLoad, failStarSave;
 int failIndex = -1;
+int brokenLater = -1; /* failed by its background build, after it was selected */
 unsigned failMask = 0u;
 bool pickerActive[2];
 int chosen[2], confirmations, groupCount, loadAttempts;
@@ -271,6 +272,7 @@ void recomp_costume_menu_set_picker_active(unsigned team, bool active)
     if (team < 2) pickerActive[team] = active;
 }
 void recomp_costume_menu_reset_selection() { chosen[0] = chosen[1] = RECOMP_COSTUME_UNSET; }
+bool recomp_costume_menu_failed(int index) { return index >= 0 && index == brokenLater; }
 bool recomp_costume_menu_select(unsigned team, int girl, int index)
 {
     check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
@@ -1688,6 +1690,17 @@ bool test_browser_filters()
 
     costume_select::setOutfitProvider(nullptr);
     stubOutfitEntryCount = 0u;
+    /* A background build can fail after its suit was picked. */
+    suitOrigins[2] = suitOrigins[3] = 0; /* one group with another suit to step to */
+    recomp_select_memory_install(nullptr, false);
+    costume_select::setOutfitProvider(nullptr);
+    openList(19);
+    const int picked = chosen[1];
+    brokenLater = failIndex = picked;
+    stepList(0);
+    brokenLater = failIndex = -1;
+    check(picked >= 0 && chosen[1] >= 0 && chosen[1] != picked, "a suit that fails after being picked steps on");
+
     nextPickSlot = 0xffffffffu;
     hasDisc = false;
     return failures == 0;

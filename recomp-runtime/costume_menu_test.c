@@ -38,9 +38,22 @@ static const RecompSuitPackSuit stub_suits[] = {
     {0u, 41u, "Kasumi Suit B"},
     {1u, 158u, "Ayane Suit A"},
     {1u, 159u, "Ayane Suit B"},
+    {0u, 42u, "Kasumi Suit C"},
+    {0u, 43u, "Kasumi Suit D"},
 };
-static RecompCostumeAsset stub_assets[4];
-static bool free_camera_on;
+enum { STUB_SUITS = sizeof stub_suits / sizeof stub_suits[0] };
+static RecompCostumeAsset stub_assets[STUB_SUITS];
+static bool free_camera_on, in_fight;
+/* The stub cache: every suit starts built, so only section 6 uses the loader. */
+static bool cached[STUB_SUITS] = {true, true, true, true, true, true};
+static int sync_builds, broken = -1;
+/* The loader thread's side: builds wait while `gate` is set. */
+static SDL_AtomicInt gate, entered, builds[STUB_SUITS];
+
+/* Polls until `condition`, for up to five seconds. */
+#define WAIT(condition) do { \
+    for (int spin = 0; spin < 5000 && !(condition); ++spin) SDL_Delay(1u); \
+    CHECK(condition); } while (0)
 
 RecompSuitDisc *recomp_suit_disc_open(const char *directory)
 {
@@ -77,13 +90,54 @@ int recomp_suit_origin(uint32_t suit_id)
     return suit_id < 100u ? 0 : 1;
 }
 
+void recomp_suit_disc_close(RecompSuitDisc *disc)
+{
+    (void)disc;
+}
+
+bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
+    unsigned slot, RecompSuitDisc *disc, RecompCostumeAsset *out)
+{
+    (void)pack; (void)slot; (void)disc; (void)out;
+    SDL_AddAtomicInt(&builds[pack_index], 1);
+    SDL_SetAtomicInt(&entered, (int)pack_index + 1);
+    while (SDL_GetAtomicInt(&gate)) SDL_Delay(1u);
+    return (int)pack_index != broken;
+}
+
+void recomp_costume_asset_free(RecompCostumeAsset *asset)
+{
+    free(asset);
+}
+
+RecompCostumeAsset *recomp_costume_cache_find(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index)
+{
+    (void)cache; (void)pack; (void)disc;
+    return index >= 0 && index < STUB_SUITS && cached[index] ? &stub_assets[index] : NULL;
+}
+
+RecompCostumeAsset *recomp_costume_cache_put(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index, RecompCostumeAsset *asset,
+    RecompCostumeAsset *const *worn, unsigned worn_count)
+{
+    (void)cache; (void)pack; (void)disc; (void)worn; (void)worn_count;
+    free(asset);
+    cached[index] = true;
+    return &stub_assets[index];
+}
+
 RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
     RecompCostumeAsset *const *worn, unsigned worn_count)
 {
     (void)cache; (void)pack; (void)disc; (void)failed; (void)worn; (void)worn_count;
-    return (index >= 0 && index < (int)(sizeof stub_assets / sizeof stub_assets[0])) ? &stub_assets[index] : NULL;
+    ++sync_builds;
+    cached[index] = true;
+    return &stub_assets[index];
 }
+
+bool recomp_game_in_fight(void) { return in_fight; }
 
 bool recomp_free_camera_active(void) { return free_camera_on; }
 
@@ -351,6 +405,62 @@ int main(void)
     CHECK(!recomp_costume_inject_pending(0u) && !recomp_costume_inject_pending(1u));
     recomp_input_keyboard_reset();
     recomp_costume_menu_set_editable(-1);
+
+    /* 6. Suits not built yet load in the background. */
+    recomp_costume_menu_reset_selection();
+    memset(cached, 0, sizeof cached);
+    for (unsigned g = 0; g < RECOMP_COSTUME_GIRLS; ++g) suits[g] = RECOMP_COSTUME_UNSET;
+#define P1_DRAW() recomp_costume_menu_fighter_asset(0u, 0u, 0x05u, 3, false, present)
+    CHECK(P1_DRAW() == NULL);
+    /* The fighter keeps what it wears, and only the latest pick is built. */
+    SDL_SetAtomicInt(&gate, 1);
+    suits[3] = 40;
+    recomp_costume_menu_wear_suits(0u, suits);
+    CHECK(P1_DRAW() == NULL);
+    WAIT(SDL_GetAtomicInt(&entered) == 0 + 1);
+    suits[3] = 41;
+    recomp_costume_menu_wear_suits(0u, suits);
+    CHECK(P1_DRAW() == NULL);
+    suits[3] = 42;
+    recomp_costume_menu_wear_suits(0u, suits);
+    CHECK(P1_DRAW() == NULL);
+    SDL_SetAtomicInt(&gate, 0);
+    WAIT(P1_DRAW() == &stub_assets[4]);
+    CHECK(SDL_GetAtomicInt(&builds[1]) == 0 && SDL_GetAtomicInt(&builds[4]) == 1);
+    CHECK(sync_builds == 0);
+    SDL_SetAtomicInt(&gate, 1);
+    CHECK(recomp_costume_menu_select(0u, 3, 5));
+    CHECK(P1_DRAW() == &stub_assets[4]);
+    /* A fight starting before the build is done builds on the spot... */
+    in_fight = true;
+    CHECK(P1_DRAW() == &stub_assets[5] && sync_builds == 1);
+    /* ...and a change during the fight waits in the background. */
+    cached[1] = false;
+    CHECK(recomp_costume_menu_select(0u, 3, 1));
+    CHECK(P1_DRAW() == &stub_assets[5] && sync_builds == 1);
+    SDL_SetAtomicInt(&gate, 0);
+    WAIT(P1_DRAW() == &stub_assets[1]);
+    CHECK(sync_builds == 1);
+    in_fight = false;
+    /* The L3 menu's pick stays pending until the build is done. */
+    cached[0] = cached[4] = false;
+    SDL_SetAtomicInt(&gate, 1);
+    recomp_costume_inject_browse(0u, 1);
+    CHECK(recomp_costume_inject_pending(0u));
+    SDL_Delay(170u);
+    recomp_costume_menu_poll(present++);
+    CHECK(recomp_costume_inject_pending(0u));
+    SDL_SetAtomicInt(&gate, 0);
+    WAIT((recomp_costume_menu_poll(present++), !recomp_costume_inject_pending(0u)));
+    CHECK(P1_DRAW() == &stub_assets[4] && sync_builds == 1);
+    /* A failed build keeps the suit worn and rejects the pick from then on. */
+    broken = 0;
+    CHECK(recomp_costume_menu_select(0u, 3, 0));
+    WAIT(P1_DRAW() == &stub_assets[4] && !recomp_costume_menu_select(0u, 3, 0));
+    CHECK(P1_DRAW() == &stub_assets[4]);
+    recomp_costume_menu_get_suits(0u, suits);
+    CHECK(suits[3] == 42);
+#undef P1_DRAW
 
     remove(fav_path);
     puts("costume menu SDL test: ok");
