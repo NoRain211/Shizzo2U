@@ -146,8 +146,10 @@ int main(void)
     put32(stack + (MDL - STACK) + 4u, 128u);
     CHECK(recomp_big_xpr_lookup_manual(0x00289e90u) != NULL);
 
+    CHECK(recomp_big_xpr_ram_end() == XBOX_MOD_RAM_BASE); /* 64 MB until a model needs more */
     fill_slot(0u, TOTAL);
     open_slot(0u);
+    CHECK(recomp_big_xpr_ram_end() == XBOX_MOD_RAM_BASE + RECOMP_BIG_XPR_MAX_DATA);
     CHECK(opened == 1u && reads == 1u && lookups == 1u); /* single pass: no double header scan */
     CHECK(get32(slots[0] + TEXTURE + 4u) == 0x40u + delta + REGISTERED);
     CHECK(get32(slots[0] + VERTICES + 4u) == 0x10u + delta + REGISTERED);
@@ -202,12 +204,13 @@ int main(void)
 
     /* Reset forgets loaded entries so a fresh boot reuses block 0. */
     recomp_big_xpr_reset();
+    CHECK(recomp_big_xpr_ram_end() == XBOX_MOD_RAM_BASE + 2u * RECOMP_BIG_XPR_MAX_DATA); /* RAM keeps the bytes */
     fill_slot(1u, TOTAL);
     open_slot(1u);
     CHECK(reads == 6u && get32(slots[1] + TEXTURE + 4u) == 0x40u + BLOCK_AT - (FILE2_AT + HEADER) + REGISTERED);
 
-    /* A rewind puts back which model each block holds, so a rollback across a
-       model load restores the saved bytes only to displaced blocks. */
+    /* A rewind puts back which model each block holds and the read notes. The
+       blocks and slots themselves are guest RAM, which guest_snapshot.c rewinds. */
     recomp_big_xpr_reset();
     noted_model[0] = noted_model[1] = -1;
     fill_slot(1u, TOTAL);
@@ -216,74 +219,39 @@ int main(void)
     fill_slot(0u, TOTAL);
     next_model = 1;
     open_slot(0u);                    /* block 1 keeps model 1, untouched below */
+    CHECK(blocks[0][0] == 0x5a && blocks[1][0] == 0xa5);
     const size_t state = recomp_big_xpr_state_size();
     void *saved = malloc(state), *other = malloc(state);
     if (saved == NULL || other == NULL) return 1;
+    noted_model[1] = 0;
+    const unsigned accesses = block_accesses;
     recomp_big_xpr_state_save(saved);
-    CHECK(blocks[0][0] == 0x5a && blocks[1][0] == 0xa5);
-    model_bytes[0] = 0x33;           /* same file and header, edited payload */
+    recomp_big_xpr_state_save(other);
+    CHECK(block_accesses == accesses); /* a save costs the table, not the models */
+    CHECK(memcmp(saved, other, state) == 0);
+    uint8_t slot_then[HEADER];
+    memcpy(slot_then, slots[1], HEADER);
+
+    noted_model[1] = 1;
     fill_slot(1u, TOTAL);             /* a later load of model 1 takes block 0 over */
     open_slot(1u);
     CHECK(blocks[0][0] == 0xa5);
     recomp_big_xpr_state_save(other);
-    CHECK(!recomp_big_xpr_state_equal(saved, other, state));
-    recomp_big_xpr_state_release(other);
-    const unsigned reads_before = reads;
-    recomp_big_xpr_state_restore(saved);
-    CHECK(reads == reads_before);
-    CHECK(blocks[0][TOTAL - HEADER - 1u] == 0x5a);
-    CHECK(blocks[0][0] == 0x5a && blocks[1][0] == 0xa5);
-    recomp_big_xpr_state_save(other);
-    CHECK(recomp_big_xpr_state_equal(saved, other, state));
-    recomp_big_xpr_state_release(other);
-    recomp_big_xpr_state_restore(saved); /* nothing changed: no disk I/O */
-    CHECK(reads == reads_before);
+    CHECK(memcmp(saved, other, state) != 0);
 
-    /* In-place writes to a resident block (e.g. cloth strand vertex updates)
-       must be captured on save, detected by state_equal, and reverted on
-       restore both with and without an intermediate save. */
-    blocks[0][0x10] = 0x77;
-    recomp_big_xpr_state_save(other);
-    CHECK(!recomp_big_xpr_state_equal(saved, other, state));
+    memcpy(slots[1], slot_then, HEADER); /* guest RAM's own rewind */
+    memset(blocks[0], 0x5a, sizeof blocks[0]);
+    const unsigned reads_before = reads, rewind_accesses = block_accesses;
     recomp_big_xpr_state_restore(saved);
-    CHECK(blocks[0][0x10] == 0x5a);
-    recomp_big_xpr_state_release(other);
+    CHECK(block_accesses == rewind_accesses && noted_model[1] == 0);
     recomp_big_xpr_state_save(other);
-    CHECK(recomp_big_xpr_state_equal(saved, other, state));
-    recomp_big_xpr_state_release(other);
-    blocks[0][0x10] = 0x88; /* mutate without an intermediate save */
-    recomp_big_xpr_state_restore(saved);
-    CHECK(blocks[0][0x10] == 0x5a);
-    /* A new load at the same path and size may have different bytes. */
-    next_model = 0;
+    CHECK(memcmp(saved, other, state) == 0);
+    open_slot(1u);                    /* loaded again: its block still holds model 0 */
+    CHECK(reads == reads_before);
+    noted_model[1] = 1;               /* the replayed read names model 1 again */
     fill_slot(1u, TOTAL);
     open_slot(1u);
-    CHECK(blocks[0][0] == 0x33);
-    recomp_big_xpr_state_save(other);
-    CHECK(!recomp_big_xpr_state_equal(saved, other, state));
-    recomp_big_xpr_state_restore(saved);
-    CHECK(blocks[0][0] == 0x5a);
-    recomp_big_xpr_state_release(other);
-    model_bytes[0] = 0x5a;
-    fill_slot(1u, TOTAL);
-    open_slot(1u);
-    recomp_big_xpr_state_save(other);
-    CHECK(recomp_big_xpr_state_equal(saved, other, state));
-    recomp_big_xpr_state_release(other);
-    recomp_big_xpr_state_release(saved);
-    /* The read into that slot named model 0, so loading it again re-reads
-       nothing; a rewind also restores the read note if a later read replaced it. */
-    const unsigned read_before = reads;
-    noted_model[1] = 0;
-    recomp_big_xpr_state_save(saved);
-    noted_model[1] = 1;
-    recomp_big_xpr_state_restore(saved);
-    CHECK(noted_model[1] == 0);
-    open_slot(1u);
-    CHECK(reads == read_before);
-    recomp_big_xpr_reset();
-    recomp_big_xpr_state_restore(saved);
-    recomp_big_xpr_state_release(saved);
+    CHECK(reads == reads_before + 1u && blocks[0][0] == 0xa5);
     recomp_big_xpr_reset();
     free(saved);
     free(other);

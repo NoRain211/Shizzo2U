@@ -453,6 +453,16 @@ void recomp_guest_ram_free(uint8_t *ram)
 #endif
 }
 
+static size_t (*ram_end)(void);
+
+void recomp_guest_ram_set_end(size_t (*end)(void)) { ram_end = end; }
+
+size_t recomp_snapshots_used(const RecompGuestSnapshots *s)
+{
+    const size_t end = ram_end != NULL ? ram_end() : s->size;
+    return end < s->size ? end : s->size;
+}
+
 #ifdef _WIN32
 /* The snapshots that last restarted write watch, NULL before the first restart.
    The list belongs to the RAM block, so another's restart may have dropped
@@ -464,7 +474,7 @@ static void reset_tracking(RecompGuestSnapshots *s)
 {
 #ifdef _WIN32
     if (s->write_watch) {
-        ResetWriteWatch(s->ram, s->size);
+        ResetWriteWatch(s->ram, recomp_snapshots_used(s));
         watch_owner = s;
     }
 #else
@@ -501,11 +511,12 @@ static void reset_tracking(RecompGuestSnapshots *s)
 static size_t candidates(RecompGuestSnapshots *s, bool *watched)
 {
     *watched = false; /* only write watch fills watch_addresses */
+    const size_t used = recomp_snapshots_used(s);
 #ifdef _WIN32
     if (s->write_watch) {
-        ULONG_PTR found = s->size / PAGE;
+        ULONG_PTR found = used / PAGE;
         DWORD granularity = 0u;
-        if (GetWriteWatch(0u, s->ram, s->size, s->watch_addresses, &found, &granularity) != 0u ||
+        if (GetWriteWatch(0u, s->ram, used, s->watch_addresses, &found, &granularity) != 0u ||
             granularity != PAGE) {
             return SIZE_MAX;
         }
@@ -514,7 +525,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
     }
 #else
     if (s->write_watch && s->mprotect_watch) {
-        if (!s->mprotect_armed) return s->size / PAGE;
+        if (!s->mprotect_armed) return used / PAGE;
         const int slot_idx = ram_slot(s->ram);
         if (slot_idx < 0) return SIZE_MAX;
         RamSlot *slot = &ram_slots[slot_idx];
@@ -525,10 +536,10 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
         if (atomic_load_explicit(&slot->in_handler, memory_order_acquire) != 0u ||
             atomic_load_explicit(&slot->overflow, memory_order_acquire) != 0 ||
             dirty > slot->host_page_count) {
-            return s->size / PAGE;
+            return used / PAGE;
         }
         const size_t sub_pages = slot->host_page / PAGE;
-        const size_t total_pages = s->size / PAGE;
+        const size_t total_pages = used / PAGE;
         size_t found = 0u;
         for (size_t i = 0u; i < dirty; ++i) {
             const size_t base_page = (size_t)slot->dirty_pages[i] * sub_pages;
@@ -542,7 +553,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
 #ifdef RECOMP_LINUX_WRITE_WATCH
     if (s->write_watch) {
         struct page_region vec[256];
-        const uintptr_t end = (uintptr_t)s->ram + s->size;
+        const uintptr_t end = (uintptr_t)s->ram + used;
         uintptr_t start = (uintptr_t)s->ram;
         size_t found = 0u;
         while (start < end) {
@@ -550,7 +561,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
             const long regions = scan_written(s->pagemap_fd, start, end, vec, sizeof vec / sizeof *vec, &walk_end);
             if (regions < 0 || walk_end <= start || walk_end > end) return SIZE_MAX;
             for (long i = 0; i < regions; ++i) {
-                for (uint64_t page = vec[i].start; page < vec[i].end && found < s->size / PAGE; page += PAGE) {
+                for (uint64_t page = vec[i].start; page < vec[i].end && found < used / PAGE; page += PAGE) {
                     s->watch_addresses[found++] = (void *)(uintptr_t)page;
                 }
             }
@@ -561,7 +572,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
     }
 #endif
 #endif
-    return s->size / PAGE;
+    return used / PAGE;
 }
 
 static size_t candidate_page(const RecompGuestSnapshots *s, bool watched, size_t i)
@@ -604,7 +615,7 @@ static void hash_stale(RecompGuestSnapshots *s, size_t page)
 /* Makes the shadow equal RAM and starts tracking. When `owner` was the last to
    restart write watch, only the pages it lists can differ: from the shadow a
    finished session left, or, with NULL, from the zeroes a RAM block starts as.
-   Elsewhere tracking may have paused, so all of RAM is copied. */
+   Elsewhere tracking may have paused, so all RAM in use is copied. */
 static void take_shadow(RecompGuestSnapshots *s, const RecompGuestSnapshots *owner)
 {
     bool watched = false;
@@ -615,7 +626,7 @@ static void take_shadow(RecompGuestSnapshots *s, const RecompGuestSnapshots *own
     /* Reset before copying: a write in between is only reported, never lost.
        An init that armed mprotect has just reset. */
     if (owner != NULL || !s->mprotect_armed) reset_tracking(s);
-    if (!watched) memcpy(s->shadow, s->ram, s->size);
+    if (!watched) memcpy(s->shadow, s->ram, recomp_snapshots_used(s));
     for (size_t i = 0u; watched && i < written; ++i) {
         const size_t offset = candidate_page(s, watched, i) * PAGE;
         memcpy(s->shadow + offset, s->ram + offset, PAGE);

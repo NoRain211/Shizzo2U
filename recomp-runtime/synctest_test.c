@@ -127,12 +127,10 @@ void recomp_hit_voice_state_restore(const void *state) { stub_restore(state); }
 size_t recomp_hold_feedback_state_size(void) { return stub_size(); }
 void recomp_hold_feedback_state_save(void *state) { stub_save(state); }
 void recomp_hold_feedback_state_restore(const void *state) { stub_restore(state); }
+size_t recomp_big_xpr_ram_end(void) { return SIZE_MAX; }
 size_t recomp_big_xpr_state_size(void) { return stub_size(); }
 void recomp_big_xpr_state_save(void *state) { stub_save(state); }
 void recomp_big_xpr_state_restore(const void *state) { stub_restore(state); }
-bool recomp_big_xpr_state_equal(const void *l, const void *r, size_t s) { return stub_equal(l, r, s); }
-void recomp_big_xpr_state_release(void *state) { stub_release(state); }
-bool recomp_big_xpr_state_restorable(const void *state, size_t size) { (void)size; return stub_restorable(state); }
 size_t recomp_multi_cloth_state_size(void) { return stub_size(); }
 void recomp_multi_cloth_state_save(void *state) { stub_save(state); }
 void recomp_multi_cloth_state_restore(const void *state) { stub_restore(state); }
