@@ -291,8 +291,11 @@ static void set_primary_texture(RecompD3dPresenterDrawCommand *draw, const Bound
 {
     draw->texture = tex->desc;
     draw->has_texture = tex->bound;
-    draw->texture_bytes = tex->bytes;
-    draw->texture_byte_count = tex->byte_count;
+    /* Both backends sample their own back buffer and never read these bytes;
+       capture would copy the whole frame and compare it again on every bind.
+       Secondary stages keep theirs: their lookup does not pass is_backbuffer. */
+    draw->texture_bytes = tex->is_backbuffer ? NULL : tex->bytes;
+    draw->texture_byte_count = tex->is_backbuffer ? 0u : tex->byte_count;
     draw->palette_bytes = tex->palette;
     draw->palette_byte_count = tex->palette_byte_count;
     draw->address_u = tex->address_u;

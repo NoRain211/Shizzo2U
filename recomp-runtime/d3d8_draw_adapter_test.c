@@ -2109,6 +2109,8 @@ static int frame_buffer_tests(void)
     CHECK(recomp_d3d8_state_set_simple(0x4034cu, 0x80ff0000u));
     invoke(0x348240u, 5u, 3u, VERTICES, 28u);
     CHECK(submitted.data.draw.texture_is_backbuffer && submitted.data.draw.texture_is_front_buffer);
+    CHECK(submitted.data.draw.has_texture && submitted.data.draw.texture_bytes == NULL &&
+        submitted.data.draw.texture_byte_count == 0u);
     CHECK(submitted.data.draw.blend.src_factor == RECOMP_D3D_BLEND_CONSTANT_ALPHA &&
         submitted.data.draw.blend.dst_factor == RECOMP_D3D_BLEND_INV_CONSTANT_ALPHA &&
         submitted.data.draw.blend.constant_color == 0x80ff0000u);
@@ -2118,6 +2120,7 @@ static int frame_buffer_tests(void)
     texture.data = 0x12000u;
     invoke(0x348240u, 5u, 3u, VERTICES, 28u);
     CHECK(!submitted.data.draw.texture_is_backbuffer && !submitted.data.draw.texture_is_front_buffer);
+    CHECK(submitted.data.draw.texture_bytes == ram + 0x12000u && submitted.data.draw.texture_byte_count == 64u);
     return 0;
 }
 
