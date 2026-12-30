@@ -17,6 +17,8 @@ bool recomp_live_rollback_hidden(void); /* a frame run again after a rewind */
 /* True on hidden rollback rerun frames where audited pure-draw passes may skip:
    always in Live rollback; in Loopback only when RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1. */
 bool recomp_live_skip_hidden_draw(void);
+/* The same choice for the whole session, hidden frame or not. */
+bool recomp_live_skips_hidden_draws(void);
 uint32_t recomp_live_rollback_frame(void);
 
 /* live_fight.c -> netplay_session.cpp */

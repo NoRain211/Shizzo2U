@@ -1032,9 +1032,8 @@ static void bootGuest()
     recomp_xapi_frame_clock_reset(); // a boot starts guest time at zero
     if (recomp_synctest_enabled() || rollbackEnabled) {
         frameClockWanted = recomp_xapi_frame_clock_wanted();
-        // Page snapshots cover the game's 64 MB. The big_xpr module restores
-        // displaced models above it from copies shared by saved frames.
-        recomp_synctest_set_guest_ram(guestRam, XBOX_MOD_RAM_BASE, guestRamWriteWatch);
+        // Page snapshots cover the game's 64 MB, and the memory above it as far as big_xpr has placed models.
+        recomp_synctest_set_guest_ram(guestRam, RECOMP_XBOX_RAM_SIZE, guestRamWriteWatch);
         recomp_synctest_install_default_modules();
         if (!rollbackEnabled) {
             recomp_synctest_set_extra_state(sizeof inputPulses, saveInputPulses, restoreInputPulses);

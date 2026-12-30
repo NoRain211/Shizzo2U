@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "multi_cloth.h"
+#include "live_session.h"
+#include "multi_cloth_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -19,6 +20,10 @@ uint8_t *recomp_fast_ram;
 
 /* Stubs for the lifted functions referenced by multi_cloth.c. */
 static unsigned stub_base_render_calls;
+/* netplay_session.cpp: a session that skips hidden draws, and whether this frame is one. */
+static bool session_skips, frame_hidden;
+bool recomp_live_skips_hidden_draws(void) { return session_skips; }
+bool recomp_live_skip_hidden_draw(void) { return session_skips && frame_hidden; }
 void sub_000587F0(void) { recomp_runtime.registers.esp += 4u; }
 void sub_0005A740(void) { recomp_runtime.registers.esp += 4u; }
 static void stub_base_render_task(void) { ++stub_base_render_calls; recomp_runtime.registers.esp += 4u; }
@@ -169,6 +174,111 @@ static size_t build_test_mcl(uint8_t *buf, uint8_t col_type, const float p0[3], 
         w += 44;
     }
     return (size_t)(w - buf);
+}
+
+static uint32_t scene_seed;
+static float scene_random(void) /* -1..1 */
+{
+    scene_seed = scene_seed * 1664525u + 1013904223u;
+    return (float)(scene_seed >> 8) / 8388608.0f - 1.0f;
+}
+
+/* Turns and moves bones 0-7 around the cloth; the inverse is exact but for rounding. */
+static void pose_bones(float nan_bone)
+{
+    for (unsigned b = 0u; b < 8u; ++b) {
+        const float yaw = scene_random() * 3.0f, pitch = scene_random();
+        const float c = cosf(yaw), s = sinf(yaw), d = cosf(pitch), e = sinf(pitch);
+        const float t[3] = { scene_random() * 0.2f, 1.0f + scene_random() * 0.2f, scene_random() * 0.2f };
+        float fwd[16] = { c, 0, -s, 0, s * e, d, c * e, 0, s * d, -e, c * d, 0, t[0], t[1], t[2], 1 };
+        float inv[16] = { 0 };
+        for (unsigned i = 0u; i < 3u; ++i) {
+            for (unsigned k = 0u; k < 3u; ++k) inv[i * 4u + k] = fwd[k * 4u + i];
+        }
+        for (unsigned k = 0u; k < 3u; ++k) {
+            inv[12u + k] = -(t[0] * inv[k] + t[1] * inv[4u + k] + t[2] * inv[8u + k]);
+        }
+        inv[15] = 1.0f;
+        /* A bone that also scales, and one that is broken: neither may be culled wrongly. */
+        for (unsigned i = 0u; b == 5u && i < 15u; ++i) {
+            if (i < 12u) fwd[i] *= 2.0f;
+            inv[i] *= 0.5f;
+        }
+        if (b == 6u) inv[13] += nan_bone;
+        memcpy(recomp_memory(0x00875c20u + b * 64u, sizeof fwd), fwd, sizeof fwd);
+        memcpy(recomp_memory(0x0087afa0u + b * 64u, sizeof inv), inv, sizeof inv);
+    }
+}
+
+/* A sheet of 12x12 nodes among 40 colliders of every type, on bones that
+   change and come back in file order. */
+static size_t build_scene(uint8_t *buf, uint8_t target_bone)
+{
+    enum { SIDE = 12u, NODES = SIDE * SIDE, EDGES = 2u * SIDE * (SIDE - 1u), COLS = 40u };
+    static const uint8_t types[4] = { MC_COLLIDER_CAPSULE, MC_COLLIDER_SPHERE, MC_COLLIDER_ELLIPSOID, MC_COLLIDER_OBB };
+    uint8_t *w = buf;
+    put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); put_u32(w + 4, RECOMP_MULTI_CLOTH_VERSION);
+    put_u32(w + 8, 1u); put_u32(w + 12, 0u); w += 16;
+    memset(w, 0, 56u);
+    w[0] = target_bone;
+    put_u32(w + 4, NODES); put_u32(w + 12, EDGES); put_u32(w + 28, COLS);
+    put_f32(w + 32, -0.004f); put_f32(w + 36, 0.88f);
+    put_f32(w + 40, 0.9f); put_f32(w + 44, 0.5f); put_f32(w + 48, 0.2f);
+    w += 56;
+    for (unsigned i = 0u; i < NODES; ++i, w += 16) {
+        put_f32(w, ((float)(i % SIDE) - 5.5f) * 0.04f); put_f32(w + 4, -(float)(i / SIDE) * 0.04f);
+        put_f32(w + 8, 0.1f); put_u32(w + 12, i >= SIDE);
+    }
+    for (unsigned i = 0u; i < NODES; ++i) {
+        const unsigned to[2] = { i % SIDE + 1u < SIDE ? i + 1u : 0u, i + SIDE < NODES ? i + SIDE : 0u };
+        for (unsigned k = 0u; k < 2u; ++k) {
+            if (to[k] == 0u) continue;
+            put_u16(w, (uint16_t)i); put_u16(w + 2, (uint16_t)to[k]); put_u32(w + 4, 1u);
+            put_f32(w + 8, 0.04f); w += 12;
+        }
+    }
+    for (unsigned i = 0u; i < COLS; ++i, w += 44) {
+        w[0] = types[i % 4u]; w[1] = (uint8_t)((i / 3u) % 8u); w[2] = w[3] = 0u;
+        const bool capsule = types[i % 4u] == MC_COLLIDER_CAPSULE;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            put_f32(w + 4 + k * 4, scene_random() * 0.15f);
+            put_f32(w + 16 + k * 4, capsule ? scene_random() * 0.2f : 0.06f + scene_random() * 0.04f);
+            put_f32(w + 28 + k * 4, 0.06f + scene_random() * 0.04f);
+        }
+        put_f32(w + 40, 0.06f + scene_random() * 0.03f);
+    }
+    return (size_t)(w - buf);
+}
+
+/* Culled and full collision must give the same bits, frame after frame. */
+static bool culling_is_exact(void)
+{
+    static uint8_t scene[16384];
+    static float culled[60][432], full[60][432];
+    for (unsigned variant = 0u; variant < 6u; ++variant) {
+        for (unsigned pass = 0u; pass < 2u; ++pass) {
+            scene_seed = 7u + variant;
+            if (!recomp_multi_cloth_load_bytes(0u, scene, build_scene(scene, (uint8_t)(variant % 3u)))) return false;
+            mc_disable_culling_for_test(pass == 1u);
+            for (unsigned f = 0u; f < 60u; ++f) {
+                if (f % 3u == 0u) pose_bones(variant == 1u && f >= 30u ? NAN : 0.0f);
+                recomp_multi_cloth_step_slot(0u, 0u, f == 0u);
+                memcpy(pass == 0u ? culled[f] : full[f], mc_slots[0].layers[0].pos, sizeof culled[f]);
+            }
+        }
+        mc_disable_culling_for_test(false);
+        if (memcmp(culled, full, sizeof culled) != 0) return false;
+    }
+    return true;
+}
+
+static void render_frame(bool hidden)
+{
+    frame_hidden = hidden;
+    recomp_runtime.registers.esp = 0x00100000u;
+    *recomp_memory_u32(0x00100004u) = 0u;
+    *recomp_memory_u32(0x00100008u) = 0u;
+    recomp_multi_cloth_render_task_with_base(stub_base_render_task);
 }
 
 int main(void)
@@ -842,6 +952,74 @@ int main(void)
         memset(recomp_memory(vb_data, sizeof canary), 0, sizeof canary);
         recomp_multi_cloth_step_slot(0u, 0u, true);
         ok &= check(fabsf(valid_out[1] - 0.5f) < 1e-4f, "packed OBJ still receives cloth writes");
+    }
+
+    /* 13. Collision culling changes no bit. */
+    ok &= check(culling_is_exact(), "culled collision matches the full tests bit for bit");
+
+    /* 14. A session that skips hidden draws steps cloth on shown frames only,
+           leaves it alone on a rewind, and keeps a hidden frame's reset. */
+    {
+        recomp_multi_cloth_reset();
+        set_identity_bones(0u);
+        set_bone_translation(0u, 1u, 0.0f, 1.0f, 0.0f);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f)), "load rollback mcl");
+        uint8_t *const flag = recomp_memory(0x0080b7a8u, 1u);
+        const McLayer *const l = &mc_slots[0].layers[0];
+        float shown[9], rest[9];
+        void *saved = calloc(1u, recomp_multi_cloth_state_size()), *later = calloc(1u, recomp_multi_cloth_state_size());
+        if (saved == NULL || later == NULL) return 1;
+        session_skips = true;
+        *flag = 0u;
+        render_frame(false);
+        memcpy(rest, l->pos, sizeof rest);
+        recomp_multi_cloth_state_save(saved);
+        set_bone_translation(0u, 1u, 0.05f, 1.0f, 0.0f);
+        render_frame(false);
+        memcpy(shown, l->pos, sizeof shown);
+        ok &= check(memcmp(shown, rest, sizeof shown) != 0, "a shown frame steps the cloth");
+        ok &= check(recomp_multi_cloth_state_restorable(saved, recomp_multi_cloth_state_size()), "rewind allowed");
+        recomp_multi_cloth_state_restore(saved);
+        ok &= check(memcmp(shown, l->pos, sizeof shown) == 0, "a rewind leaves the cloth where it was shown");
+        const unsigned base_calls = stub_base_render_calls;
+        *flag = 0xffu;
+        render_frame(true);
+        *flag = 0u; /* the base task clears it */
+        recomp_multi_cloth_state_save(later);
+        render_frame(true);
+        ok &= check(stub_base_render_calls == base_calls + 2u, "hidden frames still run the base task");
+        ok &= check(memcmp(shown, l->pos, sizeof shown) == 0, "hidden frames do not step the cloth");
+        /* Rewound to before the reset: the rerun decides whether it happens again. */
+        recomp_multi_cloth_state_restore(saved);
+        render_frame(true);
+        set_bone_translation(0u, 1u, 0.10f, 1.0f, 0.0f);
+        render_frame(false);
+        ok &= check(memcmp(l->pos, l->prev, sizeof shown) != 0, "an undone reset is dropped");
+        /* Rewound to after it: it still waits for the next shown frame. */
+        recomp_multi_cloth_state_restore(later);
+        render_frame(true);
+        render_frame(false);
+        ok &= check(memcmp(l->pos, l->prev, sizeof shown) == 0, "a hidden reset reaches the next shown frame");
+        set_bone_translation(0u, 1u, 0.15f, 1.0f, 0.0f);
+        render_frame(false);
+        ok &= check(memcmp(l->pos, l->prev, sizeof shown) != 0, "and only that one");
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f)), "reload costume");
+        ok &= check(!recomp_multi_cloth_state_restorable(saved, recomp_multi_cloth_state_size()),
+            "a rewind across a costume load is still refused");
+        /* SyncTest and a plain Loopback step, save and restore every frame. */
+        session_skips = false;
+        render_frame(false);
+        recomp_multi_cloth_state_save(saved);
+        memcpy(shown, l->pos, sizeof shown);
+        set_bone_translation(0u, 1u, 0.20f, 1.0f, 0.0f);
+        render_frame(true);
+        ok &= check(memcmp(shown, l->pos, sizeof shown) != 0, "a replayed frame steps the cloth outside such a session");
+        recomp_multi_cloth_state_restore(saved);
+        ok &= check(memcmp(shown, l->pos, sizeof shown) == 0, "and a rewind restores it");
+        recomp_multi_cloth_state_release(saved);
+        recomp_multi_cloth_state_release(later);
+        free(saved);
+        free(later);
     }
 
     recomp_multi_cloth_reset();

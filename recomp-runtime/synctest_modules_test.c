@@ -19,6 +19,7 @@
 #include "save_transaction.h"
 #include "synctest.h"
 #include "xapi_time_adapter.h"
+#include "xbox_memory_layout.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -70,7 +71,7 @@ static unsigned restore_order[STUB_COUNT];
 static unsigned restore_order_count;
 static bool dsound_effects_ok = true;
 static bool multi_cloth_ok = true;
-static bool big_xpr_ok = true;
+static size_t big_xpr_end = XBOX_MOD_RAM_BASE;
 static uint32_t swap_caller_val;
 
 static void record_restore(unsigned id)
@@ -158,12 +159,10 @@ size_t recomp_hold_feedback_state_size(void) { return sizeof(uint32_t); }
 void recomp_hold_feedback_state_save(void *s) { stub_save(STUB_HOLD_FEEDBACK, s); }
 void recomp_hold_feedback_state_restore(const void *s) { stub_restore(STUB_HOLD_FEEDBACK, s); }
 
+size_t recomp_big_xpr_ram_end(void) { return big_xpr_end; }
 size_t recomp_big_xpr_state_size(void) { return sizeof(uint32_t); }
 void recomp_big_xpr_state_save(void *s) { stub_save(STUB_BIG_XPR, s); }
 void recomp_big_xpr_state_restore(const void *s) { stub_restore(STUB_BIG_XPR, s); }
-bool recomp_big_xpr_state_equal(const void *l, const void *r, size_t n) { return stub_equal(l, r, n); }
-bool recomp_big_xpr_state_restorable(const void *s, size_t n) { (void)s; (void)n; return big_xpr_ok; }
-void recomp_big_xpr_state_release(void *s) { (void)s; ++stub_releases[STUB_BIG_XPR]; }
 
 size_t recomp_multi_cloth_state_size(void) { return sizeof(uint32_t); }
 void recomp_multi_cloth_state_save(void *s) { stub_save(STUB_MULTI_CLOTH, s); }
@@ -190,8 +189,8 @@ static uint32_t guest_create_file(const char *path, uint32_t access, uint32_t di
 
 static void test_default_table_and_profile_guard(void)
 {
-    /* 64 MiB covers every static ram_ignore range and XBOX_STARTUP_THREAD_OBJECT. */
-    const size_t ram_size = 0x04000000u;
+    /* The game's 64 MiB plus the models big_xpr.c keeps above them. */
+    const size_t ram_size = RECOMP_XBOX_RAM_SIZE;
     bool ww = false;
     uint8_t *ram = recomp_guest_ram_allocate(ram_size, &ww);
     check("alloc ram", ram != NULL);
@@ -249,6 +248,20 @@ static void test_default_table_and_profile_guard(void)
     for (unsigned i = 0u; i < STUB_COUNT && restore_order_count == STUB_COUNT; ++i)
         check("restore follows forward table order (G06)", restore_order[i] == i);
 
+    /* A model block above the retail 64 MiB rewinds page by page once a frame
+       has loaded one: strand vertices written in place, and a load that takes
+       the whole block over. */
+    big_xpr_end = XBOX_MOD_RAM_BASE + 2u * RECOMP_BIG_XPR_MAX_DATA;
+    uint8_t *const block = ram + XBOX_MOD_RAM_BASE + RECOMP_BIG_XPR_MAX_DATA;
+    memset(block, 0x5a, 0x300000u);
+    check("save over a loaded model", recomp_rollback_ring_save(1u));
+    block[0x123456] = 0x77u;
+    check("save over moved vertices", recomp_rollback_ring_save(2u));
+    memset(block, 0xa5, 0x300000u);
+    check("rewind to moved vertices", recomp_rollback_ring_load(2u) && block[0] == 0x5au &&
+        block[0x123456] == 0x77u && block[0x2fffff] == 0x5au);
+    check("rewind to the loaded model", recomp_rollback_ring_load(1u) && block[0x123456] == 0x5au);
+
     /* Module restorable hooks refuse unsafe rewinds. */
     dsound_effects_ok = false;
     check("dsound_effects refuses rewind", !recomp_rollback_ring_load(0u));
@@ -256,9 +269,6 @@ static void test_default_table_and_profile_guard(void)
     multi_cloth_ok = false;
     check("multi_cloth refuses rewind", !recomp_rollback_ring_load(0u));
     multi_cloth_ok = true;
-    big_xpr_ok = false;
-    check("big_xpr refuses rewind", !recomp_rollback_ring_load(0u));
-    big_xpr_ok = true;
 
     /* G05: a rewind across a profile write must be refused by save_storage. */
     char temp[MAX_PATH], root[MAX_PATH], path[MAX_PATH + 96];
@@ -342,7 +352,7 @@ static void test_default_table_and_profile_guard(void)
 
     /* Release callbacks fire on ring reinit. */
     check("ring reinit releases owned snapshots", recomp_rollback_ring_init(4u) &&
-        stub_releases[STUB_BIG_XPR] > 0u && stub_releases[STUB_MULTI_CLOTH] > 0u);
+        stub_releases[STUB_MULTI_CLOTH] > 0u);
 
     recomp_synctest_configure(false, 1u, false);
     recomp_synctest_set_guest_ram(NULL, 0u, false);

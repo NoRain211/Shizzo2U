@@ -350,7 +350,7 @@ static bool compare_snapshots(const Snapshot *left, const Snapshot *right)
 static bool compare_ram(void)
 {
     if (ram_live == NULL) return true;
-    return compare_block(&(RecompSyncTestModule){.name = "guest_ram", .size = ram_size,
+    return compare_block(&(RecompSyncTestModule){.name = "guest_ram", .size = recomp_snapshots_used(&ram),
         .equal = ram_equal}, ram_reference, ram_live);
 }
 
@@ -366,7 +366,7 @@ bool recomp_rollback_ring_init(size_t frames)
             "snapshots will compare all %zu bytes (rewinds may be slow)\n", ram_size);
     }
     /* A rematch has the same frames and RAM, so it keeps the last session's
-       blocks and 64 MB shadow instead of allocating and faulting them in again. */
+       blocks and RAM shadow instead of allocating and faulting them in again. */
     if (ring != NULL && ring_size == frames + 1u && !ring_layout_changed &&
         (ring_ram.ram == NULL || (ring_ram.ram == ram_live && ring_ram.size == ram_size &&
             ring_ram.slot_count == frames))) {
@@ -512,7 +512,7 @@ RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter)
             phase = PHASE_IDLE;
             return RECOMP_SYNCTEST_RUNNING;
         }
-        if (ram_live != NULL) memcpy(ram_reference, ram_live, ram_size);
+        if (ram_live != NULL) memcpy(ram_reference, ram_live, recomp_snapshots_used(&ram));
         load_snapshot(&baseline);
         ram_rewind();
         snapshot_ms = now_ms() - snapshot_start;
