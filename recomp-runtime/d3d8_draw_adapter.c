@@ -23,12 +23,6 @@
 #include <emmintrin.h>
 #endif
 
-#ifdef _MSC_VER
-#define RECOMP_NOINLINE __declspec(noinline)
-#else
-#define RECOMP_NOINLINE __attribute__((noinline))
-#endif
-
 /* 5849 API layout verified from instructions in the selected XDK 5849 image. */
 enum {
     PIXEL_HANDLE = 0x784u,

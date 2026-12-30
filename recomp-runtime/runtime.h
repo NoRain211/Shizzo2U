@@ -152,10 +152,12 @@ void recomp_watchdog_start(void);
 #define RECOMP_LIKELY(x) __builtin_expect(!!(x), 1)
 #define RECOMP_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define RECOMP_ALWAYS_INLINE inline __attribute__((always_inline))
+#define RECOMP_NOINLINE __attribute__((noinline))
 #else
 #define RECOMP_LIKELY(x) (x)
 #define RECOMP_UNLIKELY(x) (x)
 #define RECOMP_ALWAYS_INLINE __forceinline
+#define RECOMP_NOINLINE __declspec(noinline)
 #endif
 
 /* Guest RAM and the two windows that alias it: 128 MB, as on a development
@@ -359,23 +361,24 @@ extern uint32_t recomp_last_dispatch_address;
    rounds every arithmetic result to float precision while keeping the double
    exponent range. Shared by generated code (recomp_types.h) and hand-decompiled
    game routines (game_decomp.h). */
-static inline double recomp_fp_round24_wide(double x)
+static RECOMP_NOINLINE double recomp_fp_round24_wide(double x)
 {
     int e;
 
-    if (x == 0.0 || x != x || fabs(x) == INFINITY) {
+    if (!isfinite(x)) {
         return (double)(float)x;
     }
     x = frexp(x, &e);
     return ldexp((double)(float)x, e);
 }
-
-/* Inline at each site for the float range; the rest is rare. */
 static RECOMP_ALWAYS_INLINE double recomp_fp_round24(double x)
 {
-    const double ax = fabs(x);
+    union { double d; uint64_t u; } bits;
 
-    if (RECOMP_LIKELY(ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38)) {
+    bits.d = x;
+    /* Zero, or a magnitude in [2^-126, 2^127), where a float conversion is the
+       whole rounding. One exponent test keeps the thousands of x87 sites small. */
+    if ((uint32_t)((bits.u >> 52) & 0x7ffu) - 897u < 253u || (bits.u << 1) == 0u) {
         return (double)(float)x;
     }
     return recomp_fp_round24_wide(x);

@@ -152,9 +152,35 @@ static int mmx_native_lanes(void)
     return 1;
 }
 
+/* 24-bit precision with the double exponent range, either side of each edge
+   of the inline path's exponent test. */
+static int fp_round24_edges(void)
+{
+    const double edges[] = {0.0, 1.0 / 3.0, ldexp(1.0, -126), nextafter(ldexp(1.0, -126), 0.0),
+        ldexp(1.0 / 3.0, -140), nextafter(ldexp(1.0, 127), 0.0), ldexp(1.0, 127),
+        3.4028234663852886e38, nextafter(3.4028234663852886e38, INFINITY), ldexp(1.0 / 3.0, 200),
+        4.9406564584124654e-324, 1.7976931348623157e308, INFINITY};
+    int passed = 1;
+
+    for (unsigned i = 0; i < 2u * (sizeof edges / sizeof edges[0]); ++i) {
+        const double x = (i & 1u) ? -edges[i / 2u] : edges[i / 2u];
+        union { double d; uint64_t u; } actual, expected;
+        int e = 0;
+
+        expected.d = isfinite(x) ? frexp(x, &e) : x;
+        expected.d = ldexp((double)(float)expected.d, e);
+        actual.d = recomp_fp_round24(x);
+        if (actual.u != expected.u) {
+            fprintf(stderr, "sse: round24(%a) was %a, expected %a\n", x, actual.d, expected.d);
+            passed = 0;
+        }
+    }
+    return passed & isnan(recomp_fp_round24(NAN));
+}
+
 int recomp_sse_semantics_test(void)
 {
-    int passed = mmx_native_lanes();
+    int passed = mmx_native_lanes() & fp_round24_edges();
     RecompXmm x = row(1.0f, 2.0f, 3.0f, 4.0f);
     RecompXmm mask;
     RecompXmm r;

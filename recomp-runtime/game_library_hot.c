@@ -26,12 +26,6 @@ static inline double ftol2_x87_round(double value)
     return ldexp((double)(float)value, exponent);
 }
 
-#ifdef _MSC_VER
-#define RECOMP_NOINLINE __declspec(noinline)
-#else
-#define RECOMP_NOINLINE __attribute__((noinline))
-#endif
-
 /* FISTP qword in any rounding mode; out of line so its libm calls do not make
    the usual path save registers. */
 RECOMP_NOINLINE

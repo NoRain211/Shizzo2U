@@ -457,14 +457,6 @@ static uint8_t *find_direct_ram(uint32_t guest_address, size_t width)
 }
 
 /* Keep device and diagnostic work out of the inlined RAM accessors. */
-#if defined(_MSC_VER)
-#define RECOMP_NOINLINE __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-#define RECOMP_NOINLINE __attribute__((noinline))
-#else
-#define RECOMP_NOINLINE
-#endif
-
 RECOMP_NOINLINE
 static uint8_t *recomp_memory_slow(uint32_t guest_address, size_t width)
 {
