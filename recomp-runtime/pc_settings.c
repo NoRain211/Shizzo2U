@@ -47,7 +47,6 @@ enum {
     PC_PAGE = 19,
     PC_ROWS = RECOMP_PC_SETTING_COUNT,
     CATEGORIES = RECOMP_PC_CATEGORIES,
-    CONTROLLERS = CATEGORIES - 1,  /* the category of the controller rows */
     PORTS = RECOMP_INPUT_PORT_COUNT,
     PORT_ROW = PC_ROWS,            /* the controller rows stand in the setting list after the settings */
     REBIND_ROW_PC = PORT_ROW + PORTS, /* opens Button Config from PC SETTINGS -> Controllers */
@@ -189,7 +188,7 @@ extern void sub_000FE450(void);
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
     COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
     101u, 101u, 101u, 2u, RECOMP_PC_HUD_SCOPES, RECOMP_PC_HUD_SCOPES, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES), 3u, 4u, 2u, 2u,
-    RECOMP_VS_CPU_LEVEL_CHOICES, RECOMP_PC_CHAT_VOLUMES, 1u, 2u}; /* the microphone's Default; choices_of counts the devices */
+    RECOMP_VS_CPU_LEVEL_CHOICES, RECOMP_PC_CHAT_VOLUMES, 1u, 2u, RECOMP_INPUT_SOCD_MODES, COUNT(RECOMP_PC_DEADZONES)}; /* the microphone's Default; choices_of counts the devices */
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -211,6 +210,8 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_CHAT_VOLUME] = true,
     [RECOMP_PC_MICROPHONE] = true,
     [RECOMP_PC_DUMMY_PLAYBACK] = true,
+    [RECOMP_PC_SOCD] = true,
+    [RECOMP_PC_STICK_DEADZONE] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
@@ -225,8 +226,8 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_NETPLAY_STATS, RECOMP_PC_FRAME_DATA,
      RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_NETPLAY_DELAY, RECOMP_PC_TEXT_CHAT, RECOMP_PC_SPARRING_DUMMY,
      RECOMP_PC_DUMMY_PLAYBACK, -1},
-    {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, REBIND_ROW_PC, SHORTCUTS_ROW_PC,
-     -1, -1, -1},
+    {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, RECOMP_PC_SOCD,
+     RECOMP_PC_STICK_DEADZONE, REBIND_ROW_PC, SHORTCUTS_ROW_PC, -1},
     {SHORTCUT_PC, SHORTCUT_PC + 1, SHORTCUT_PC + 2, SHORTCUT_PC + 3, SHORTCUT_PC + 4, SHORTCUT_PC + 5,
      SHORTCUT_PC + 6, SHORTCUT_PC + 7, SHORTCUT_PC + 8, SHORTCUT_PC + 9},
 };
@@ -234,7 +235,7 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
 static const char *const SHORTCUT_KEYS[RECOMP_PC_SHORTCUTS] = {"F11 / Alt+Enter", "F1 / ~", "F3", "F4 / F5",
     "F7", "F8", "F12", "T", "Back (2 s)", "Start+Back+LT+RT"};
 /* Where the Controllers row is in its category, to return to. */
-enum { SHORTCUTS_AT = 6 };
+enum { SHORTCUTS_AT = 8 };
 static bool live[PC_ROWS], after_online[PC_ROWS];
 
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
@@ -242,7 +243,7 @@ static bool live[PC_ROWS], after_online[PC_ROWS];
    row shows when it has no name, and the selected setting's help line, which
    format_setting_help writes into a guest buffer. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + RECOMP_PC_CHAT_VOLUMES + 1 + 2,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + RECOMP_PC_CHAT_VOLUMES + 1 + 2 + RECOMP_INPUT_SOCD_MODES + COUNT(RECOMP_PC_DEADZONES),
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
@@ -671,7 +672,7 @@ void recomp_pc_settings_quick_input(void)
         return;
     }
     const int setting = setting_at(*cursor);
-    if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
+    if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show: a swap could take the paused player's pad */
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
     const bool volume = game_volume((unsigned)setting) >= 0; /* stops at 0 and 100, as the game's page does */
@@ -862,6 +863,16 @@ static void category_input(void)
     }
 }
 
+/* A controller row: left and right step the device on its port. */
+static void port_input(unsigned port)
+{
+    set_u16(probe, 1u);
+    const uint32_t step[4] = {probe, 3u, 1u, 0u};
+    kernel_call_lifted(sub_0011B9F0, step, 4u);
+    if (u16(probe) == 1u) return;
+    set_u16(values + 2u * RECOMP_PC_KEYBOARD_PORT, (uint16_t)host.step_port(port, u16(probe) == 2u));
+}
+
 /* The settings: left and right step the selected one; back returns to the categories. */
 static void pc_input(void)
 {
@@ -900,7 +911,9 @@ static void pc_input(void)
     }
     if (setting == IMPORT_ROW_PC && host.import_extras != NULL && (call1(sub_0011BDA0, 1u) & 0xffu) != 0u)
         host.import_extras();
-    if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show */
+    if (setting >= PORT_ROW && setting < PORT_ROW + PORTS && host.step_port != NULL)
+        port_input((unsigned)(setting - PORT_ROW));
+    if (setting < 0 || setting >= PC_ROWS) return;
     sync_volumes();
     const uint32_t value = values + 2u * (unsigned)setting;
     const uint16_t before = u16(value);
@@ -1532,8 +1545,9 @@ static void pc_page_draw(uint32_t leaving)
     const uint32_t rows[4] = {PC_PAGE, row_cursor, fade, leaving};
     kernel_call_lifted(sub_00091440, rows, 4u);
     const int cursor_setting = !on_categories ? setting_at(cursor) : -1;
-    const uint32_t value_cursor = category >= CONTROLLERS &&
-        (cursor_setting < 0 || cursor_setting >= PC_ROWS) ? NO_CURSOR : row_cursor;
+    const bool no_arrows = cursor_setting == REBIND_ROW_PC || cursor_setting == SHORTCUTS_ROW_PC ||
+        category >= CATEGORIES || (cursor_setting >= PORT_ROW && cursor_setting < PORT_ROW + PORTS && host.step_port == NULL);
+    const uint32_t value_cursor = no_arrows ? NO_CURSOR : row_cursor;
     const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, shown, leaving};
     kernel_call_lifted(sub_00093270, value_args, 6u);
     /* (context, layout, value mask, cursor, rows, leaving): 0 enters/shows

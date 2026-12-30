@@ -139,14 +139,25 @@ void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
         out->history[i] = meter->history[(start + i) % RECOMP_OVERLAY_NETPLAY_HISTORY];
 }
 
+bool recomp_netplay_stats_pad_lost(bool *in_use, const RecompNetplayStatsSample *sample)
+{
+    const bool match = (sample->active || sample->fallback != RECOMP_NETPLAY_STATS_NONE) && !sample->loopback;
+    if (!match) *in_use = false;
+    else if (sample->pad_connected) *in_use = sample->pad_in_use;
+    return match && !sample->pad_connected && *in_use;
+}
+
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target)
 {
     static RecompNetplayStatsMeter meter;
+    static bool pad_in_use;
     (void)target;
     /* Sample with the readout off too: a session that ends clears the meter, and
        turning the row on mid-fight shows this session's numbers, not the last one's. */
     RecompNetplayStatsSample sample;
     (void)recomp_netplay_session_stats(&sample);
+    recomp_overlay_hud_publish_hud_notice(recomp_netplay_stats_pad_lost(&pad_in_use, &sample)
+        ? "Controller disconnected \xe2\x80\x94 reconnect pad or use keyboard" : NULL);
     const double now_ms = recomp_host_monotonic_ms();
     const bool card = recomp_netplay_stats_track(&meter, &sample, now_ms) && enabled;
     if (!card && sample.banner == RECOMP_DESYNC_BANNER_OFF) {

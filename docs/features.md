@@ -635,8 +635,10 @@ profile).
 | | Text Chat | Left, Stretch, Float, Off | Immediately |
 | | Sparring Dummy | CPU, 2P | Immediately |
 | | Dummy Playback | Once, Loop | Immediately |
-| **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
+| **Controllers** | P1–P4 | Each connected controller, Keyboard, None | Immediately; read-only in Quick Settings |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
+| | SOCD Cleaning | Neutral, Up Priority, Last Input, Off | Immediately |
+| | Stick Deadzone | Off, 10%, 15%, 20%, 25%, 30% | Immediately |
 | | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |
 | | Shortcuts | Lists the port's hotkeys (hidden in Quick Settings) | Read-only |
 
@@ -765,6 +767,30 @@ Other versions of these two discs are refused. Both importers take `--only`.
 
 Supports Xbox, PlayStation and other SDL3 controllers (hot-plug aware), plus
 keyboard input on any chosen player port (**P1** by default).
+
+- **Player ports:** Left and Right on **PC Settings > Controllers > P1–P4** give
+  that port the next device; what it had moves to where that device was, so two
+  players can swap sides without replugging. The first controller shares P1 with
+  the keyboard until one of them is moved. A controller that disconnects returns
+  to its port. The keyboard's port is saved; controller ports last until the game
+  closes.
+- **Fight sticks and unmapped joysticks:** A device SDL3 has no controller mapping
+  for works as a plain joystick: its hat is the D-pad (its lever, if it has no
+  hat), its first two axes the left stick, and its buttons in order A, B, X, Y,
+  LB, RB, LT, RT, Back, Start, LS, RS, Misc, P1–P4. Rebind it like any
+  controller. For anything else, put SDL mapping lines in
+  `private/gamecontrollerdb.txt` (each needs its `platform:` field); the game
+  reads it at startup. Wheels, throttles and flight sticks are left out.
+- **SOCD Cleaning** (`socd` in `private/launcher.json`: `neutral`, `up`, `last`,
+  `off`): what opposite directions held together on the keyboard or D-pad send.
+  **Neutral**, the default, sends neither; **Up Priority** sends Up for Up+Down;
+  **Last Input** sends the newer one, and the older one again once it is released;
+  **Off** sends both, as before this setting.
+- **Stick Deadzone** (`stickDeadzone`: `0`, `10`, `15`, `20`, `25`, `30`): a round
+  deadzone on both sticks. Movement past it starts from zero, without a jump.
+- **Online:** if the controller you are using disconnects during a match, a notice
+  stays at the top of the picture until one is back on your port or the match
+  ends. The keyboard plays meanwhile, whichever port it is on.
 
 ### Default keyboard controls
 

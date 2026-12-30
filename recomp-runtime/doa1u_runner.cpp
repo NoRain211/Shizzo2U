@@ -495,12 +495,14 @@ int main(int argc, char **argv)
             recomp_d3d_frame_boundary_hook = onFrameBoundary;
         }
     }
-    /* The keyboard player, display mode and online rows of DOA2U's PC SETTINGS page. Both games share
+    /* The controller, display mode and online rows of DOA2U's PC SETTINGS page. Both games share
        private/launcher.json, so a player who turned voice or text chat off there gets neither here. */
     const char *launcherSettings = std::getenv("RECOMP_LAUNCHER_SETTINGS");
     std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
     recomp_pc_settings_read(launcherSettings != nullptr ? launcherSettings : "", {}, choices);
     recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
+    recomp_input_host_set_socd(choices[RECOMP_PC_SOCD]);
+    recomp_input_host_set_stick_deadzone(RECOMP_PC_DEADZONES[choices[RECOMP_PC_STICK_DEADZONE]]);
     recomp_voice_capture_set_device(
         recomp_pc_settings_microphone(launcherSettings != nullptr ? launcherSettings : "").c_str());
     recomp_voice_capture_set_chat(choices[RECOMP_PC_VOICE_CHAT]);

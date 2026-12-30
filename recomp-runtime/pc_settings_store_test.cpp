@@ -64,7 +64,7 @@ int main()
         c[RECOMP_PC_FPS] == 0u && c[RECOMP_PC_VOICE_CHAT] == 0u && c[RECOMP_PC_TEXT_CHAT] == 0u &&
         c[RECOMP_PC_SPARRING_DUMMY] == 0u && c[RECOMP_PC_STAGE_SELECT] == 0u &&
         c[RECOMP_PC_VERSUS_CPU] == 0u && c[RECOMP_PC_CHAT_VOLUME] == 4u && c[RECOMP_PC_MICROPHONE] == 0u &&
-        c[RECOMP_PC_DUMMY_PLAYBACK] == 0u);
+        c[RECOMP_PC_DUMMY_PLAYBACK] == 0u && c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -429,6 +429,24 @@ int main()
     expect("keyboard port written", saved.find("\"keyboardPort\":3") != std::string::npos);
     expect("keyboard port round trip", recomp_pc_settings_read(path, store, again) &&
         again[RECOMP_PC_KEYBOARD_PORT] == 3u);
+    // SOCD Cleaning by name and Stick Deadzone in percent; anything else is the default.
+    static const char *const SOCDS[] = {"neutral", "up", "last", "off"};
+    for (std::uint8_t i = 0u; i < 4u; ++i) {
+        c[RECOMP_PC_SOCD] = i;
+        recomp_pc_settings_write(path, store, c);
+        expect("socd round trip", read(path).find(std::string("\"socd\":\"") + SOCDS[i] + "\"") != std::string::npos &&
+            recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SOCD] == i);
+    }
+    static const int DEADZONES[] = {0, 10, 15, 20, 25, 30};
+    for (std::uint8_t i = 0u; i < 6u; ++i) {
+        c[RECOMP_PC_STICK_DEADZONE] = i;
+        recomp_pc_settings_write(path, store, c);
+        expect("deadzone round trip", read(path).find("\"stickDeadzone\":" + std::to_string(DEADZONES[i])) != std::string::npos &&
+            recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_STICK_DEADZONE] == i);
+    }
+    write(path, "{\"socd\":\"bogus\",\"stickDeadzone\":12}");
+    expect("unknown socd and deadzone", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SOCD] == 0u &&
+        again[RECOMP_PC_STICK_DEADZONE] == 0u);
     std::filesystem::remove_all(folder);
     return fails == 0 ? 0 : 1;
 }

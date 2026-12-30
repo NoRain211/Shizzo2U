@@ -903,7 +903,7 @@ renderers only compare their cursor with each row, so the list without the
 focus gets one no row matches. Text is UTF-16 in five languages (Japanese
 shows English), in message numbers from `0x7000`.
 
-The last category, Controllers, has four read-only rows, one per player port:
+The last category, Controllers, has four rows, one per player port:
 their labels (`P1` to `P4`) and values (the host's name for the pad on that
 port, `recomp_input_host_pad_name`, a copy kept under the bindings lock) are written into a guest buffer as the
 page draws, and the buffer is cleared as the draw ends, so a host's controllers
@@ -912,8 +912,17 @@ game's thread owns the host pads (it samples first, and only a sample claims
 them; another thread gets no input), and it draws the page too, so the pad set cannot change during a draw. A name
 is cut to what the game's font and the value column take
 (`controller_names.c`); a port with no pad reads Keyboard (port 0) or None,
-and a pad with no usable name reads Controller. The value draw gets no cursor
-there, so the rows show no arrows.
+and a pad with no usable name reads Controller. Left and right on a row ask the
+input host for the port's next device (`recomp_input_host_step_port`), which swaps
+two ports and then keeps every port silent until what is held is released, or the
+press would step again from the pad's new port. The rows only show in Quick
+Settings, where a swap could take the pad from whoever paused. The value draw gets
+no cursor on Rebind, so that row shows no arrows.
+
+SOCD cleaning and the stick deadzone run in `input_host_win32.c` as a pad is
+sampled, before a sample reaches the guest or a rollback session's local pad, so
+both sides of a match and every rerun frame see the same cleaned input. The lost
+controller's notice is presenter text (`overlay_hud.h`), never guest memory.
 
 The settings read and write the launchers'
 `private/launcher.json` (`pc_settings_store.cpp`; `run_game.py` names it in

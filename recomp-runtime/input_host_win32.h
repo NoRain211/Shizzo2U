@@ -43,6 +43,29 @@ void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed_buttons);
 /* The player port (0..3, default 0) that the keyboard drives. */
 void recomp_input_host_set_keyboard_port(uint32_t port);
 uint32_t recomp_input_host_keyboard_port(void);
+/* Gives a port the next (or previous) device: each connected pad, the keyboard
+   alone, then nothing. What the port had goes where that device was, so none is
+   lost or on two ports. What is held then stays silent until released. Returns
+   the keyboard's port, which a move can change. Call where pads are sampled. */
+uint32_t recomp_input_host_step_port(uint32_t port, bool forward);
+
+/* What opposite directions held together on one port's keyboard keys and D-pad
+   send (private/launcher.json's "socd", in this order). */
+typedef enum RecompInputSocd {
+    RECOMP_INPUT_SOCD_NEUTRAL, /* neither */
+    RECOMP_INPUT_SOCD_UP,      /* Up over Down; Left and Right send neither */
+    RECOMP_INPUT_SOCD_LAST,    /* the one pressed last, the other again once it is released */
+    RECOMP_INPUT_SOCD_OFF,     /* both */
+    RECOMP_INPUT_SOCD_MODES
+} RecompInputSocd;
+void recomp_input_host_set_socd(unsigned mode);
+/* Both sticks' radial deadzone, in percent of full deflection; 0 (the default) is off. */
+void recomp_input_host_set_stick_deadzone(unsigned percent);
+/* The deadzone itself: 0 inside it, then from 0 at its edge to full at full deflection. */
+void recomp_input_host_apply_deadzone(unsigned percent, int16_t *x, int16_t *y);
+/* An SDL mapping file (gamecontrollerdb.txt) to read when pads start, if it
+   exists. Call before the first sample. */
+void recomp_input_host_set_mapping_file(const char *path);
 
 /* The pad buttons the keyboard and host pads press, in the Rebind screen's
    order. private/keyboard.json and private/controller.json replace the

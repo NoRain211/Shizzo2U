@@ -46,6 +46,8 @@ typedef struct RecompNetplayStatsSample {
     uint32_t delay;      /* active local input delay in frames */
     bool relay;          /* routed through the matchmaker relay, not direct P2P */
     RecompDesyncBanner banner; /* the fight on screen desynced; shown with the readout off too */
+    bool pad_connected;  /* a controller is on the local player's port */
+    bool pad_in_use;     /* ... and it, not the keyboard, was pressed last */
     RecompNetplayStatsFallback fallback; /* non-zero while lockstep carries the fight after handback */
 } RecompNetplayStatsSample;
 
@@ -81,10 +83,16 @@ bool recomp_netplay_stats_track(RecompNetplayStatsMeter *meter,
    (for rendering and unit tests). */
 void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms, RecompOverlayNetplayStats *out);
-/* PC SETTINGS' Netplay Stats row: Off (the default) publishes only the desync banner. */
+/* Follows the local player's controller through an online match, one call per
+   shown frame: true from when the one in use disconnects until one is back on
+   its port or the match ends. *in_use is the state between calls, false at first. */
+bool recomp_netplay_stats_pad_lost(bool *in_use, const RecompNetplayStatsSample *sample);
+/* PC SETTINGS' Netplay Stats row: Off (the default) publishes only the desync banner
+   and the lost-controller notice. */
 void recomp_netplay_stats_set_enabled(bool on);
 /* The runner's overlay hook: samples the session once per shown frame and
-   publishes the snapshot the HUD draws (or clears it when off or idle). */
+   publishes the snapshot the HUD draws (or clears it when off or idle), and
+   the lost controller's notice whether the readout is on or not. */
 void recomp_netplay_stats_overlay(const RecompD3dPresenterTarget *target);
 
 /* The session's numbers for the meter (netplay_session.cpp). */

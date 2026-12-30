@@ -879,6 +879,7 @@ if(TEST recomp-runtime-input-host-sdl)
     set_tests_properties(recomp-runtime-input-host-keymap PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
     add_test(NAME recomp-runtime-input-host-pad-sets COMMAND recomp_input_host_test sets)
+    add_test(NAME recomp-runtime-input-host-ports COMMAND recomp_input_host_test ports)
     add_test(NAME recomp-runtime-input-host-menu-keys COMMAND recomp_input_host_test menus)
     set_tests_properties(recomp-runtime-input-host-menu-keys PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")

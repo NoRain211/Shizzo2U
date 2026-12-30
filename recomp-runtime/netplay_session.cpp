@@ -230,6 +230,9 @@ static RecompInputGamepad localPad(std::uint32_t frame)
     const std::uint32_t port = liveLocalPort();
     if (port != 0u) (void)recomp_input_host_sample(port, &pad);
     else (void)recomp_input_pulse_source_sample(host.pulses, &pad);
+    /* One player is here: without a pad on the local port, the keyboard plays from any port. */
+    const std::uint32_t keyboard = recomp_input_host_keyboard_port();
+    if (keyboard != port && !recomp_input_host_pad_connected(port)) (void)recomp_input_host_sample(keyboard, &pad);
     return pad;
 }
 
@@ -1570,6 +1573,10 @@ bool recomp_netplay_session_stats(RecompNetplayStatsSample *sample)
     sample->delay = rollback.cur.delay;
     sample->relay = rollback.mode == RollbackMode::Live &&
         recomp_live_transport_relay(recomp_net_addr_ipv4(&rollback.net.peer));
+    if (rollback.mode == RollbackMode::Live) {
+        sample->pad_connected = recomp_input_host_pad_connected(liveLocalPort());
+        sample->pad_in_use = recomp_input_host_prompt_mode() != RECOMP_INPUT_PROMPT_KEYBOARD;
+    }
     return sample->active || inFallback;
 }
 

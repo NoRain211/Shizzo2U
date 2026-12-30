@@ -317,6 +317,8 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_DUMMY_PLAYBACK: recomp_sparring_record_set_loop(choice == 1u); break;
     case RECOMP_PC_STAGE_SELECT: applyStageSelect(choice); break;
     case RECOMP_PC_VERSUS_CPU: recomp_vs_cpu_set_level(choice); break;
+    case RECOMP_PC_SOCD: recomp_input_host_set_socd(choice); break;
+    case RECOMP_PC_STICK_DEADZONE: recomp_input_host_set_stick_deadzone(RECOMP_PC_DEADZONES[choice]); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
@@ -486,6 +488,8 @@ static void installPcSettings(bool online)
     recomp_vs_cpu_set_level(choices[RECOMP_PC_VERSUS_CPU]);
     applyStageSelect(choices[RECOMP_PC_STAGE_SELECT]);
     recomp_input_host_set_keyboard_port(choices[RECOMP_PC_KEYBOARD_PORT]);
+    recomp_input_host_set_socd(choices[RECOMP_PC_SOCD]);
+    recomp_input_host_set_stick_deadzone(RECOMP_PC_DEADZONES[choices[RECOMP_PC_STICK_DEADZONE]]);
     recomp_combo_hud_set_frame_data(hudScopeEnabled(choices[RECOMP_PC_FRAME_DATA], online));
     /* Host text over a rollback fight: no guest state, so it applies at once, online too. */
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
@@ -497,7 +501,7 @@ static void installPcSettings(bool online)
     const RecompPcSettingsHost host{pcSettingChanged, pcSettingsClosed, nullptr,
         recomp_fight_menu_plate, recomp_fight_menu_title, recomp_fight_menu_text,
         recomp_fight_menu_description, recomp_fight_menu_buttons, recomp_fight_menu_sound, pcPadName, pcMicrophone,
-        recomp_extras_import_confirm, recomp_extras_import_status};
+        recomp_extras_import_confirm, recomp_extras_import_status, recomp_input_host_step_port};
     recomp_pc_settings_install(&host, choices);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);

@@ -64,6 +64,16 @@ void recomp_input_bindings_apply_keyboard(
     bool in_fight,
     RecompInputGamepad *gamepad);
 
+/* One port's directions as last held, for RECOMP_INPUT_SOCD_LAST. */
+typedef struct RecompInputSocdState {
+    uint16_t held;
+    uint16_t latest; /* each axis's direction pressed last; neither when both came together */
+} RecompInputSocdState;
+
+/* buttons with opposite D-pad directions resolved as mode (RecompInputSocd)
+   says. Call once per sample: the state follows the order of presses. */
+uint16_t recomp_input_bindings_socd(RecompInputSocdState *state, unsigned mode, uint16_t buttons);
+
 /* True if the given virtual-key code is currently assigned to any keyboard binding or menu key. */
 bool recomp_input_bindings_key_bound(int vk);
 

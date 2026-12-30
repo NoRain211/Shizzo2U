@@ -186,6 +186,11 @@ void load(const char *variable, bool pad)
 
 void recomp_rebind_load(void)
 {
+    if (const char *path = std::getenv("RECOMP_CONTROLLER_SETTINGS"); path != nullptr && *path != '\0') {
+        const std::string file = path;
+        recomp_input_host_set_mapping_file(
+            (file.substr(0, file.find_last_of("/\\") + 1u) + "gamecontrollerdb.txt").c_str());
+    }
     load("RECOMP_KEYBOARD_SETTINGS", false);
     load("RECOMP_CONTROLLER_SETTINGS", true);
 }

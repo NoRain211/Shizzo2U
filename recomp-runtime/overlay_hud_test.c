@@ -183,5 +183,12 @@ int main(void)
     expect("a clock that went back shows no toast", !recomp_overlay_hud_take_messages_at(&messages, 900.0));
     recomp_overlay_hud_set_hidden(false);
 
+    recomp_overlay_hud_publish_hud_notice_at("Lost", 3000.0);
+    expect("notice round-trips", recomp_overlay_hud_take_all_at(&all, 3100.0) && all.notice.visible &&
+        strcmp(all.notice.text, "Lost") == 0);
+    expect("stale notice expires", !recomp_overlay_hud_take_all_at(&all, 3000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0));
+    recomp_overlay_hud_publish_hud_notice(NULL);
+    expect("clearing the notice hides overlay", !recomp_overlay_hud_any_visible());
+
     return failures == 0 ? 0 : 1;
 }

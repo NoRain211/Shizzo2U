@@ -55,6 +55,8 @@ void applyStyle(RecompOverlayImgui &state, float target_height)
         ImFontConfig cfg{};
         cfg.FontDataOwnedByAtlas = false;
         cfg.OversampleH = 2;
+        static const ImWchar glyphs[] = {0x20, 0xff, 0x2014, 0x2014, 0}; /* ImGui's default, and the em dash */
+        cfg.GlyphRanges = glyphs;
         cfg.OversampleV = 1; /* ImGui aligns glyphs vertically to integer pixels */
         /* ImGui's default Latin range, and the dashes, quotes and ellipsis it leaves out. */
         static const ImWchar ranges[] = {0x0020, 0x00ff, 0x2010, 0x2027, 0};
@@ -967,6 +969,25 @@ void drawToast(ImDrawList *dl, const RecompOverlayImgui &state, const RecompOver
         faded(kBgCol), faded(kRimCol), faded(kBrightCol), 10.0f, 5.0f, 7.0f);
 }
 
+/* A one-line notice under the life bars, shrunk to fit a narrow picture. */
+void drawNoticePill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlayHudNotice &notice, const RecompOverlayHudLayout &layout)
+{
+    if (!notice.visible || !layout.hud.valid) return;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float pad_x = 11.0f * s, pad_y = 6.0f * s;
+    ImVec2 size;
+    const float text_sz = recomp_overlay_hud_fit_font_size(state.font_body, std::clamp(13.0f * s, 8.5f, 44.0f), 0.3f,
+        layout.hud.width() - pad_x * 2.0f - 4.0f, notice.text, &size);
+    const ImVec2 p0(std::floor((layout.hud.x0 + layout.hud.x1 - size.x) * 0.5f - pad_x),
+        std::floor(layout.hud.y0 + layout.hud.height() * (82.0f / kReferenceHeight)));
+    const ImVec2 p1(p0.x + size.x + pad_x * 2.0f, p0.y + size.y + pad_y * 2.0f);
+    dl->AddRectFilled(p0, p1, kBgCol, 7.0f * s);
+    dl->AddRect(p0, p1, kGoldCol, 7.0f * s, 0, std::max(1.0f, s));
+    recomp_overlay_hud_draw_shadow_text(dl, state.font_body, text_sz, ImVec2(p0.x + pad_x, p0.y + pad_y),
+        kBrightCol, notice.text, s);
+}
+
 /* Generic text overlay (e.g. the quit prompt) or the dedicated camera HUD. */
 void buildTextPanel(const RecompOverlayText &text, float width, float height)
 {
@@ -1207,6 +1228,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         drawStageVariantPill(dl, state, hud.stage_variant, layout);
         drawRandomHintPill(dl, state, hud.random_hint, layout);
         drawSparringRecordPill(dl, state, hud.sparring_record, layout);
+        drawNoticePill(dl, state, hud.notice, layout);
     }
 
     if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {

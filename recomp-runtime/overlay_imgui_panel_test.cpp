@@ -633,6 +633,23 @@ int main()
     }
     recomp_overlay_hud_publish_sparring_record(nullptr);
 
+    /* The disconnect notice, em dash and all, fits a 4:3 and a narrow picture. */
+    recomp_overlay_hud_publish_hud_notice_at("Controller disconnected \xe2\x80\x94 reconnect pad or use keyboard", 0.0);
+    for (const uint32_t width : {1920u, 640u, 320u}) {
+        const RecompOverlayHudLayout area = recomp_overlay_hud_compute_layout(
+            static_cast<float>(width), 480.0f, static_cast<float>(width) / 480.0f, false, false, false, false);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, width, 480u, static_cast<float>(width) / 480.0f,
+            &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        bool inside = dd != nullptr && dd->TotalVtxCount > 100;
+        for (int i = 0; inside && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                inside = inside && v.pos.x >= area.hud.x0 && v.pos.x <= area.hud.x1;
+        expect("disconnect notice stays inside layout.hud", inside);
+    }
+#ifdef RECOMP_HAS_ROBOTO_FONT
+    expect("notice font has the em dash", state.font_body->FindGlyphNoFallback(0x2014) != nullptr);
+#endif
+    recomp_overlay_hud_publish_hud_notice_at(nullptr, 0.0);
 
     /* Shattered Glass Stage Select (23 stages + variant pills + online countdown) */
     RecompOverlayStageSelect ss{};

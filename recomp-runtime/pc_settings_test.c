@@ -426,6 +426,15 @@ static const char *mic_names[3] = {"Headset Microphone (Realtek Audio)", "\xe3\x
 static const char *host_microphone(unsigned index, void *context) { (void)context; return index < 3u ? mic_names[index] : NULL; }
 static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
 static uint32_t kb_port;
+static unsigned port_steps, stepped_port, port_steps_keyboard = 2u;
+static bool stepped_forward;
+static unsigned host_step_port(unsigned port, bool forward)
+{
+    ++port_steps;
+    stepped_port = port;
+    stepped_forward = forward;
+    return port_steps_keyboard;
+}
 static uint32_t host_keyboard_port(void) { return kb_port; }
 static unsigned rebind_saves;
 static void host_rebind_closed(void) { ++rebind_saves; }
@@ -524,6 +533,7 @@ int main(void)
     host.microphone = host_microphone;
     host.import_extras = host_import_extras;
     host.import_status = host_import_status;
+    host.step_port = host_step_port;
     const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port, host_confirm_label};
     recomp_runner_assets_reset();
     wr32(PROFILE_POINTER, PROFILE);
@@ -578,6 +588,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_CHAT_VOLUME) == 9u &&
         recomp_pc_settings_choices(RECOMP_PC_MICROPHONE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_DUMMY_PLAYBACK) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_SOCD) == 4u && recomp_pc_settings_choices(RECOMP_PC_STICK_DEADZONE) == 6u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
@@ -596,6 +607,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_CHAT_VOLUME) &&
         recomp_pc_settings_applies_now(RECOMP_PC_MICROPHONE) &&
         recomp_pc_settings_applies_now(RECOMP_PC_DUMMY_PLAYBACK) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_SOCD) && recomp_pc_settings_applies_now(RECOMP_PC_STICK_DEADZONE) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -874,7 +886,7 @@ int main(void)
     expect("german", ascii(label_lists[0][0]) == 'A' && ascii(label_lists[1][0]) == 'A' && rd16(label_lists[1][1] + 8u) == 0xf6u &&
         ascii(values[0]) == 'R'); /* Anzeige, Anzeigemodus, Aufl\u00f6sung, Rahmenlos */
     language = 1u;
-    /* Controllers: a read-only row for each player's port. */
+    /* Controllers: a row for each player's port. */
     pad_names[1] = "Xbox Wireless Controller";
     pad_names[2] = "";
     nav_delta = -1; /* wraps to Controllers */
@@ -882,13 +894,15 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 7u && value_count == 7u &&
+    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 9u && value_count == 9u &&
         strcmp(label_str[0], "P1") == 0 && strcmp(label_str[3], "P4") == 0 &&
-        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "Rebind") == 0 &&
-        strcmp(label_str[6], "Shortcuts") == 0 && strcmp(value_str[6], "") == 0);
+        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "SOCD Cleaning") == 0 &&
+        strcmp(label_str[6], "Stick Deadzone") == 0 && strcmp(label_str[7], "Rebind") == 0 &&
+        strcmp(label_str[8], "Shortcuts") == 0 && strcmp(value_str[8], "") == 0);
     expect("controller names", strcmp(value_str[0], "Keyboard") == 0 && strcmp(value_str[1], "Xbox Wireless Controller") == 0 &&
         strcmp(value_str[2], "Controller") == 0 && strcmp(value_str[3], "None") == 0 &&
-        strcmp(value_str[4], "P1") == 0 && strcmp(value_str[5], "") == 0);
+        strcmp(value_str[4], "P1") == 0 && strcmp(value_str[5], "Neutral") == 0 &&
+        strcmp(value_str[6], "Off") == 0 && strcmp(value_str[7], "") == 0);
     expect("controller text is host-only", rd16(labels[0]) == 0u && rd16(values[1]) == 0u);
     pad_names[0] = "PS5 Controller"; /* plugged in */
     pad_names[1] = NULL;             /* removed */
@@ -896,16 +910,25 @@ int main(void)
     hook(draw, &context, 1u);
     expect("controller rows follow the pads", strcmp(value_str[0], "PS5 Controller") == 0 &&
         strcmp(value_str[1], "None") == 0 && strcmp(value_str[3], "DualSense Wireless...") == 0);
-    /* The rows only show: stepping one changes no setting, and its help is the category's. */
+    /* Stepping one asks the host to move devices, and the Keyboard row follows. */
     changed_setting = 99u;
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u); /* into the rows */
     hook(0x0011cfc0u, none, 2u);
+    expect("p1 steps forward", port_steps == 1u && stepped_port == 0u && stepped_forward &&
+        recomp_pc_settings_choice(RECOMP_PC_KEYBOARD_PORT) == 2u);
+    step_delta = -1;
+    port_steps_keyboard = 0u;
+    hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
+    expect("p1 steps back", port_steps == 2u && !stepped_forward &&
+        recomp_pc_settings_choice(RECOMP_PC_KEYBOARD_PORT) == 0u);
+    hook(0x0011cfc0u, none, 2u);
+    expect("a row at rest moves nothing", port_steps == 2u);
     hook(0x00091560u, free_help, 3u);
-    expect("controller rows do not change", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
-        strcmp(help_line(help_text), "Shows the controller or keyboard assigned to this player port.") == 0);
-    /* Row 4 (Keyboard) steps the keyboard player port live; row 5 (Rebind) opens Button Config and returns to PC Settings. */
+    expect("controller rows change no setting", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
+        strcmp(help_line(help_text), "Controller or keyboard on this port; Left/Right swaps it in PC SETTINGS.") == 0);
+    /* Row 4 (Keyboard) steps the keyboard player port live; row 7 (Rebind) opens Button Config and returns to PC Settings. */
     nav_delta = 4;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
@@ -922,6 +945,22 @@ int main(void)
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("socd steps live", changed_setting == RECOMP_PC_SOCD && changed_choice == 1u);
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("deadzone steps live", changed_setting == RECOMP_PC_STICK_DEADZONE && changed_choice == 1u);
+    hook(draw, &context, 1u);
+    expect("socd and deadzone values", strcmp(value_str[5], "Up Priority") == 0 && strcmp(value_str[6], "10%") == 0);
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
@@ -930,7 +969,7 @@ int main(void)
     expect("pc settings rebind returns to pc settings", rd16(PAGE) == 19u && rd16(DEPTH) == 1u &&
         rebind_saves == 1u && config_leaves == 1u);
     rebind_saves = config_leaves = 0u;
-    /* Row 6 (Shortcuts) lists the port's hotkeys, which only show; back returns to that row. */
+    /* Row 8 (Shortcuts) lists the port's hotkeys, which only show; back returns to that row. */
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
@@ -955,7 +994,7 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
     hook(draw, &context, 1u);
-    expect("shortcut list returns to controllers", rd16(CURSORS + 2u) == 6u && value_count == 7u);
+    expect("shortcut list returns to controllers", rd16(CURSORS + 2u) == 8u && value_count == 9u);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
@@ -1597,10 +1636,10 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
     quick_press(0x1u);   /* Up: back to the first */
-    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has five in Quick Settings */
+    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has seven in Quick Settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("up wraps", sounds == 3u && plates == 6u + 5u);
+    expect("up wraps", sounds == 3u && plates == 6u + 7u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
     right_x_max = 0;
@@ -1703,6 +1742,8 @@ int main(void)
     /* Controllers: each port and the name of what plays it, which only show. */
     RecompPcSettingsHost named = quick_host;
     named.pad_name = host_pad_name;
+    named.step_port = host_step_port;
+    port_steps = 0u;
     recomp_pc_settings_install(&named, choices);
     pad_names[0] = NULL;
     pad_names[1] = "Xbox Wireless Controller";
@@ -1713,24 +1754,24 @@ int main(void)
     left_texts = right_texts = 0u;
     quick_desc[0] = '\0';
     recomp_pc_settings_quick_draw();
-    expect("quick controller rows", left_texts == 5u && right_texts == 5u &&
+    expect("quick controller rows", left_texts == 7u && right_texts == 7u &&
         strcmp(quick_left[0], "P1") == 0 && strcmp(quick_left[3], "P4") == 0 &&
         strcmp(quick_left[4], "Keyboard") == 0 &&
         strcmp(quick_right[0], "Keyboard") == 0 && strcmp(quick_right[1], "Xbox Wireless Controller") == 0 &&
         strcmp(quick_right[2], "None") == 0 && strcmp(quick_right[3], "None") == 0 &&
         strcmp(quick_right[4], "P1") == 0);
     expect("quick controller help", strcmp(quick_desc,
-        "Shows the controller or keyboard assigned to this player port.") == 0);
+        "Controller or keyboard on this port; Left/Right swaps it in PC SETTINGS.") == 0);
     changed_setting = 99u;
     sounds = 0u;
     quick_press(0x8u);   /* stepping a controller row changes nothing */
     quick_press(0x4u);
-    expect("quick controller rows only show", changed_setting == 99u && sounds == 0u);
+    expect("quick controller rows only show", changed_setting == 99u && sounds == 0u && port_steps == 0u);
     quick_press(0x20u);  /* back to the categories */
     quick_desc[0] = '\0';
     recomp_pc_settings_quick_draw();
     expect("quick category help", strcmp(quick_desc,
-        "Connected controllers, keyboard player port and button rebinding.") == 0);
+        "Controller ports, keyboard port, SOCD cleaning, stick deadzone and rebinding.") == 0);
     recomp_pc_settings_quick_close();
 
     /* Every row's help in every language fits the one-line help bar, even

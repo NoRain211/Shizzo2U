@@ -204,6 +204,11 @@ bool recomp_input_host_sample(std::uint32_t port, RecompInputGamepad *gamepad)
     return true;
 }
 bool recomp_input_pulse_source_sample(RecompInputPulseSource *, RecompInputGamepad *) { return false; }
+static bool hostPadConnected = true;
+bool recomp_input_host_pad_connected(std::uint32_t) { return hostPadConnected; }
+static std::uint32_t hostKeyboardPort;
+std::uint32_t recomp_input_host_keyboard_port(void) { return hostKeyboardPort; }
+RecompInputPromptMode recomp_input_host_prompt_mode(void) { return RECOMP_INPUT_PROMPT_XBOX; }
 
 static bool roundLive = true;
 bool recomp_game_in_fight(void) { return ram[modeAddress] == 5u; }
@@ -2671,6 +2676,18 @@ static void testGapTapSurvivesDelayDrop()
     runFrame(); // frame 13 -> queues pad 14
     std::uint16_t pad14 = 0u;
     CHECK(sentPad(14u, &pad14) && pad14 == 0x0004u);
+    // The local pad unplugged: the stats report it, and the keyboard plays from whichever port it is on.
+    RecompNetplayStatsSample stats;
+    CHECK(recomp_netplay_session_stats(&stats) && stats.pad_connected && stats.pad_in_use && hostSamplePort == 1u);
+    const std::vector<std::uint8_t> ramBefore(ram, ram + RECOMP_XBOX_RAM_SIZE);
+    hostPadConnected = false;
+    CHECK(recomp_netplay_session_stats(&stats) && !stats.pad_connected &&
+        std::memcmp(ram, ramBefore.data(), ramBefore.size()) == 0);
+    runFrame();
+    CHECK(hostSamplePort == hostKeyboardPort);
+    hostPadConnected = true;
+    runFrame();
+    CHECK(hostSamplePort == 1u);
     peer.goodbye();
     runFrame();
     ends();

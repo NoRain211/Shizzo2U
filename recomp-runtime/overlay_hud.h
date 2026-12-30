@@ -193,12 +193,18 @@ typedef struct RecompOverlaySparringRecord {
     char label[RECOMP_OVERLAY_STAGE_LABEL_SIZE];
 } RecompOverlaySparringRecord;
 
+typedef struct RecompOverlayHudNotice {
+    bool visible;
+    char text[80]; /* UTF-8 */
+} RecompOverlayHudNotice;
+
 typedef struct RecompOverlayHudSnapshot {
     RecompOverlayFrameData frame_data;
     RecompOverlayNetplayStats netplay;
     RecompOverlayStageVariant stage_variant;
     RecompOverlayRandomHint random_hint;
     RecompOverlaySparringRecord sparring_record;
+    RecompOverlayHudNotice notice;
 } RecompOverlayHudSnapshot;
 
 /* The panel over the last frame while a netplay session starts, stalls or ends. */
@@ -234,6 +240,10 @@ void recomp_overlay_hud_publish_random_hint_at(const RecompOverlayRandomHint *hi
 
 void recomp_overlay_hud_publish_sparring_record(const RecompOverlaySparringRecord *record);
 void recomp_overlay_hud_publish_sparring_record_at(const RecompOverlaySparringRecord *record, double now_ms);
+
+/* One line at the top of the picture; NULL text clears it. */
+void recomp_overlay_hud_publish_hud_notice(const char *text);
+void recomp_overlay_hud_publish_hud_notice_at(const char *text, double now_ms);
 
 /* Atomically copies both active, unhidden HUD snapshots under a single lock.
    Returns true when at least one HUD panel is visible. */

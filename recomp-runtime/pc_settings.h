@@ -55,6 +55,8 @@ enum RecompPcSetting {
     RECOMP_PC_CHAT_VOLUME,   /* 0-200% by 25: how loud Live voice chat plays (live_voice.h) */
     RECOMP_PC_MICROPHONE,    /* Default, then the host's recording devices (voice_capture.h) */
     RECOMP_PC_DUMMY_PLAYBACK, /* Once, Loop: how a recorded Sparring dummy plays (sparring_record.h) */
+    RECOMP_PC_SOCD,          /* Neutral, Up Priority, Last Input, Off (RecompInputSocd, input_host_win32.h) */
+    RECOMP_PC_STICK_DEADZONE, /* Off, 10-30%: both sticks' radial deadzone (RECOMP_PC_DEADZONES) */
     RECOMP_PC_SETTING_COUNT
 };
 
@@ -76,6 +78,8 @@ static const float RECOMP_PC_SHARPNESS[] = {0.0f, 0.3f, 0.6f, 1.0f};
 static const char *const RECOMP_PC_SCREENS[] = {"4:3", "16:9", "16:10", NULL, "32:9"};
 static const uint16_t RECOMP_PC_FPS_VALUES[] = {60u, 120u, 180u, 240u};
 enum { RECOMP_PC_FPS_COUNT = sizeof RECOMP_PC_FPS_VALUES / sizeof RECOMP_PC_FPS_VALUES[0] };
+/* Stick Deadzone's choices, in percent; launcher.json's stickDeadzone. */
+static const uint8_t RECOMP_PC_DEADZONES[] = {0u, 10u, 15u, 20u, 25u, 30u};
 /* The Frame Rate choice saving exactly fps; any other value is 60 fps (choice 0). */
 static inline uint8_t recomp_pc_fps_choice(long fps)
 {
@@ -129,6 +133,9 @@ typedef struct RecompPcSettingsHost {
        line shows how that went ("" for nothing to say). */
     void (*import_extras)(void);
     const char *(*import_status)(void);
+    /* PC SETTINGS' P1-P4 rows: gives a port the next or previous device and
+       returns the keyboard's port after it. NULL leaves the rows read-only. */
+    unsigned (*step_port)(unsigned port, bool forward);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts
