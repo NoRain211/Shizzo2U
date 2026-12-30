@@ -846,6 +846,32 @@ switching, controller changes and returning to character select. The input
 path has also been checked with simulated pads in the lifted task. A full
 playthrough with two physical controllers remains unverified.
 
+The same seam records and plays back the dummy (`sparring_record.c`). While
+recording, each input pass copies the player's 0x30-byte record
+(`g_player_pads`, `0x87d260`) to host memory and to the dummy, then clears the
+player's; playback copies the stored records to the dummy. Both lend the
+player's pad index, so its button mapping applies and no second pad is needed.
+Both sides' records are restored with the flag and index at `0x11710`, so
+pausing and the camera still read the live pad. The take holds 600 passes and
+is dropped at the first Swap outside an offline Sparring fight. The pass also
+needs `recomp_game_in_active_fight`, so a pause freezes it.
+
+Sparring reads Back itself: `0x2928f0` tests a press on its pad and calls
+`0x291f00`, which resets both fighters through `0x1112e0`. The Back + LB / RB
+shortcuts therefore withhold Back in a Sparring fight and deliver it when it is
+let go, unless a shortcut used it, Start joined it (the soft reset) or the
+quit prompt opened. This is read from the disassembly and covered by the
+synthetic test; it has not been played.
+
+There is no save and load of a Sparring position. `guest_snapshot.c` restores
+guest RAM only; a rewind is safe because SyncTest and rollback also restore the
+modules in `synctest_modules.c` and run with the frame-locked clock and
+synchronous file reads, which offline play leaves off. The modules also refuse
+a load once a file was closed, a read is in flight or a fiber or thread ended
+since the save, which seconds of offline play do not rule out. Restoring RAM
+alone would leave file handles, DirectSound voices, D3D8 resources and fiber
+stacks from the later time.
+
 PC SETTINGS (`pc_settings.c`) is a page of the game's Options menu that the
 main menu's PC SETTINGS entry opens alone. The menu
 (`frontend_options_menu_update`, `0x11cfc0`) keeps a cursor per depth at

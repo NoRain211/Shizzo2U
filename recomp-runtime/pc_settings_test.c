@@ -577,6 +577,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_VERSUS_CPU) == 9u &&
         recomp_pc_settings_choices(RECOMP_PC_CHAT_VOLUME) == 9u &&
         recomp_pc_settings_choices(RECOMP_PC_MICROPHONE) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_DUMMY_PLAYBACK) == 2u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
@@ -594,6 +595,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_VERSUS_CPU) &&
         recomp_pc_settings_applies_now(RECOMP_PC_CHAT_VOLUME) &&
         recomp_pc_settings_applies_now(RECOMP_PC_MICROPHONE) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_DUMMY_PLAYBACK) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -963,13 +965,13 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 8u && ascii(label_lists[1][0]) == 'L' &&
+    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 9u && ascii(label_lists[1][0]) == 'L' &&
         ascii(label_lists[1][1]) == 'F' && ascii(label_lists[1][2]) == 'N' && ascii(label_lists[1][3]) == 'F' &&
         ascii(label_lists[1][4]) == 'H' && ascii(label_lists[1][5]) == 'I' && ascii(label_lists[1][6]) == 'T' &&
-        ascii(label_lists[1][7]) == 'S' &&
+        ascii(label_lists[1][7]) == 'S' && ascii(label_lists[1][8]) == 'D' &&
         ascii(values[1]) == 'D' && ascii(values[4]) == 'O' && ascii(values[5]) == 'A' && ascii(values[6]) == 'L' &&
-        ascii(values[7]) == 'C' &&
-        layout_walked == 16u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Text Chat Left, Sparring Dummy CPU */
+        ascii(values[7]) == 'C' && ascii(values[8]) == 'O' &&
+        layout_walked == 18u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Text Chat Left, Sparring Dummy CPU, Dummy Playback Once */
     /* Into HUD's rows: Netplay Stats steps from Off to On and the host hears it. */
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -1053,7 +1055,7 @@ int main(void)
             recomp_pc_settings_choice(RECOMP_PC_TEXT_CHAT) == (step + 1u) % 4u &&
             strcmp(value_str[6], text_chats[step]) == 0);
     }
-    /* and Sparring Dummy, the last row, from CPU to 2P. */
+    /* and Sparring Dummy from CPU to 2P. */
     wr16(CURSORS + 2u, 7u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
@@ -1066,13 +1068,25 @@ int main(void)
     hook(0x00091560u, dummy_help, 3u);
     expect("sparring dummy help", strcmp(help_line(help_text),
         "2P gives the first free pad control of the dummy immediately.") == 0);
+    /* and Dummy Playback, the last row, from Once to Loop. */
+    wr16(CURSORS + 2u, 8u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(draw, &context, 1u);
+    expect("dummy playback row", changed_setting == RECOMP_PC_DUMMY_PLAYBACK && changed_choice == 1u &&
+        strcmp(value_str[8], "Loop") == 0 && strcmp(label_str[8], "Dummy Playback") == 0);
+    const uint32_t playback_help[3] = {19u, 8u, 0u};
+    hook(0x00091560u, playback_help, 3u);
+    expect("dummy playback help", strcmp(help_line(help_text),
+        "Plays a recorded dummy once or in a loop. F9 records, F2 plays.") == 0);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
     expect("back to the hud categories", rd16(CURSORS + 2u) == 4u);
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 16u * 28u) == 0u); /* HUD's 8 rows and values, then the end */
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 18u * 28u) == 0u); /* HUD's 9 rows and values, then the end */
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -1539,7 +1553,7 @@ int main(void)
     expect("options init clears jukebox", options_inits == 3u);
     expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
         memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 8u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 9u); /* HUD, the category it left on */
     /* A fight's QUICK SETTINGS after the Jukebox puts them back too, and safely
        skips restoring when group 7 is unloaded. */
     recomp_jukebox_request_page();
@@ -1628,7 +1642,7 @@ int main(void)
 
     recomp_pc_settings_quick_open();
     quick_press(0x1u), quick_press(0x1u); /* HUD */
-    quick_press(0x8u), quick_press(0x1u); /* last row: Sparring Dummy */
+    quick_press(0x8u), quick_press(0x1u), quick_press(0x1u); /* the row above the last: Sparring Dummy */
     changed_setting = 99u;
     quick_press(0x8u);
     expect("quick dummy switches to 2P before closing", changed_setting == RECOMP_PC_SPARRING_DUMMY &&

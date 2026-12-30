@@ -180,8 +180,8 @@ static unsigned long long tick_ms(void)
    forwards SDL key events under these codes. */
 enum {
     VK_BACK = 0x08, VK_TAB = 0x09, VK_RETURN = 0x0d, VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
-    VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28, VK_F1 = 0x70, VK_F3 = 0x72,
-    VK_F4 = 0x73, VK_F5 = 0x74, VK_F6 = 0x75, VK_F12 = 0x7b,
+    VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28, VK_F1 = 0x70, VK_F2 = 0x71, VK_F3 = 0x72,
+    VK_F4 = 0x73, VK_F5 = 0x74, VK_F6 = 0x75, VK_F9 = 0x78, VK_F12 = 0x7b,
     VK_OEM_PLUS = 0xbb, VK_OEM_MINUS = 0xbd, VK_OEM_PERIOD = 0xbe, VK_OEM_3 = 0xc0, VK_OEM_4 = 0xdb, VK_OEM_5 = 0xdc, VK_OEM_6 = 0xdd, VK_ESCAPE = 0x1b,
 };
 
@@ -892,6 +892,8 @@ static int host_key_vk(RecompInputHostKey key)
     case RECOMP_INPUT_HOST_KEY_F: return 'F';
     case RECOMP_INPUT_HOST_KEY_G: return 'G';
     case RECOMP_INPUT_HOST_KEY_TAB: return VK_TAB;
+    case RECOMP_INPUT_HOST_KEY_F2: return VK_F2;
+    case RECOMP_INPUT_HOST_KEY_F9: return VK_F9;
     case RECOMP_INPUT_HOST_KEY_COUNT: break;
     }
     return -1;

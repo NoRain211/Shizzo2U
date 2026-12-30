@@ -190,6 +190,9 @@ typedef enum RecompInputHostKey {
     RECOMP_INPUT_HOST_KEY_F,
     RECOMP_INPUT_HOST_KEY_G,
     RECOMP_INPUT_HOST_KEY_TAB,
+    /* Sparring dummy playback and record (sparring_record.c). */
+    RECOMP_INPUT_HOST_KEY_F2,
+    RECOMP_INPUT_HOST_KEY_F9,
     RECOMP_INPUT_HOST_KEY_COUNT
 } RecompInputHostKey;
 

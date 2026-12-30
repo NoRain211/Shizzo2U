@@ -189,7 +189,7 @@ extern void sub_000FE450(void);
 static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_PC_SAMPLES), 2u,
     COUNT(RECOMP_PC_SHARPNESS), 2u, 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
     101u, 101u, 101u, 2u, RECOMP_PC_HUD_SCOPES, RECOMP_PC_HUD_SCOPES, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES), 3u, 4u, 2u, 2u,
-    RECOMP_VS_CPU_LEVEL_CHOICES, RECOMP_PC_CHAT_VOLUMES, 1u}; /* the microphone's Default; choices_of counts the devices */
+    RECOMP_VS_CPU_LEVEL_CHOICES, RECOMP_PC_CHAT_VOLUMES, 1u, 2u}; /* the microphone's Default; choices_of counts the devices */
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -210,6 +210,7 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_VERSUS_CPU] = true,
     [RECOMP_PC_CHAT_VOLUME] = true,
     [RECOMP_PC_MICROPHONE] = true,
+    [RECOMP_PC_DUMMY_PLAYBACK] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
 static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
@@ -222,7 +223,8 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
     {RECOMP_PC_UNLOCKS, RECOMP_PC_CPU_COSTUMES, RECOMP_PC_FREE_CAMERA, RECOMP_PC_KO_REPLAY, RECOMP_PC_INTRO,
      RECOMP_PC_DEDICATION, RECOMP_PC_REMEMBER_PICKS, RECOMP_PC_STAGE_SELECT, RECOMP_PC_VERSUS_CPU, IMPORT_ROW_PC},
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_NETPLAY_STATS, RECOMP_PC_FRAME_DATA,
-     RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_NETPLAY_DELAY, RECOMP_PC_TEXT_CHAT, RECOMP_PC_SPARRING_DUMMY, -1, -1},
+     RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_NETPLAY_DELAY, RECOMP_PC_TEXT_CHAT, RECOMP_PC_SPARRING_DUMMY,
+     RECOMP_PC_DUMMY_PLAYBACK, -1},
     {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, REBIND_ROW_PC, SHORTCUTS_ROW_PC,
      -1, -1, -1},
     {SHORTCUT_PC, SHORTCUT_PC + 1, SHORTCUT_PC + 2, SHORTCUT_PC + 3, SHORTCUT_PC + 4, SHORTCUT_PC + 5,
@@ -240,7 +242,7 @@ static bool live[PC_ROWS], after_online[PC_ROWS];
    row shows when it has no name, and the selected setting's help line, which
    format_setting_help writes into a guest buffer. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + RECOMP_PC_CHAT_VOLUMES + 1,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + RECOMP_PC_CHAT_VOLUMES + 1 + 2,
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,

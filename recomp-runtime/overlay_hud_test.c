@@ -147,6 +147,15 @@ int main(void)
         !recomp_overlay_hud_take_all_at(&all, 2000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0) &&
         !all.stage_variant.visible);
     recomp_overlay_hud_publish_stage_variant(NULL);
+
+    RecompOverlaySparringRecord record = {true, RECOMP_OVERLAY_SPARRING_RECORDING, "REC 2.4s / 10.0s"};
+    recomp_overlay_hud_publish_sparring_record_at(&record, 2000.0);
+    expect("sparring record round-trips", recomp_overlay_hud_take_all_at(&all, 2100.0) &&
+        all.sparring_record.visible && all.sparring_record.state == RECOMP_OVERLAY_SPARRING_RECORDING &&
+        strcmp(all.sparring_record.label, "REC 2.4s / 10.0s") == 0);
+    expect("stale sparring record expires",
+        !recomp_overlay_hud_take_all_at(&all, 2000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0));
+    recomp_overlay_hud_publish_sparring_record(NULL);
     expect("clearing stage variant hides overlay", !recomp_overlay_hud_any_visible());
 
     /* The netplay notice and the toast show whether or not the HUDs are hidden. */

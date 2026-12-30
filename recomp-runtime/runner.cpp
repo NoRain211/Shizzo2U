@@ -43,6 +43,7 @@
 #include "language_settings.h"
 #include "select_memory.h"
 #include "sparring_dummy.h"
+#include "sparring_record.h"
 #include "stage_variant_hud.h"
 #include "vs_cpu.h"
 #include "button_config.h"
@@ -146,10 +147,15 @@ static void filterHostPad(std::uint32_t port, RecompInputGamepad *gamepad, bool 
     quitPrompt(port, sampled ? gamepad : nullptr);
     if (!sampled) {
         recomp_live_tv_filter_pad(port, nullptr, 0u);
+        recomp_sparring_record_filter_pad(port, nullptr);
         recomp_rebind_release(port); // an unplugged pad cannot let go of a button
         return;
     }
-    if (recomp_quit_prompt_open()) return;
+    if (recomp_quit_prompt_open()) {
+        recomp_sparring_record_filter_pad(port, nullptr); // the held Back was the prompt's
+        return;
+    }
+    recomp_sparring_record_filter_pad(port, gamepad);
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     recomp_live_tv_filter_pad(port, gamepad, static_cast<std::uint64_t>(now));
@@ -308,6 +314,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         break;
     case RECOMP_PC_TEXT_CHAT: recomp_live_chat_set_placement(choice); break;
     case RECOMP_PC_SPARRING_DUMMY: recomp_sparring_dummy_set_enabled(choice == 1u); break;
+    case RECOMP_PC_DUMMY_PLAYBACK: recomp_sparring_record_set_loop(choice == 1u); break;
     case RECOMP_PC_STAGE_SELECT: applyStageSelect(choice); break;
     case RECOMP_PC_VERSUS_CPU: recomp_vs_cpu_set_level(choice); break;
     case RECOMP_PC_DISPLAY_MODE: recomp_d3d_presenter_set_display_mode(choice); break;
@@ -474,6 +481,7 @@ static void installPcSettings(bool online)
     recomp_select_memory_set_enabled(choices[RECOMP_PC_REMEMBER_PICKS] == 1u);
     recomp_sparring_dummy_set_online(online);
     recomp_sparring_dummy_set_enabled(choices[RECOMP_PC_SPARRING_DUMMY] == 1u);
+    recomp_sparring_record_set_loop(choices[RECOMP_PC_DUMMY_PLAYBACK] == 1u);
     recomp_vs_cpu_set_online(online);
     recomp_vs_cpu_set_level(choices[RECOMP_PC_VERSUS_CPU]);
     applyStageSelect(choices[RECOMP_PC_STAGE_SELECT]);
@@ -788,6 +796,7 @@ static void onSwap(std::uint32_t frame)
     recomp_live_chat_frame();
     recomp_host_notice_frame(voice_now);
     recomp_stage_variant_hud_on_frame();
+    recomp_sparring_record_frame(padRebindActive() && !recomp_synctest_enabled());
     recomp_overlay_stage_select_on_frame();
     updateButtonPrompts(true);
     if (!cardPending) return;

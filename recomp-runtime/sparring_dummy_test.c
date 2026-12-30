@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sparring_dummy.h"
 #include "kernel_abi.h"
+#include "sparring_record.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,12 @@ static RecompFunction stick_bits, popup_update;
 
 bool recomp_vs_cpu_active(void) { return vs_cpu; }
 bool recomp_game_in_fight(void) { return in_fight; }
+bool recomp_game_in_active_fight(void) { return in_fight; }
+bool recomp_sparring_record_step(uint8_t *player, uint8_t *lent)
+{
+    (void)player, (void)lent;
+    return false; /* sparring_record_test.c covers the rest */
+}
 
 static void expect(const char *name, bool ok)
 {

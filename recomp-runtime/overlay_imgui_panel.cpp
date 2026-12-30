@@ -846,6 +846,28 @@ void drawStageVariantPill(ImDrawList *dl, const RecompOverlayImgui &state,
     }
 }
 
+void drawSparringRecordPill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlaySparringRecord &record, const RecompOverlayHudLayout &layout)
+{
+    if (!record.visible || !layout.hud.valid) return;
+    ImFont *font = state.font_body != nullptr ? state.font_body : ImGui::GetFont();
+    if (font == nullptr) return;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float text_sz = std::clamp(13.0f * s, 8.5f, 44.0f);
+    const float pad_x = 11.0f, pad_y = 5.0f;
+    const float w = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, record.label).x + pad_x * 2.0f * s;
+    if (w > layout.hud.width() - 4.0f) return;
+    /* Under Sparring's info bar, or under the Frame Meter that docks there. */
+    const float y = layout.meter.valid ? layout.meter.y1 + 6.0f * s
+                                       : layout.hud.y0 + layout.hud.height() * (80.0f / 480.0f);
+    const ImU32 col = record.state == RECOMP_OVERLAY_SPARRING_RECORDING ? IM_COL32(255, 96, 96, 255)
+        : record.state == RECOMP_OVERLAY_SPARRING_PLAYING ? IM_COL32(120, 230, 140, 255)
+        : IM_COL32(235, 242, 250, 255);
+    recomp_overlay_hud_draw_pill(dl, font, text_sz,
+        ImVec2(std::floor((layout.hud.x0 + layout.hud.x1 - w) * 0.5f), std::floor(y)),
+        record.label, s, kBgCol, col, col, pad_x, pad_y, 7.0f);
+}
+
 void drawRandomHintPill(ImDrawList *dl, const RecompOverlayImgui &state,
     const RecompOverlayRandomHint &rh, const RecompOverlayHudLayout &layout)
 {
@@ -1184,6 +1206,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         recomp_overlay_hud_draw_desync_banner(dl, state, hud.netplay.banner, layout);
         drawStageVariantPill(dl, state, hud.stage_variant, layout);
         drawRandomHintPill(dl, state, hud.random_hint, layout);
+        drawSparringRecordPill(dl, state, hud.sparring_record, layout);
     }
 
     if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {

@@ -613,6 +613,26 @@ int main()
     }
     recomp_overlay_hud_publish_random_hint_at(nullptr, 0.0);
 
+    /* The Sparring record pill sits under the Frame Meter when that shows. */
+    RecompOverlaySparringRecord record{true, RECOMP_OVERLAY_SPARRING_PLAYING, "PLAY 1.2s / 3.5s [LOOP]"};
+    recomp_overlay_hud_publish_sparring_record(&record);
+    {
+        const RecompOverlayHudLayout normal = recomp_overlay_hud_compute_layout(
+            1920.0f, 1080.0f, 16.0f / 9.0f, false, false, false, false);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f,
+            &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("sparring record pill draws", dd != nullptr && dd->TotalVtxCount > 20);
+        bool below_bar = true;
+        for (int i = 0; dd != nullptr && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                below_bar = below_bar && v.pos.y >= normal.hud.y0 + normal.hud.height() * (79.0f / 480.0f) &&
+                    v.pos.y <= normal.hud.y0 + normal.hud.height() * 0.25f;
+        expect("sparring record pill clears the info bar", below_bar);
+        expect("sparring record pill skipped on a narrow HUD", recomp_overlay_imgui_render(state, 64u, 480u,
+            64.0f / 480.0f, &empty_text, stubInvalidateFonts, stubNewFrame, nullptr) == nullptr);
+    }
+    recomp_overlay_hud_publish_sparring_record(nullptr);
+
 
     /* Shattered Glass Stage Select (23 stages + variant pills + online countdown) */
     RecompOverlayStageSelect ss{};

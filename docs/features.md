@@ -360,6 +360,22 @@ and never alter match outcomes.
   (usually controller 2) takes over as soon as play resumes. Switch back to
   **CPU** at any time. With no free controller, the CPU takes over. The first
   player still picks both fighters, including on return to character select.
+- **Dummy record and playback (offline Sparring).** Press **F9**, or hold
+  **Back** and tap **LB**, to record: your controller moves the dummy and your
+  own fighter stands still. Press again to stop; a recording stops by itself
+  after 10 seconds (600 frames). Press **F2**, or hold **Back** and tap **RB**,
+  to play it back on the dummy while you fight; press again to stop. Pressing
+  play while recording saves and plays at once. **Dummy Playback** (`Once` /
+  `Loop`) in **PC Settings > HUD** or **Quick Settings > HUD** sets whether it
+  repeats. One controller or the keyboard is enough, and it takes the dummy
+  over from both **CPU** and **2P** until it ends. A pill shows `REC`, `PLAY`
+  or `SAVED` with the time.
+  - The recording keeps your exact inputs, so left and right are the same on
+    screen: it does not mirror if the fighters swap sides.
+  - Pausing freezes a recording or playback. Leaving the fight (character
+    select, menus or DOA ONLINE) erases it; it is never saved to disk.
+  - **Back** alone still resets both fighters' positions, as in the original
+    game, but when you let go of it instead of when you press it.
 - **Fight HUD (`Original` / `Damage` / `Stun Meter` / `Both`).** Outside
   Sparring (and online), displays combo damage under the hit counter and/or
   darkens remaining critical-stun threshold on the life bar, matching
@@ -618,6 +634,7 @@ profile).
 | | Input Delay | Auto, 0 F–8 F | Next match |
 | | Text Chat | Left, Stretch, Float, Off | Immediately |
 | | Sparring Dummy | CPU, 2P | Immediately |
+| | Dummy Playback | Once, Loop | Immediately |
 | **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
 | | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |
@@ -775,6 +792,8 @@ applies outside fights.
 | **P** | Freeze / resume scene (offline fights, when free camera is enabled) |
 | **F12** | Save clean PNG screenshot (works with free camera off too) |
 | **F4** / **F5** | Cycle Frame Data side (`1/3`, `2/3`, `3/3`) / freeze or release snapshot |
+| **F9** or **Back + LB** | Record the Sparring dummy / stop (offline Sparring fights) |
+| **F2** or **Back + RB** | Play the recorded dummy / stop (offline Sparring fights) |
 | **F7** | Mute / unmute voice chat microphone |
 | **T** / **F8** | Type Live session text chat / hide or show chat overlay |
 | Hold **Back** (2 s) | Offline quit-to-desktop prompt (**A** quits, **B** cancels) |
@@ -858,7 +877,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |
 | DOAXBV swimsuits | Six shared fighters (and Christie when present) draw all 328 suits each as a host overlay on Direct3D 11 and SDL_GPU; see [swimsuits](doaxbv-swimsuits.md) |
 | Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate and tightened near clip verified in tests/disassembly |
-| Frame Data, Frame Meter, Hold Feedback, Remember Picks, Sparring Dummy, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
+| Frame Data, Frame Meter, Hold Feedback, Remember Picks, Sparring Dummy, dummy record and playback, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
 | Online play (DOA ONLINE & rollback) | Players have played matches over the internet. Formally verified only with multiple runners on one machine: Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating. Cross-machine and cross-platform play, friends, invites and rankings have no formal multi-machine verification ([Xbox Live](xbox-live.md)) |
 | DOA TV, Voice Chat (Opus + XHV) & Session Text Chat | Verified in unit tests (spectating also on one machine); no formal multi-machine verification yet |
 | DOA1 Ultimate | Builds from the same disc; a Live match and rematch verified between two scripted runners on one machine; offline modes not systematically verified |
