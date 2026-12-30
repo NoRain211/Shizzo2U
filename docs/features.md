@@ -280,11 +280,12 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
     `shattered` (a glass-shard grid, offline) overrides the setting for a run;
     in `shattered`, **Up / Down** move between stages, **Y** cycles variants and
     **X** jumps to **Random**.
-  - **All stages in Tag and Team Battle:** Every stage (all 21 regular stages
-    plus **The Miyama**) is selectable in offline and online Tag and Team
-    Battle, and included in Tag / Team Battle rematch rotations, Random draws,
-    Tag Time Attack, and Team Battle five-bout courses (Survival keeps its
-    fixed arena).
+  - **All stages in Tag, Team Battle and Survival:** Every stage (all 21 regular
+    stages plus **The Miyama**) is selectable in offline and online Tag and Team
+    Battle, in offline Single and Tag Survival (with items, spawns, ambient SFX,
+    and multi-tier drops), and included in Tag / Team Battle rematch rotations,
+    Random draws, Tag Time Attack, and Team Battle five-bout courses (online
+    Survival keeps its fixed arena).
   - **Tengu's stage (The Miyama)** is selectable before **Random** in every
     mode. Press **Up / Down** on it to cycle its four working stage variants.
   - **Stage variant and weather cycling:** Press **Up / Down** on **The Aerial

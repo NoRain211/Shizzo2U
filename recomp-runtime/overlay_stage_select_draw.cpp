@@ -106,11 +106,11 @@ const StageMeta &stageMetaFor(uint8_t entry_id)
 const char *modeSubtitle(const RecompOverlayStageSelect &state)
 {
     if (state.online) return state.tag_list ? "ONLINE  \xC2\xB7  TAG BATTLE" : "ONLINE  \xC2\xB7  VERSUS";
+    if (state.game_mode == 6u) return state.tag_list ? "TAG SURVIVAL" : "SURVIVAL";
     if (state.tag_list) return state.game_mode == 8u ? "TEAM BATTLE" : "TAG BATTLE";
     switch (state.game_mode) {
     case 5u: return "VERSUS";
-    case 6u: return "SPARRING";
-    case 7u: return "WATCH";
+    case 11u: return "WATCH";
     default: return "SELECT ARENA";
     }
 }

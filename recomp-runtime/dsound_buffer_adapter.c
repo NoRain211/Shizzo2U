@@ -11,6 +11,7 @@
 #include "xapi_time_adapter.h"
 #include "kernel_abi.h"
 #include "stop_report.h"
+#include "xbox_memory_layout.h"
 
 #include <limits.h>
 #include <math.h>
@@ -360,6 +361,7 @@ void recomp_dsound_buffer_hit_voice_hints(int32_t *volume_db, float *wet_send, b
 
 static uint32_t canonical(uint32_t address)
 {
+    if (xbox_survival_items(address)) return address;
     uint32_t window = address & ~(RECOMP_XBOX_RAM_SIZE - 1u);
     return window == 0u || window == RECOMP_XBOX_CACHED_ALIAS ||
         window == RECOMP_XBOX_PHYSICAL_ALIAS ? address & (RECOMP_XBOX_RAM_SIZE - 1u) : UINT32_MAX;
@@ -401,6 +403,10 @@ bool recomp_dsound_buffer_music_mute_status(int32_t *volume_out)
 
 static uint8_t *span(uint32_t address, uint32_t size)
 {
+    if (xbox_survival_items(address)) {
+        return size <= XBOX_SURVIVAL_ITEMS_BASE + XBOX_SURVIVAL_ITEMS_SIZE - address
+            ? recomp_memory(address, size) : NULL;
+    }
     uint32_t offset = canonical(address);
     return address && offset < RECOMP_XBOX_RAM_SIZE && size <= RECOMP_XBOX_RAM_SIZE - offset
         ? recomp_memory(address, size) : NULL;

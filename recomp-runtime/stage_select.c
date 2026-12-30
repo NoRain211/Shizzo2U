@@ -782,7 +782,10 @@ enum {
     STAGE_PARTNER_COUNT = 70u,
     TIME_ATTACK_POOL = 0x00692ba4u,
     BATTLE_PLAYERS = 0x008783a8u,
+    STAGE_SLOT = 0x008783a9u,
     BATTLE_MODE = 0x0087cfa0u,
+    STAGE_IDS = 0x0087cfa4u,
+    REMATCH_FLAG = 0x0087d48du,
     OPPONENT_INDEX = 0x008783ecu,
     NEW_COURSE = 0x008a3924u,
     INITIAL_STAGE = 0x008a3a16u,
@@ -905,6 +908,25 @@ static uint8_t advance_rotation(uint32_t address)
 
 static void stage_pick_next(void)
 {
+    const uint8_t mode = guest_byte(BATTLE_MODE);
+    const uint8_t players = guest_byte(BATTLE_PLAYERS);
+    if (mode == 6u && players == 0u && !frontend_online_select_enabled()) {
+        uint32_t stage;
+        if (guest_byte(REMATCH_FLAG) == 1u) {
+            if (guest_byte(STAGE_SELECTION_RANDOM) != 0u) {
+                recomp_runtime.registers.eax = ROTATION_COUNT + 1u;
+                const uint32_t pick = kernel_call_lifted(sub_000C4410, NULL, 0u);
+                stage = rotation_stage((uint8_t)(pick % (ROTATION_COUNT + 1u)));
+            } else {
+                const uint8_t initial = guest_byte(INITIAL_STAGE);
+                stage = initial < 0x80u ? initial : guest_byte(STAGE_IDS + guest_byte(STAGE_SLOT));
+            }
+        } else {
+            stage = guest_byte(STAGE_IDS + guest_byte(STAGE_SLOT));
+        }
+        kernel_return(0u, stage);
+        return;
+    }
     uint8_t *pending = recomp_memory(MODE_PENDING_ADDRESS, 1u);
     uint8_t *drawn = recomp_memory(MODE_DRAWN_ADDRESS, 1u);
     uint8_t *index = recomp_memory(ROTATION_INDEX, 1u);

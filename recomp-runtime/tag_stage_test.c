@@ -38,7 +38,12 @@ static uint32_t call(uint32_t address, uint32_t a, uint32_t b)
     return recomp_runtime.registers.eax;
 }
 
-static uint32_t stage24_actor_calls, stage57_actor_calls;
+static uint32_t stage24_actor_calls, stage57_actor_calls, survival_shift_calls;
+
+void recomp_survival_stage_on_tier_shift(void)
+{
+    ++survival_shift_calls;
+}
 
 void sub_001747F0(void)
 {
@@ -173,6 +178,11 @@ static int test_loading(void)
     CHECK(call(0x21f220u, 0u, 0u) == 0u && stage57_actor_calls == 0u);
     CHECK(*recomp_memory_u32(0x8a8c78u) == 0x21u && memory[0x8a8c7cu] == 1u);
     memory[0x87d49d] = 0u;
+    memory[0x87cfa0] = 6u;
+    CHECK(call(0xc5650u, 24u, 0u) == 0u && reserve_character == 7u);
+    CHECK(call(0x1747f0u, 0u, 0u) == 0u && stage24_actor_calls == 0u);
+    CHECK(call(0x21f220u, 0u, 0u) == 0u && stage57_actor_calls == 0u);
+    CHECK(*recomp_memory_u32(0x8a8c78u) == 0x21u && memory[0x8a8c7cu] == 1u);
     memory[0x87cfa0] = 8u;
     CHECK(call(0xc5650u, 24u, 0u) == 0u && reserve_character == 7u);
     CHECK(call(0x1747f0u, 0u, 0u) == 0u && stage24_actor_calls == 0u);
@@ -193,6 +203,9 @@ static int test_loading(void)
     CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
     memory[0x87cfa0] = 7u;
     CHECK(call(0xc5d40u, 1u, 0u) == 0x1234u);
+    memory[0x87cfa0] = 6u;
+    CHECK(call(0xc5d40u, 1u, 0x2000u) == XBOX_STAGE_SCRATCH_BASE);
+    CHECK(*recomp_memory_u32(0x2000u) == XBOX_STAGE_SCRATCH_SIZE);
     memory[0x87cfa0] = 8u;
     CHECK(call(0xc5d40u, 1u, 0x2000u) == XBOX_STAGE_SCRATCH_BASE);
     CHECK(*recomp_memory_u32(0x2000u) == XBOX_STAGE_SCRATCH_SIZE);
@@ -238,6 +251,8 @@ static int test_tag_entry(void)
     memory[0x87d49d] = 0u;
     memory[0x87cfa0] = 5u;
     CHECK(tag_entry(0u) == 0u);
+    memory[0x87cfa0] = 6u;
+    CHECK(tag_entry(1u) == 1u);
     memory[0x87cfa0] = 8u;
     CHECK(tag_entry(1u) == 1u);
     memory[0x87d49d] = 1u;
@@ -248,8 +263,11 @@ static int test_tag_entry(void)
 
 static int test_shift(void)
 {
+    survival_shift_calls = 0u;
+    memory[0x87cfa0] = 5u;
     set_position(0x8a8c88u, 12, 5, 23);
     CHECK(call(0x102dc0u, 1u, 0u) == 11u);
+    CHECK(survival_shift_calls == 0u);
     CHECK(at(0x8a8c88u, 12, 5, 23));
     *recomp_memory_u32(0x8a8c78u) = 1u;
     set_position(0x87ae34u, 10, 4, 20);
@@ -258,7 +276,10 @@ static int test_shift(void)
     memcpy(memory + 0xe65f68u + 0x4000u * 4u, &one, 4u);
     memory[0x8a9464] = 2u;
     set_position(0x8a9454u, 9, 4, 20);
+    memory[0x87cfa0] = 6u;
     CHECK(call(0x102dc0u, 0u, 0u) == 11u);
+    CHECK(survival_shift_calls == 1u);
+    memory[0x87cfa0] = 5u;
     CHECK(at(0x8a8c88u, 7, -7, 4) && at(0x8a9454u, 4, -8, 7));
     CHECK(*recomp_memory_u16(0x8a8cb2u) == 0x4000u && *recomp_memory_u16(0x8a9460u) == 0x4000u);
     set_position(0x87ae34u, 4, 0, 6);
