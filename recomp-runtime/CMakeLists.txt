@@ -996,7 +996,8 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 # WP4, rollback for Live fights: the stop bit, the fight-only hash ranges, the
 # player index and the fight hooks, over fake guest pages. netplay_session.cpp
 # and the game's own bodies are stubbed inside the test.
-add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c game_rollback_config.c guest_snapshot.c live_fight_test.c)
+add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c live_match_setup.c game_state.c game_rollback_config.c
+    guest_snapshot.c live_fight_test.c)
 if(NOT MSVC)
     target_link_libraries(recomp_live_fight_test PRIVATE m)
 endif()
@@ -1649,7 +1650,7 @@ if(RECOMP_PROGRAM_DIR)
         live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c quit_prompt.c
-        host_diagnostics.cpp live_fight.c live_fight_rules.c)
+        host_diagnostics.cpp live_fight.c live_fight_rules.c live_match_setup.c)
     set(_netplay_build_source "${CMAKE_CURRENT_BINARY_DIR}/recomp_netplay_build.c")
     recomp_add_netplay_build(
         TARGET recomp_netplay_build_gen

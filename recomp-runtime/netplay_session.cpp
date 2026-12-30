@@ -734,8 +734,8 @@ static void clearSessionPads()
 static void logSeedInputs(const char *when, const RecompLiveSeedInputs &in)
 {
     std::fprintf(stderr, "recomp live: RNG seed inputs %s (session frame %u): key %08x %08x, token %08x, "
-        "batch %u, match seq %08x\n", when, rollback.cur.session.frame, in.key0, in.key1, in.token, in.batch,
-        in.match_seq);
+        "batch %u, match seq %08x, match setup %08x\n", when, rollback.cur.session.frame, in.key0, in.key1, in.token, in.batch,
+        in.match_seq, in.setup);
 }
 
 static void printSpans(const std::uint64_t (&spans)[RECOMP_NETPLAY_SPANS])
@@ -785,10 +785,11 @@ static void startLiveSession(std::uint32_t swap)
     clearSessionPads();
     /* The game's own lockstep ran until the handshake returned, for a batch count each
        side reached on its own; the RNG reseed adds it from batch 10 on (live_fight.c).
-       The session id uses only the four inputs both sides already agree on here. */
+       The session id uses only the inputs both sides already agree on here, and the hash of the
+       fight each loaded: two different fights never exchange a pad, so neither runs frame 0. */
     const RecompLiveSeedInputs seed = recomp_live_seed_inputs();
     logSeedInputs("at session start, before the batch is zeroed", seed);
-    rollback.net.session_id = recomp_netplay_session_id(seed.key0, seed.key1, seed.token, seed.match_seq);
+    rollback.net.session_id = recomp_netplay_session_id(seed.key0, seed.key1, seed.token, seed.match_seq, seed.setup);
     rollback.net.local_budget = static_cast<std::uint8_t>(hiddenBudget());
     recomp_live_reset_lockstep_batch();
     if (host.guestRam != nullptr) logSessionStartSpans();

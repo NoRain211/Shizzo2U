@@ -311,6 +311,45 @@ rerun frames so rewinding an open Friends or Players overlay does not resend
 duplicate backend requests. Loopback keeps its own order (its generated peer on
 port 0, the local port 1 empty).
 
+### Agreed match setup
+
+Each console works out both fighters for itself, from selection bytes that
+spectating, Story and the demos also write. In #781 a former spectator held
+costume 0 for its own fighter and the opponent held 80. `battle_start_fight`
+(`0xce050`) writes the side records back from the fighters it loaded, so by the
+round start a different costume byte is a different model, and copying either
+byte over the other would only hide it. So the two agree before either loads
+(`live_match_setup.c`), in a hook on `battle_online_start_sync` (`0xd0cf0`), the first call
+`battle_start_fight` makes online:
+
+- Each player's own side is what that player's runner says it is: one fighter
+  in a Single match or a two-player Team Battle, two in a Tag match. The lower
+  virtual address says the stage. Rounds, time and life already come from the
+  session's own settings.
+- The message is content kind 6, with its own version byte, over the same
+  datagram as the costume lists. It carries a nonce that is new for each fight
+  and echoes the other side's, so a late message of the last fight cannot settle
+  this one. It goes again every 50 ms, while frames run, and a side that is done
+  keeps answering.
+- A side whose bytes differ from the agreed setup logs `match setup here
+  differed` and rewrites its side records, lists, rosters and the header its
+  spectators load from. A side that already agrees writes nothing.
+- The wait ends when the game loses the match, or after 15 s without an answer.
+  The game's own picks then stay.
+
+The hash of the setup each side holds as the session starts is part of the
+rollback session id. If the two still differ, neither accepts the other's pads,
+so frame 0 never runs and the session ends as a timeout. The `RNG seed inputs`
+log line has the hash on both sides.
+
+Survival and larger Team Battles skip this: they have no rollback session, and
+their members can be more than two players. The round start then clears the list
+places a fight does not use, in Tag matches too.
+
+This is tested over synthetic guest RAM only (`live_fight_test.c`). It has not
+been played on two runners yet, and which code first writes the wrong pick in
+#781 is still not known.
+
 ## Netplay stats
 
 PC SETTINGS' **Netplay Stats** row, off by default, renders a native-resolution
@@ -370,7 +409,7 @@ repeated pads compress tightly and the next packet covers a lost one without
 resends. Packets from any address other than the
 configured peer are dropped, and a malformed packet changes nothing. The
 session id is a hash of the values that seed the match's RNG, which both sides
-hold (`recomp_netplay_session_id`). Every session packet carries it, so a late
+hold, and of the agreed match setup (`recomp_netplay_session_id`). Every session packet carries it, so a late
 packet of the last match cannot end or feed the next one. A runner of another
 version is refused before a match, by the build digest.
 

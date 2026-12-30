@@ -48,6 +48,7 @@ typedef struct RecompLiveSeedInputs {
     uint32_t token;      /* the lockstep token, 0xf09b88 */
     uint32_t batch;      /* g_lockstep_batch, 0xf0a560 */
     uint32_t match_seq;  /* g_online_match_seq, 0xf19a57 (read as an unaligned word) */
+    uint32_t setup;      /* not a seed: the hash of the fight's setup (live_match_setup.h), for the session id */
 } RecompLiveSeedInputs;
 /* netplay_session.cpp -> live_fight.c: the seed's inputs as guest RAM holds them now. */
 RecompLiveSeedInputs recomp_live_seed_inputs(void);

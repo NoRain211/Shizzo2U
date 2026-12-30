@@ -36,11 +36,11 @@ static void get_pad(const uint8_t *in, RecompInputGamepad *pad)
    budget byte. */
 enum { NETPLAY_VERSION = 3u };
 
-uint32_t recomp_netplay_session_id(uint32_t key0, uint32_t key1, uint32_t token, uint32_t match_seq)
+uint32_t recomp_netplay_session_id(uint32_t key0, uint32_t key1, uint32_t token, uint32_t match_seq, uint32_t setup)
 {
-    const uint32_t words[4] = {key0, key1, token, match_seq};
+    const uint32_t words[5] = {key0, key1, token, match_seq, setup};
     uint32_t h = 2166136261u;
-    for (unsigned i = 0u; i < 4u; ++i) {
+    for (unsigned i = 0u; i < 5u; ++i) {
         for (unsigned b = 0u; b < 4u; ++b) {
             h ^= (words[i] >> (8u * b)) & 0xffu;
             h *= 16777619u;

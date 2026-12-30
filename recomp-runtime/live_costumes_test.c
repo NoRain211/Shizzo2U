@@ -7,6 +7,7 @@
 #include "extra_costumes.h"
 #include "game_state.h"
 #include "live_chat.h"
+#include "live_match_setup.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
@@ -43,6 +44,7 @@ static uint32_t my_revision;
 static unsigned stale_helds;
 
 bool recomp_live_rollback_active(void) { return rollback_active; }
+void recomp_live_match_setup_receive(uint32_t from, const uint8_t *data, size_t size) { (void)from; (void)data; (void)size; }
 
 /* The game's end of a fight, for a host that watches none of it. */
 static bool awaits_fight, players_leaving;

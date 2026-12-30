@@ -260,12 +260,13 @@ int main(void)
     {
         static RecompRollbackSession src, dst;
         static RecompNetplay src_net, dst_net;
-        const uint32_t id1 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u);
-        const uint32_t id2 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 1u);
+        const uint32_t id1 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u, 5u);
+        const uint32_t id2 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 1u, 5u);
         check("session id deterministic and distinct per match",
-            id1 == recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u) && id1 != id2 &&
-            id1 != recomp_netplay_session_id(0x11111112u, 0x22222222u, 0x33333333u, 0u) &&
-            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333334u, 0u));
+            id1 == recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u, 5u) && id1 != id2 &&
+            id1 != recomp_netplay_session_id(0x11111112u, 0x22222222u, 0x33333333u, 0u, 5u) &&
+            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333334u, 0u, 5u) &&
+            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u, 6u));
 
         recomp_rollback_init(&src, 0u);
         recomp_rollback_init(&dst, 0u);

@@ -376,7 +376,7 @@ struct Peer {
     std::uint32_t activeSessionId() const
     {
         return customSessionId ? net.session_id
-            : recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token, seedInputs.match_seq);
+            : recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token, seedInputs.match_seq, seedInputs.setup);
     }
     // Makes the other player's pads for frames [0, count) known.
     void know(std::uint32_t count)
@@ -1738,7 +1738,7 @@ static void testPeerEndedWritesDump()
     collectDumps();
     seedInputs = {0x11223344u, 0x55667788u, 0xaabbccddu, 42u, 7u};
     const std::uint32_t expectedId =
-        recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token, seedInputs.match_seq);
+        recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token, seedInputs.match_seq, seedInputs.setup);
     pairLocal = 0x0300000au; // 10.0.0.3 against 10.0.0.2: player 1
     peer.know(60u);
     peer.send();
@@ -2579,16 +2579,20 @@ static void testSessionIdFiltersStalePackets()
     resetWorld();
     seedInputs = {0x11223344u, 0x55667788u, 0xaabbccddu, 42u /* per-side batch ignored */, 7u};
     const std::uint32_t expectedId =
-        recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token, seedInputs.match_seq);
+        recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token, seedInputs.match_seq, seedInputs.setup);
     // Stale packets from another match sit in the inbox when the session starts.
     peer.customSessionId = true;
-    peer.net.session_id = expectedId ^ 1u;
+    // So do one whose console loaded another fight: this side never runs frame 0 with it.
+    peer.net.session_id = recomp_netplay_session_id(seedInputs.key0, seedInputs.key1, seedInputs.token,
+        seedInputs.match_seq, seedInputs.setup ^ 1u);
+    CHECK(peer.net.session_id != expectedId);
     peer.know(10u);
     peer.send();
     peer.goodbye(GOODBYE_MAGIC);
     peer.goodbye(ENDED_MAGIC, 1u + RECOMP_LIVE_END_REWIND);
     // Honest peer arrives during the wait with the matching session id.
     arrival = [] {
+        CHECK(recomp_live_rollback_frame() == 0u && !boundNet->peer_seen);
         peer.customSessionId = false;
         peer.know(60u);
         peer.send();

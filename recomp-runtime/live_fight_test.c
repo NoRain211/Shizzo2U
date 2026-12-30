@@ -8,7 +8,10 @@
 #include "kernel_abi.h"
 #include "live_fight.h"
 #include "live_fight_rules.h"
+#include "live_match_setup.h"
 #include "live_session.h"
+#include "live_transport.h"
+#include "netplay_wire.h"
 #include "runtime.h"
 
 #include <math.h>
@@ -50,6 +53,8 @@ static uint32_t video_mode_flags;
 static uint8_t side_setup[2];
 /* 0x8504ec: g_fighter_render_options. */
 static uint32_t fighter_render_options;
+/* 0x855bf4: g_player_picks, and 0x8a3b00: a Team Battle's next pair is on. */
+static uint8_t player_picks[14], match_continues;
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -62,6 +67,8 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
+    if (address >= 0x00855bf4u && address + width <= 0x00855c02u) return player_picks + (address - 0x00855bf4u);
+    if (address == 0x008a3b00u && width == 1u) return &match_continues;
     if (address >= 0x008a3a00u && address + width <= 0x008a3d00u) return match_ram + (address - 0x008a3a00u);
     if (address == 0x008504ecu && width == 4u) return (uint8_t *)&fighter_render_options;
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
@@ -160,6 +167,13 @@ void sub_000D1000(void)
     ++original_round_starts;
     recomp_runtime.registers.eax = round_start_eax;
 }
+static unsigned original_start_fights;
+void sub_000D0CF0(void)
+{
+    ++original_start_fights;
+    recomp_runtime.registers.esp += 4u;
+}
+static void setup_yield(void);
 void sub_00293980(void) { ++original_stop_calls; }
 void sub_00127A00(void)
 {
@@ -283,6 +297,7 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
     (void)saved_esp;
     (void)member;
     (void)line;
+    if (address == 0x000fa3d0u) setup_yield(); /* task_yield */
     if (address == 0x002936a0u) { /* online_lockstep_reset, which restores the next start's shape */
         ++lockstep_resets;
         *recomp_memory_u32(0x00f0a734u) = 3u;
@@ -1577,6 +1592,9 @@ static void test_round_start(void)
         {0x0087d108u, 0x0087d208u}, {0x0087d238u, 0x0087d23au}, {0x0087d23bu, 0x0087d23cu},
         {0x0087d25cu, 0x0087d260u}, {0x0087d320u, 0x0087d35cu}, {0x0087d3d0u, 0x0087d3ecu},
         {0x0087d408u, 0x0087d480u}, {0x0087d4e0u, 0x0087d560u},
+        /* 0xa5 at 0x87d49d is a Tag match: places 2..6 of each side's lists */
+        {0x0087ae0eu, 0x0087ae13u}, {0x0087ae15u, 0x0087ae1au}, {0x0087d24eu, 0x0087d253u},
+        {0x0087d255u, 0x0087d25au}, {0x0087d3bau, 0x0087d3bfu}, {0x0087d3c1u, 0x0087d3c6u},
     };
     memset(fight_ram, 0xa5, sizeof fight_ram);
     round_start_eax = 0u;
@@ -1668,7 +1686,7 @@ static void test_round_start(void)
     /* A Single match's fighter lists come out the same whichever bank slot each
        side is in: battle_start_fight wrote place active >> 1 and left an old
        value in the other. Places 0 and 1 take the side's own fighter, the rest
-       clear. A Tag match keeps both partners. */
+       clear. A Tag match keeps places 0 and 1, the fighter and the partner. */
     for (uint32_t tag = 0u; tag < 2u; ++tag) {
         for (uint32_t place = 0u; place < 2u; ++place) {
             memset(fight_ram, 0xa5, sizeof fight_ram);
@@ -1690,10 +1708,11 @@ static void test_round_start(void)
                 const uint32_t picks = 0x0087d3b8u + side * 7u;
                 for (uint32_t i = 0u; i < 7u; ++i) {
                     const bool own = tag != 0u ? i == place : i < 2u;
-                    const uint8_t other = tag != 0u ? 0xa5u : 0u;
+                    const uint8_t other = tag != 0u && i < 2u ? 0xa5u : 0u;
                     CHECK(fight_ram[chars + i - FIGHT_BASE] == (own ? 3u + side : other));
                     CHECK(fight_ram[costumes + i - FIGHT_BASE] == (own ? 6u + side : other));
-                    const uint8_t want_pick = tag != 0u ? 0xa5u : (i == 0u ? (uint8_t)(6u + side) : 0u);
+                    const uint8_t want_pick = tag != 0u ? (uint8_t)(own ? 6u + side : other)
+                        : i == 0u ? (uint8_t)(6u + side) : 0u;
                     CHECK(fight_ram[picks + i - FIGHT_BASE] == want_pick);
                 }
             }
@@ -1753,6 +1772,325 @@ static void test_round_start(void)
     recomp_runtime.registers.esp = 0x1004u;
 }
 
+/* --- the agreed match setup -------------------------------------------- */
+
+/* Two consoles in one fight, each with its own guest RAM. The one under test
+   runs the real hooks; the other's half of the exchange answers its yields. */
+enum { TAG_FIGHT = 1u, TEAM_FIGHT = 2u, SINGLE_FIGHT = 0u, FIGHT_KINDS = 3u };
+static uint32_t setup_ina[2];
+static RecompLiveSetupExchange opposite;
+static uint64_t clock_ms = 5000u;
+static unsigned setup_sends, setup_yields, drop_sends;
+static bool opposite_answers, lose_session;
+static uint8_t outbox[4][RECOMP_LIVE_SETUP_BYTES];
+static unsigned outbox_count;
+
+uint64_t netplay_now_ms(void) { return clock_ms; }
+bool recomp_live_transport_content_send(uint32_t virtual_ina, const uint8_t *data, size_t size)
+{
+    CHECK(virtual_ina == opposite.peer || opposite.peer == 0u || virtual_ina == setup_ina[opposite.side]);
+    CHECK(size == RECOMP_LIVE_SETUP_BYTES);
+    ++setup_sends;
+    if (drop_sends != 0u) {
+        --drop_sends;
+        return true;
+    }
+    if (outbox_count < 4u && size == RECOMP_LIVE_SETUP_BYTES) memcpy(outbox[outbox_count++], data, size);
+    return true;
+}
+
+static void deliver_setups(void)
+{
+    const unsigned count = outbox_count;
+    uint8_t sent[4][RECOMP_LIVE_SETUP_BYTES], answer[RECOMP_LIVE_SETUP_BYTES];
+    memcpy(sent, outbox, sizeof sent);
+    outbox_count = 0u;
+    if (!opposite_answers) return;
+    for (unsigned i = 0u; i < count; ++i) {
+        if (!recomp_live_setup_take(&opposite, opposite.peer, sent[i], sizeof sent[i])) continue;
+        recomp_live_setup_write(&opposite, answer);
+        recomp_live_match_setup_receive(setup_ina[opposite.side], answer, sizeof answer);
+    }
+}
+
+static void setup_yield(void)
+{
+    ++setup_yields;
+    clock_ms += 16u;
+    if (lose_session) *recomp_memory_u32(0x00f0a548u) |= 0x80000000u;
+    deliver_setups();
+}
+
+static void put_fight(uint32_t address, uint8_t value) { fight_ram[address - FIGHT_BASE] = value; }
+static uint8_t get_fight(uint32_t address) { return fight_ram[address - FIGHT_BASE]; }
+
+/* What both players picked: side, place, character and costume. */
+static const uint8_t true_picks[2][2][2] = {{{5u, 0u}, {3u, 2u}}, {{12u, 80u}, {7u, 1u}}};
+enum { TRUE_STAGE = 7u };
+
+/* One console as Character Select leaves it. A dirty one has a former spectator's, Story's or
+   demo's bytes: it read its opponent's costume, their partner and the stage
+   wrong, and holds old values wherever a Live fight leaves them. */
+static void set_up_console(unsigned self, unsigned kind, bool dirty)
+{
+    const uint64_t xuid[2] = {0x0009000000000001ull, 0x0009000000000002ull};
+    reset_guest();
+    memset(fight_ram, 0, sizeof fight_ram);
+    memset(player_picks, 0, sizeof player_picks);
+    match_continues = 0u;
+    side_setup[0] = side_setup[1] = 1u;
+    setup_ina[0] = ina(10u, 0u, 0u, 1u);
+    setup_ina[1] = ina(10u, 0u, 0u, 2u);
+    set_member(RECORD_A, xuid[0], setup_ina[0], self == 0u);
+    set_member(RECORD_B, xuid[1], setup_ina[1], self == 1u);
+    set_slots(RECORD_A, RECORD_B);
+    set_slot_count(2u);
+    const unsigned count = kind == TAG_FIGHT ? 2u : 1u;
+    const uint8_t old = (uint8_t)(0x11u + self);
+    if (dirty) {
+        for (uint32_t at = 0x00875c20u; at < 0x00877c20u; ++at) put_fight(at, old); /* a demo's bones */
+        for (uint32_t at = 0x008783f0u; at < 0x00879bf0u; ++at) put_fight(at, old);
+        for (uint32_t i = 0u; i < 14u; ++i) { /* Story's and Team Battle's lists */
+            put_fight(0x0087ae0cu + i, old);
+            put_fight(0x0087d24cu + i, old);
+            put_fight(0x0087d3b8u + i, old);
+            player_picks[i] = old;
+        }
+        for (uint32_t i = 0u; i < 28u; ++i) put_fight(0x0087d3d0u + i, old);
+        for (uint32_t i = 0u; i < 44u; ++i) put_fight(0x0087ad3cu + i, old);
+        for (uint32_t i = 0u; i < 7u; ++i) { /* battle_load_mode_settings clears the members' states */
+            put_fight(0x0087ad4bu + i, 0u);
+            put_fight(0x0087ad61u + i, 0u);
+        }
+        put_fight(0x00878398u, 1u);  /* two human pads, offline Tag */
+        put_fight(0x0087d0d4u, 7u);  /* the CPU level */
+        put_fight(0x0087d23au, self);
+        put_fight(0x0087d25cu, 43u); /* the KO replay's position */
+        put_fight(0x008783a9u, 1u);  /* the stage in the other slot */
+        put_fight(0x0087ae51u, 2u);  /* and fighter 0, with a watched one's bank left in 3 */
+        put_fight(0x0087ad76u, 1u);
+        put_fight(0x0087ad77u, 1u);
+    }
+    put_fight(0x0087cfa0u, kind == TEAM_FIGHT ? 8u : 5u);
+    put_fight(0x0087d49du, kind == TAG_FIGHT);
+    put_fight(0x0087aee5u, 1u);
+    put_fight(0x0087cfa4u + get_fight(0x008783a9u), dirty && self == 1u ? 9u : TRUE_STAGE);
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        for (uint32_t place = 0u; place < count; ++place) {
+            uint8_t character = true_picks[side][place][0], costume = true_picks[side][place][1];
+            if (dirty && side != self) { /* #781: 80 for 0, and a partner another fighter */
+                costume = place == 0u && costume == 0u ? 80u : 0u;
+                if (place == 1u) character = 1u;
+            }
+            put_fight(0x0087ae0cu + side * 7u + place, character);
+            put_fight(0x0087d24cu + side * 7u + place, costume);
+            put_fight(0x0087d3b8u + side * 7u + place, costume);
+            player_picks[side * 7u + place] = character;
+            if (place != 0u) continue;
+            put_fight(0x0087ae31u + side * 0x94u, character);
+            put_fight(0x0087ae32u + side * 0x94u, costume);
+            if (kind != TEAM_FIGHT) continue;
+            put_fight(0x0087ad3cu + side * 0x16u, 1u);
+            put_fight(0x0087ad3du + side * 0x16u, character);
+            put_fight(0x0087ad44u + side * 0x16u, costume);
+        }
+    }
+}
+
+/* This console through the start of a fight against the other's setup, up to frame 0. */
+static void start_fight(unsigned self, unsigned kind, bool dirty, bool other_dirty)
+{
+    RecompLiveMatchSetup theirs;
+    set_up_console(1u - self, kind, other_dirty);
+    recomp_live_match_setup_read(&theirs);
+    recomp_live_setup_begin(&opposite, setup_ina[1u - self], setup_ina[self], (uint8_t)(1u - self), 77u, &theirs);
+    set_up_console(self, kind, dirty);
+    outbox_count = setup_sends = setup_yields = 0u;
+    live_on = true;
+    session_active = false;
+    original_start_fights = 0u;
+    recomp_runtime.registers.esp = 0x1c00u;
+    const RecompFunction start = recomp_live_fight_lookup(0x000d0cf0u);
+    CHECK(start != NULL);
+    if (start == NULL) return;
+    start();
+    CHECK(original_start_fights == 1u && recomp_runtime.registers.esp == 0x1c04u);
+    deliver_setups(); /* the last answer arrives while this side loads */
+    /* battle_start_fight then loads them, and writes what it loaded to place slot >> 1. */
+    for (uint32_t side = 0u; side < 2u && kind != TAG_FIGHT; ++side) {
+        const uint32_t place = get_fight(0x0087ae51u + side * 0x94u) >> 1;
+        put_fight(0x0087ae0cu + side * 7u + place, get_fight(0x0087ae31u + side * 0x94u));
+        put_fight(0x0087d24cu + side * 7u + place, get_fight(0x0087ae32u + side * 0x94u));
+    }
+    round_start_eax = 0u;
+    recomp_runtime.registers.esp = 0x1c00u;
+    recomp_live_fight_lookup(0x000d1000u)();
+}
+
+/* The bytes of the fight block a desync check covers. */
+static bool same_checked_fight(const uint8_t *a, const uint8_t *b)
+{
+    const RecompRamRange *kept, *own;
+    size_t kept_count, own_count;
+    recomp_live_hash_spans(&kept, &kept_count, &own, &own_count);
+    bool same = true;
+    for (uint32_t at = 0x00875c10u; at < FIGHT_BASE + sizeof fight_ram; ++at) {
+        bool skip = false;
+        for (size_t i = 0u; i < own_count; ++i) skip |= at >= own[i].start && at < own[i].stop;
+        if (skip || a[at - FIGHT_BASE] == b[at - FIGHT_BASE]) continue;
+        fprintf(stderr, "live_fight_test: %08x: %02x and %02x\n", at, a[at - FIGHT_BASE], b[at - FIGHT_BASE]);
+        same = false;
+    }
+    return same;
+}
+
+/* A spectated fight, Story or a demo before a Live fight, on one side or on both: each kind of
+   fight starts from the same checked bytes on both, with the fighters their own players picked. */
+static void test_setup_dirty_history(void)
+{
+    static uint8_t first[sizeof fight_ram];
+    for (unsigned kind = 0u; kind < FIGHT_KINDS; ++kind)
+        for (unsigned dirt = 0u; dirt < 4u; ++dirt) {
+            const bool dirty[2] = {(dirt & 1u) != 0u, (dirt & 2u) != 0u};
+            uint32_t setups[2] = {0u, 0u}, raw[2];
+            opposite_answers = true;
+            for (unsigned self = 0u; self < 2u; ++self) {
+                set_up_console(self, kind, dirty[self]);
+                raw[self] = recomp_live_match_setup_hash();
+                drop_sends = self; /* one lost message is sent again */
+                start_fight(self, kind, dirty[self], dirty[1u - self]);
+                CHECK(setup_yields >= 1u && opposite.done);
+                for (uint32_t side = 0u; side < 2u; ++side) {
+                    const uint8_t *pick = true_picks[side][0];
+                    CHECK(get_fight(0x0087ae31u + side * 0x94u) == pick[0]);
+                    CHECK(get_fight(0x0087ae32u + side * 0x94u) == pick[1]);
+                    CHECK(get_fight(0x0087d3b8u + side * 7u) == pick[1]);
+                    if (kind == TEAM_FIGHT) CHECK(get_fight(0x0087ad44u + side * 0x16u) == pick[1]);
+                    if (kind != TAG_FIGHT) continue;
+                    CHECK(get_fight(0x0087ae0du + side * 7u) == true_picks[side][1][0]);
+                    CHECK(get_fight(0x0087d24du + side * 7u) == true_picks[side][1][1]);
+                }
+                CHECK(get_fight(0x0087cfa4u + get_fight(0x008783a9u)) == TRUE_STAGE);
+                if (dirty[self]) { /* spectators are told what the fighters loaded */
+                    const uint8_t *header = recomp_memory(kind == TAG_FIGHT ? 0x00f1abf8u : 0x00f09668u, 9u);
+                    CHECK(memcmp(header, true_picks[0][0], 2u) == 0 && memcmp(header + 2u, true_picks[1][0], 2u) == 0);
+                    if (kind == TAG_FIGHT)
+                        CHECK(memcmp(header + 4u, true_picks[0][1], 2u) == 0 && memcmp(header + 6u, true_picks[1][1], 2u) == 0);
+                    CHECK(header[kind == TAG_FIGHT ? 8u : 4u] == TRUE_STAGE);
+                }
+                setups[self] = recomp_live_seed_inputs().setup;
+                if (self == 0u) memcpy(first, fight_ram, sizeof first);
+            }
+            CHECK(same_checked_fight(first, fight_ram));
+            CHECK(setups[0] == setups[1]);
+            /* Without the exchange a dirty side loads another fight, and the session id's hash tells. */
+            CHECK((raw[0] == raw[1]) == (dirt == 0u));
+        }
+}
+
+static void test_setup_messages(void)
+{
+    const uint32_t a_ina = ina(10u, 0u, 0u, 1u), b_ina = ina(10u, 0u, 0u, 2u);
+    const RecompLiveMatchSetup setup = {.mode = 5u, .stage = 7u, .picks = {{{5u, 0u}}, {{12u, 80u}}}};
+    RecompLiveMatchSetup agreed;
+    RecompLiveSetupExchange a = {0}, b;
+    uint8_t from_a[RECOMP_LIVE_SETUP_BYTES], from_b[RECOMP_LIVE_SETUP_BYTES], old[RECOMP_LIVE_SETUP_BYTES];
+
+    /* The other fighter is ready first; this one hears it only once its own fight starts. */
+    recomp_live_setup_begin(&b, b_ina, a_ina, 1u, 20u, &setup);
+    recomp_live_setup_write(&b, from_b);
+    CHECK(!recomp_live_setup_take(&a, b_ina, from_b, sizeof from_b));
+    recomp_live_setup_begin(&a, a_ina, b_ina, 0u, 10u, &setup);
+    CHECK(recomp_live_setup_take(&a, b_ina, from_b, sizeof from_b) && !a.done);
+    CHECK(!recomp_live_setup_agreed(&a, &agreed));
+    recomp_live_setup_write(&a, from_a);
+    CHECK(recomp_live_setup_take(&b, a_ina, from_a, sizeof from_a) && b.done);
+    recomp_live_setup_write(&b, old);
+    /* That answer is lost: the finished side answers again, and the exchange then goes quiet. */
+    CHECK(recomp_live_setup_take(&b, a_ina, from_b, sizeof from_b) == false);
+    recomp_live_setup_begin(&a, a_ina, b_ina, 0u, 11u, &setup);
+    recomp_live_setup_write(&a, from_a);
+    CHECK(!recomp_live_setup_take(&b, a_ina, from_a, sizeof from_a)); /* a new fight's: not this one's picks */
+    /* A late answer to the last fight does not end this one's wait. */
+    CHECK(recomp_live_setup_take(&a, b_ina, old, sizeof old) && !a.done);
+    recomp_live_setup_begin(&b, b_ina, a_ina, 1u, 21u, &setup);
+    recomp_live_setup_write(&a, from_a);
+    CHECK(recomp_live_setup_take(&b, a_ina, from_a, sizeof from_a) && !b.done);
+    recomp_live_setup_write(&b, from_b);
+    CHECK(recomp_live_setup_take(&a, b_ina, from_b, sizeof from_b) && a.done);
+    CHECK(recomp_live_setup_take(&a, b_ina, from_b, sizeof from_b) == false);
+    CHECK(recomp_live_setup_take(&b, a_ina, from_a, sizeof from_a) && !b.done); /* a's answer was lost; */
+    recomp_live_setup_write(&b, from_b);
+    recomp_live_setup_write(&a, from_a);
+    CHECK(recomp_live_setup_take(&b, a_ina, from_a, sizeof from_a) && b.done);
+    CHECK(recomp_live_setup_agreed(&a, &agreed) && memcmp(&agreed, &setup, sizeof setup) == 0);
+
+    /* Anything malformed, from someone else, or out of the game's tables changes nothing. */
+    recomp_live_setup_write(&b, from_b);
+    static const struct { uint8_t at, value; } bad[] = {
+        {0u, 5u}, {1u, 2u}, {10u, 2u}, {13u, 64u}, {14u, 25u}, {15u, 128u}, {20u, 0xffu},
+    };
+    recomp_live_setup_begin(&a, a_ina, b_ina, 0u, 12u, &setup);
+    const RecompLiveSetupExchange before = a;
+    for (size_t i = 0u; i < sizeof bad / sizeof *bad; ++i) {
+        uint8_t message[RECOMP_LIVE_SETUP_BYTES];
+        memcpy(message, from_b, sizeof message);
+        message[bad[i].at] = bad[i].value;
+        CHECK(!recomp_live_setup_take(&a, b_ina, message, sizeof message));
+    }
+    CHECK(!recomp_live_setup_take(&a, b_ina, from_b, sizeof from_b - 1u));
+    CHECK(!recomp_live_setup_take(&a, b_ina + 1u, from_b, sizeof from_b));
+    CHECK(a.heard == before.heard && !a.done);
+
+    /* Another kind of fight, or both on one side: nothing to agree on. */
+    for (unsigned odd = 0u; odd < 3u; ++odd) {
+        RecompLiveMatchSetup other = setup;
+        if (odd == 0u) other.mode = 8u;
+        if (odd == 1u) other.tag = 1u;
+        recomp_live_setup_begin(&a, a_ina, b_ina, 0u, 13u, &setup);
+        recomp_live_setup_begin(&b, b_ina, a_ina, odd != 2u, 22u, &other);
+        recomp_live_setup_write(&a, from_a);
+        CHECK(recomp_live_setup_take(&b, a_ina, from_a, sizeof from_a));
+        recomp_live_setup_write(&b, from_b);
+        CHECK(recomp_live_setup_take(&a, b_ina, from_b, sizeof from_b) && a.done);
+        CHECK(!recomp_live_setup_agreed(&a, &agreed));
+    }
+}
+
+/* Fights that end before an answer, or have no two players to ask. */
+static void test_setup_no_agreement(void)
+{
+    /* No answer: the wait ends, and the game's own picks stay. */
+    opposite_answers = false;
+    drop_sends = 0u;
+    uint64_t began = clock_ms;
+    start_fight(1u, SINGLE_FIGHT, true, false);
+    CHECK(clock_ms - began >= 15000u && clock_ms - began < 16000u);
+    CHECK(setup_sends > 100u && setup_sends < 320u); /* every 50 ms, not every frame */
+    CHECK(get_fight(0x0087ae32u) == 80u);
+
+    /* The room lost the match meanwhile: the game's own code goes on at once. */
+    lose_session = true;
+    start_fight(1u, SINGLE_FIGHT, true, false);
+    CHECK(setup_yields == 1u);
+    lose_session = false;
+    opposite_answers = true;
+
+    /* Survival, a larger Team Battle, a Team Battle's next pair and a spectator ask no one. */
+    for (unsigned c = 0u; c < 4u; ++c) {
+        set_up_console(0u, c == 3u ? SINGLE_FIGHT : TEAM_FIGHT, false);
+        if (c == 0u) put_fight(0x0087cfa0u, 6u);
+        if (c == 1u) put_fight(0x0087ad52u, 2u);
+        if (c == 2u) match_continues = 1u;
+        if (c == 3u) set_member(RECORD_A, 0x0009000000000001ull, setup_ina[0], false);
+        setup_sends = setup_yields = original_start_fights = 0u;
+        recomp_runtime.registers.esp = 0x1c00u;
+        recomp_live_fight_lookup(0x000d0cf0u)();
+        CHECK(setup_sends == 0u && setup_yields == 0u && original_start_fights == 1u);
+    }
+    match_continues = 0u;
+}
+
 int main(void)
 {
     test_stop_bit();
@@ -1777,6 +2115,9 @@ int main(void)
     test_fight_pair_lockstep();
     test_fighters();
     test_round_start();
+    test_setup_dirty_history();
+    test_setup_messages();
+    test_setup_no_agreement();
     if (failures != 0) {
         fprintf(stderr, "live_fight_test: %d failure(s)\n", failures);
         return 1;

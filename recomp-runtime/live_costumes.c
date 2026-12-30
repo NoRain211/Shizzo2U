@@ -9,6 +9,7 @@
 #include "host_time.h"
 #include "kernel_abi.h"
 #include "live_chat.h"
+#include "live_match_setup.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
@@ -24,6 +25,7 @@
      held  [3][answer wanted][sender's revision u32][the revision it holds whole u32]
      blend [4][part][parts][revision u32][joint blending u32 of each costume in the list]
      suits [5][the DOAXBV swimsuit i16 each girl of the sender's wears, 0 or less for none]
+     setup [6]: live_match_setup.h's
    A spectator asks for blend, with BLENDS_ASK on the part, since a stand-in
    for an outfit both fighters have moves as theirs. A unit is 18 bytes. The
    sender's revision tells the other player that its copy of the sender's list
@@ -226,6 +228,10 @@ static void take_blends(Peer *peer, const uint8_t *data, size_t size)
 static void on_content(uint32_t ina, const uint8_t *data, size_t size)
 {
     if (!online) return;
+    if (size != 0u && data[0] == RECOMP_LIVE_SETUP_MESSAGE) {
+        recomp_live_match_setup_receive(ina, data, size);
+        return;
+    }
     Peer *peer = peer_of(ina);
     if (size == ASK_BYTES && data[0] == ASK) {
         if (peer != NULL && peer->parts != 0u && peer->revision != get32(data + 2u)) restart(peer);

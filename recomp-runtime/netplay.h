@@ -145,8 +145,9 @@ void recomp_netplay_close(RecompNetplay *net);
    address and tokens. */
 void recomp_netplay_reset_session(RecompNetplay *net);
 /* Deterministic 32-bit session identifier derived from the shared RNG seed
-   inputs both sides hold at session start (excluding the per-side batch). */
-uint32_t recomp_netplay_session_id(uint32_t key0, uint32_t key1, uint32_t token, uint32_t match_seq);
+   inputs both sides hold at session start (excluding the per-side batch) and
+   the hash of the fight each side loaded. */
+uint32_t recomp_netplay_session_id(uint32_t key0, uint32_t key1, uint32_t token, uint32_t match_seq, uint32_t setup);
 /* A UTF-8 name in printable ASCII, cut to size - 1 characters: letters that
    look like a Latin one (Greek, Cyrillic, accented) become it, and other
    characters are dropped. */

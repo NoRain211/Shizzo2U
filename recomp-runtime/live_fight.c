@@ -4,6 +4,7 @@
 #include "game_state.h"
 #include "kernel_abi.h"
 #include "live_fight_rules.h"
+#include "live_match_setup.h"
 #include "live_session.h"
 #include "runtime.h"
 
@@ -54,10 +55,16 @@
      g_team_battle_rosters (0x87ad3c, 44 bytes) outside Team Battle (or its
      unused places 1..6 plus the companion team lists in 1v1 Team Battle);
      frontend_selection_copy_to_side_setup's scratch copy (0x87d3d0, 28 bytes);
-     the per-side fighter and pick-costume lists (0x87ae0c, 0x87d24c, 0x87d3b8)
-     in a Single match; and g_round_end_banner_id (0x87d492), which starts at
-     0x00 on a fresh boot until battle_round_end resets it to the 0xff
-     no-banner sentinel.
+     the unused places of the per-side fighter and pick-costume lists
+     (0x87ae0c, 0x87d24c, 0x87d3b8); and g_round_end_banner_id (0x87d492),
+     which starts at 0x00 on a fresh boot until battle_round_end resets it to
+     the 0xff no-banner sentinel.
+   - battle_online_start_sync 0xd0cf0 (cdecl) runs first in battle_start_fight
+     0xce050, before it loads either fighter; in a spectator it waits for the
+     fight's header. Before it, the two fighters agree on what both load
+     (live_match_setup.h). Doing that at the round start would be too late:
+     battle_start_fight writes the side records back from the fighters it
+     loaded, so by then a different costume byte is a different model.
    - online_lockstep_request_stop 0x293980 (cdecl) asks the game's lockstep to
      stop at the match end. In a session the request rides this side's next
      session pad and both sides reset the lockstep on that frame, so the stop
@@ -134,6 +141,7 @@ enum {
     BATTLE_GAME_MODE = 0x0087cfa0u, /* g_battle_game_mode */
     BATTLE_MODE_6 = 6u, /* brings fighters in through slots 2 and 3 (battle_team_member_enter_mode6) */
     BATTLE_MODE_TEAM = 8u,
+    MATCH_CONTINUES = 0x008a3b00u, /* set as a Survival or Team Battle goes on to its next pair */
     GAME_TAG_MATCH = 0x0087d49du,      /* g_game_tag_match */
     FIGHTER_BANK_LOADED = 0x0087ad74u, /* g_fighter_bank_loaded: one byte per fighter slot */
     FIGHTER_BANK_UNLOAD = 0x000d3ac0u, /* fighter_bank_unload (cdecl, 1 argument: the slot) */
@@ -197,6 +205,7 @@ static const struct { uint32_t address, bytes; } leftovers[] = {
 /* The program's own bodies, which every hook falls back to. */
 extern void sub_00298930(void); /* online_lockstep_frame */
 extern void sub_000D1000(void); /* battle_online_round_start */
+extern void sub_000D0CF0(void); /* battle_online_start_sync */
 extern void sub_00293980(void); /* online_lockstep_request_stop */
 extern void sub_00127A00(void); /* online_seed_random_from_session */
 extern void sub_00011810(void); /* fighter_should_crouch_after_move */
@@ -414,6 +423,7 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void)
     in.token = *recomp_memory_u32(LOCKSTEP_TOKEN);
     in.batch = *recomp_memory_u32(LOCKSTEP_BATCH);
     memcpy(&in.match_seq, recomp_memory(ONLINE_MATCH_SEQ, 4u), 4u); /* unaligned */
+    in.setup = recomp_live_match_setup_hash();
     return in;
 }
 
@@ -457,7 +467,8 @@ static void unload_idle_partner_banks(void)
    console's own initial pick into unused team places 1..6, and
    frontend_selection_copy_to_side_setup copies all 7 entries into the active
    lists. Zero every place past each team's count (0x87d3d0 is cleared in
-   leftovers[] for all rollback modes). */
+   leftovers[] for all rollback modes), and give place 0 the fighter the side
+   loaded: battle_start_fight wrote it to place active >> 1, as below. */
 static void clear_unused_team_slots(void)
 {
     for (uint32_t team = 0u; team < 2u; ++team) {
@@ -472,6 +483,10 @@ static void clear_unused_team_slots(void)
         memset(recomp_memory(TEAM_ACTIVE_CHARS + team * TEAM_BATTLE_MAX_MEMBERS + count, unused), 0, unused);
         memset(recomp_memory(TEAM_ACTIVE_COSTUMES + team * TEAM_BATTLE_MAX_MEMBERS + count, unused), 0, unused);
         memset(recomp_memory(TEAM_PICK_COSTUMES + team * TEAM_BATTLE_MAX_MEMBERS + count, unused), 0, unused);
+        const uint8_t *fighter = recomp_memory(MATCH_SIDE_FIGHTER + team * FIGHTER_STRIDE, 2u);
+        *recomp_memory(roster + 1u, 1u) = *recomp_memory(TEAM_ACTIVE_CHARS + team * TEAM_BATTLE_MAX_MEMBERS, 1u) = fighter[0];
+        *recomp_memory(roster + 8u, 1u) = *recomp_memory(TEAM_ACTIVE_COSTUMES + team * TEAM_BATTLE_MAX_MEMBERS, 1u) =
+            *recomp_memory(TEAM_PICK_COSTUMES + team * TEAM_BATTLE_MAX_MEMBERS, 1u) = fighter[1];
     }
 }
 
@@ -479,10 +494,12 @@ static void clear_unused_team_slots(void)
    its lists, so in a Single match the written place follows each runner's bank
    slot and the other keeps an old value. The fight can read either place: e.g.
    0x10d850 checks the other place for character 4 during character 8's move
-   0x11b. Put the side's own fighter in both and clear the rest; also keep slot
+   0x11b. Put the side's own fighter in both and clear the rest: both sides loaded
+   the agreed one (live_match_setup.h), so this spreads no local pick. Keep slot
    0 of g_player_pick_costumes (0x87d3b8) synced to this side's costume and
    clear unused places 1..6, which select_setup_previous_picks_online leaves
-   behind. A Tag match keeps its partners there. */
+   behind. A Tag match keeps its partners in places 0 and 1
+   (normalize_tag_fighter_lists). */
 static void normalize_single_fighter_lists(void)
 {
     for (uint32_t side = 0u; side < 2u; ++side) {
@@ -497,6 +514,40 @@ static void normalize_single_fighter_lists(void)
         costumes[0] = costumes[1] = fighter[1];
         picks[0] = fighter[1];
     }
+}
+
+/* A Tag match's fighters and partners are places 0 and 1 of the lists; an
+   earlier Team Battle, Story or demo can leave the rest, and the pick costumes
+   are only where Character Select left them. */
+static void normalize_tag_fighter_lists(void)
+{
+    enum { PARTNERS = 2u, UNUSED = TEAM_BATTLE_MAX_MEMBERS - PARTNERS };
+    for (uint32_t side = 0u; side < 2u; ++side) {
+        const uint32_t at = side * TEAM_BATTLE_MAX_MEMBERS;
+        memset(recomp_memory(TEAM_ACTIVE_CHARS + at + PARTNERS, UNUSED), 0, UNUSED);
+        memset(recomp_memory(TEAM_ACTIVE_COSTUMES + at + PARTNERS, UNUSED), 0, UNUSED);
+        memcpy(recomp_memory(TEAM_PICK_COSTUMES + at, TEAM_BATTLE_MAX_MEMBERS),
+            recomp_memory(TEAM_ACTIVE_COSTUMES + at, TEAM_BATTLE_MAX_MEMBERS), TEAM_BATTLE_MAX_MEMBERS);
+    }
+}
+
+/* Survival (mode 6) and multi-member Team Battle (mode 8 with >1 member on
+   either team) swap fighters mid-match; only one side re-enters 0xd1000 at
+   a swap while the other restarts lockstep in place (0xd1570 / 0xd2070),
+   so those fights stay on the game's own lockstep from the start. Their
+   members can be more than the two players a setup exchange speaks for. */
+static bool fight_changes_fighters(void)
+{
+    const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+    return mode == BATTLE_MODE_6 || (mode == BATTLE_MODE_TEAM &&
+        (*recomp_memory(TEAM_BATTLE_ROSTERS, 1u) > 1u ||
+            *recomp_memory(TEAM_BATTLE_ROSTERS + TEAM_BATTLE_ROSTER_STRIDE, 1u) > 1u));
+}
+
+static void live_start_fight_online(void)
+{
+    if (!fight_changes_fighters() && *recomp_memory(MATCH_CONTINUES, 1u) == 0u) recomp_live_match_setup_agree();
+    sub_000D0CF0();
 }
 
 static void live_lockstep_frame(void)
@@ -543,16 +594,11 @@ static void live_round_start(void)
        roll back, so leave the game to its own session messages. */
     if (recomp_runtime.registers.eax != 0u) return;
     recomp_live_match_started();
-    /* Survival (mode 6) and multi-member Team Battle (mode 8 with >1 member on
-       either team) swap fighters mid-match; only one side re-enters 0xd1000 at
-       a swap while the other restarts lockstep in place (0xd1570 / 0xd2070),
-       so keep those fights on the game's own lockstep from the start. */
     const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
-    const uint8_t team0 = *recomp_memory(TEAM_BATTLE_ROSTERS, 1u);
-    const uint8_t team1 = *recomp_memory(TEAM_BATTLE_ROSTERS + TEAM_BATTLE_ROSTER_STRIDE, 1u);
-    if (mode == BATTLE_MODE_6 || (mode == BATTLE_MODE_TEAM && (team0 > 1u || team1 > 1u))) {
+    if (fight_changes_fighters()) {
         fprintf(stderr, "recomp live: battle mode %u (%u vs %u) can change fighters; "
-            "the game keeps its own lockstep\n", mode, team0, team1);
+            "the game keeps its own lockstep\n", mode, *recomp_memory(TEAM_BATTLE_ROSTERS, 1u),
+            *recomp_memory(TEAM_BATTLE_ROSTERS + TEAM_BATTLE_ROSTER_STRIDE, 1u));
         return;
     }
     for (size_t i = 0u; i < sizeof leftovers / sizeof *leftovers; ++i)
@@ -561,6 +607,7 @@ static void live_round_start(void)
     if (mode != BATTLE_MODE_TEAM) {
         memset(recomp_memory(TEAM_BATTLE_ROSTERS, TEAM_BATTLE_ROSTERS_BYTES), 0, TEAM_BATTLE_ROSTERS_BYTES);
         if (*recomp_memory(GAME_TAG_MATCH, 1u) == 0u) normalize_single_fighter_lists();
+        else normalize_tag_fighter_lists();
     } else {
         clear_unused_team_slots();
     }
@@ -741,6 +788,7 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
     if (recomp_netplay_session_live()) {
         switch (guest_address) {
         case 0x00298930u: return live_lockstep_frame;
+        case 0x000d0cf0u: return live_start_fight_online;
         case 0x000d1000u: return live_round_start;
         case 0x00293980u: return live_request_stop;
         case 0x00293a60u: return live_lockstep_set_delay;

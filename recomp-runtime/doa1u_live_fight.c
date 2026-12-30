@@ -104,6 +104,7 @@ RecompLiveSeedInputs recomp_live_seed_inputs(void)
     in.token = *recomp_memory_u32(LOCKSTEP_TOKEN);
     in.batch = *recomp_memory_u32(LOCKSTEP_BATCH);
     in.match_seq = *recomp_memory_u32(LOCKSTEP_TOKEN + 4u);
+    in.setup = 0u;
     return in;
 }
 
