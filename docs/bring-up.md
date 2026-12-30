@@ -269,14 +269,15 @@ silhouette edges then see the samples' average depth.
 fixed-function lights in the pixel shader on the interpolated normal and world
 position; vertex programs keep their own lighting. On a scaled target a
 slope-scaled depth bias is exact per guest pixel: the pixel shader writes
-`SV_Depth`, per sample with MSAA, which turns off early-Z for those draws. The
-SDL_GPU presenter's `RECOMP_D3D_NATIVE_DEPTH_BIAS=1` instead gives the
+`SV_Depth`, per sample with MSAA, which turns off early-Z for those draws.
+`RECOMP_D3D_NATIVE_DEPTH_BIAS=1`, in either presenter, instead gives the
 rasterizer the guest slope times the larger axis scale. That keeps pixel-rate
 shading and early-Z and never biases less than the guest, but biases up to
 12.5% more along the smaller axis at 4:3 4K (4.0 by 4.5). It stays off until
 it is measured and checked in game. `RECOMP_PERF_COUNTER=1` adds
 `scaled_bias_draws` and `scaled_bias_indices` per frame to each performance
-line in either mode. Native GPU tests compare each mode
+line in either mode, and Direct3D 11's line also gives its draws, their CPU
+time (`draw_ms`) and its replay cache hits per frame. Native GPU tests compare each mode
 against the same AA-disabled image and cover widescreen window/target size,
 scaled shared-depth offscreen rendering, resolve, gamma and resource release;
 a synthetic floor-and-wall frame checks that the crease darkens while an open
@@ -387,8 +388,16 @@ and index rings every pass (`d3d_segment_sdl.h`).
 A retired texture, sampler, target or depth sink or a quality change ends the
 reuse of resolved state. Draws that sample a render target, the frame buffer
 or linear BGRA, offscreen draws and visibility-counted draws always resolve
-again. `RECOMP_D3D_REPLAY_CACHE=0` turns all of this off, and Direct3D 11 has
-none of it.
+again. `RECOMP_D3D_REPLAY_CACHE=0` turns all of this off.
+
+*Replay cache (Direct3D 11).* `d3d_draw_cache_d3d11.h` keeps the same things
+per packet record, under the same limits and switch: later passes take the
+pipeline, textures, samplers and states their first pass resolved. A record's
+own vertices and indices, and the constants of a draw the pass did not
+interpolate, stay in their upload rings, and later passes bind them there until
+that ring starts over (its epoch changes). The vertex ring is at least 16 MB and the
+index ring 4 MB so a packet's passes rarely cross a wrap. There is no
+consecutive-draw reuse and no separate packet geometry.
 
 *Verification.* Unit tests (`recomp-runtime-d3d-interp`,
 `recomp-runtime-d3d-interp-pacing`, `recomp-runtime-d3d-capture-line-batch`,
@@ -397,7 +406,7 @@ none of it.
 pixel tests on Direct3D 11 and Vulkan (`testNativeInterpolation`) verify 3D
 transforms, CPU-deformed vertices, programmable vertex shader constants, 2D UI
 quads, mid-frame kick buffering, visibility gating, pacing and live toggling.
-On Vulkan, `testReplayCache` checks that 240 fps dumps match with the replay
+On both, `testReplayCache` checks that 240 fps dumps match with the replay
 cache on and off and with lines unbatched.
 Live full-game playthroughs at 120/240 fps have not been run here yet.
 

@@ -280,9 +280,6 @@ static bool testNativeInterpolation()
     return passed;
 }
 
-#ifndef RECOMP_TEST_D3D11
-#include "d3d_presenter_sdl_gpu_test.h"
-
 /* Interpolation replay reuse (d3d_backend_replay_draw): the same 240 fps
    frames drawn with RECOMP_D3D_REPLAY_CACHE on and off, and with
    RECOMP_D3D_BATCH_LINES off, must dump identical pictures. They hold large
@@ -295,8 +292,8 @@ static bool testNativeInterpolation()
    consecutive draws in one state (rain: widened lines, merging quads, lit
    meshes, textured quads) take the previous draw's state and constants, with
    single matrix, light, blend, scissor or texel changes between them.
-   SDL_GPU only: Direct3D 11 has no replay cache, and its line geometry shader
-   can hit a 2s driver TDR stall after MSAA+AO devices in the same process. */
+   Direct3D 11 reuses only its own passes' work: it counts no packet geometry
+   overflow and no consecutive state. */
 static bool testReplayCache()
 {
     char folder[MAX_PATH], bases[3][MAX_PATH];
@@ -715,9 +712,13 @@ static bool testReplayCache()
         }
     }
     bool counted = true;
+#ifdef RECOMP_TEST_D3D11
+    for (unsigned i : {0u, 1u, 4u}) counted &= with_cache[i] != 0u && without_cache[i] == 0u;
+#else
     for (unsigned i = 0u; i < 5u; ++i) counted &= with_cache[i] != 0u && without_cache[i] == 0u;
     // The flood's 40 lines batched into one draw take fewer consecutive-state hits than 40 draws.
     counted &= with_cache[3] < unbatched[3];
+#endif
     if (passed && !counted) {
         printCounts(stderr, "FAIL replay cache counts on:", with_cache);
         printCounts(stderr, "FAIL replay cache counts off:", without_cache);
@@ -727,7 +728,6 @@ static bool testReplayCache()
     if (passed) printCounts(stdout, "PASS replay cache: identical 240 fps dumps with reuse on and off and lines unbatched;", with_cache);
     return passed;
 }
-#endif
 
 #ifndef RECOMP_TEST_WORKER
 static bool checkInlineVisibilityRollback(RecompD3dPresenter *presenter,

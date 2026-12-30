@@ -1079,7 +1079,7 @@ set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp
 if(WIN32)
     # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
     # d3d_presenter_thread.cpp stays per presenter because SDL_GPU compiles it
-    # with RECOMP_PRESENTER_SDL_GPU to bind d3d_backend_replay_draw.
+    # with RECOMP_PRESENTER_SDL_GPU, which selects its backend hooks.
     add_library(recomp_d3d_presenter_common OBJECT
         d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
@@ -1103,8 +1103,7 @@ add_library(${_sdl_gpu_presenter} STATIC
     ${_sdl_gpu_shared})
 target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard recomp_live_chat)
-# Tests tell the SDL_GPU presenter from the Direct3D 11 one, and only SDL_GPU
-# takes replayed draws (d3d_backend_replay_draw).
+# Tests tell the SDL_GPU presenter from the Direct3D 11 one.
 target_compile_definitions(${_sdl_gpu_presenter} PUBLIC RECOMP_PRESENTER_SDL_GPU)
 if(TARGET recomp_imgui)
     target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_imgui)

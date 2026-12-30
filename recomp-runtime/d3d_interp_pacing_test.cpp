@@ -309,6 +309,7 @@ bool runnerGatesCommands()
         uint32_t replay_draws = 0u, replay_index = 0u;
         uint64_t replay_serial = 0u;
         bool replay_mixed = false, replay_interpolated = false;
+        unsigned replay_packet_draws = 0u;
     } mock{};
 
     D3dInterpReplayHost host{};
@@ -337,13 +338,14 @@ bool runnerGatesCommands()
     };
     host.report_textures = [](void *p) { ++static_cast<MockHost *>(p)->reports; };
     // Every pass of one packet names its draw with one serial; a new packet takes a new one.
-    host.replay_draw = [](void *p, uint64_t serial, uint32_t index, bool packet_geometry) {
+    host.replay_draw = [](void *p, uint64_t serial, uint32_t index, bool packet_geometry, bool packet_draw) {
         auto &m = *static_cast<MockHost *>(p);
         if (m.replay_draws != 0u && serial != m.replay_serial) m.replay_mixed = true;
         ++m.replay_draws;
         m.replay_serial = serial;
         m.replay_index = index;
         m.replay_interpolated |= !packet_geometry;
+        m.replay_packet_draws += packet_draw;
     };
 
     const Scene scene;
@@ -388,6 +390,7 @@ bool runnerGatesCommands()
     // The draw is record 4 (after invalidate, release, gamma and visibility begin); only its world moves.
     CHECK(mock.replay_draws == 4u && mock.replay_index == 4u);
     CHECK(mock.replay_serial != 0u && !mock.replay_mixed && !mock.replay_interpolated);
+    CHECK(mock.replay_packet_draws == 1u);  // the final pass submits the packet's own command
     const uint64_t first_serial = mock.replay_serial;
     mock = {};
     CHECK(runner.executePacket(f0, true, host) == RECOMP_D3D_PRESENTER_OK);

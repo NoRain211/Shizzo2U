@@ -164,7 +164,7 @@ RecompD3dPresenterError D3dInterpRunner::executeRecord(const D3dCapturePacket &p
             const uint32_t replay_index = single_pass ? UINT32_MAX : static_cast<uint32_t>(index);
             const bool packet_geometry = !single_pass &&
                 (!interpolated || scratch.data.draw.vertex_bytes == command.data.draw.vertex_bytes);
-            host.replay_draw(host.context, serial, replay_index, packet_geometry);
+            host.replay_draw(host.context, serial, replay_index, packet_geometry, !interpolated);
         }
         if (!interpolated) return host.submit(host.context, &command);
         scratch.type = RECOMP_D3D_PRESENTER_COMMAND_DRAW;
