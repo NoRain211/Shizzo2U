@@ -194,6 +194,31 @@ bool batchableLine(const RecompD3dPresenterCommand &command)
     return lineIndicesInRange(draw);
 }
 
+/* The words recompD3dTextureFingerprint samples, in four chains: one chain
+   waits on each multiply, and this runs for every texture bind of every draw.
+   Each step is a bijection of its lane and of the fold, so a lone changed word
+   always changes the result. */
+uint64_t residentFingerprint(const void *bytes, size_t size)
+{
+    if (bytes == nullptr || size <= 1024u) return recompD3dTextureFingerprint(bytes, size);
+    constexpr size_t kSamples = 128u, kLanes = 4u;
+    constexpr uint64_t prime = 0x100000001b3ull;
+    const auto *data = static_cast<const uint8_t *>(bytes);
+    uint64_t lane[kLanes];
+    for (size_t k = 0u; k < kLanes; ++k) lane[k] = (0xcbf29ce484222325ull + k) ^ size;
+    for (size_t i = 0u; i < kSamples; i += kLanes) {
+        for (size_t k = 0u; k < kLanes; ++k) {
+            uint64_t word = 0u;
+            std::memcpy(&word, data + static_cast<uint64_t>(size - 8u) * (i + k) / (kSamples - 1u), 8u);
+            lane[k] = (lane[k] ^ word) * prime;
+        }
+    }
+    uint64_t hash = lane[0];
+    // A difference in bit 63 alone survives every multiply; the shift keeps two such lanes apart.
+    for (size_t k = 1u; k < kLanes; ++k) hash = (hash ^ lane[k] ^ (lane[k] >> 32)) * prime;
+    return hash;
+}
+
 } // namespace
 
 void recompD3dCopyDrawCommand(
@@ -562,10 +587,12 @@ void D3dCapturePacket::clearSpans()
 
 /* The key names the guest span, its length and sampled contents. A rewrite that
    leaves every sampled word intact is missed, the same gamble the presenter's
-   texture fingerprint takes; lock and Register wrappers normally invalidate it. */
+   texture fingerprint takes; lock and Register wrappers normally invalidate it.
+   The samples are read on every draw: a guest rewrites textures between draws
+   without a lock, so a memo would hand out the old copy (#668). */
 uint64_t D3dCapturePacket::residentKey(uint32_t address, const void *bytes, size_t size)
 {
-    return (recompD3dTextureFingerprint(bytes, size) ^
+    return (residentFingerprint(bytes, size) ^
         (static_cast<uint64_t>(address) * 0x9e3779b97f4a7c15ull)) * 0x100000001b3ull;
 }
 
