@@ -109,6 +109,9 @@ Every decompiled module must:
 3. Have its functions named in Ghidra (`snake_case`) and recorded in
    `tools/doa2u/function_status.json` with `status: "bound"` (or `"tested"`),
    `source`, and `symbol`.
+4. Call other guest functions through the `game_call_*` helpers in
+   `game_decomp_abi.h`. They cache each resolved target, so a call in a
+   per-vertex loop skips the dispatcher, and still honor `RECOMP_DECOMP`.
 
 Use the audit CLI to verify coverage and catch drift before committing:
 

@@ -17,7 +17,7 @@
 /* Addresses the original leaves in EAX; two callers take the low byte of EAX
    from those calls, so keep the register result unchanged. */
 #define MATRIX_TRANSLATION_ROW 0x00ea60b0u
-#define MATRIX_ROW1 0x00ea6090u
+#define MATRIX_ROW1 GAME_GUEST_MATRIX_ROW1
 #define MATRIX_ROW2 0x00ea60a0u
 /* The identity matrix in writable .data that 0x283e50 copies from. */
 #define MATRIX_IDENTITY 0x007afdc0u
@@ -202,42 +202,20 @@ static void matrix_stack_premultiply(void)
     kernel_return_caller_cleanup(RECOMP_GAME_MATRIX_CURRENT);
 }
 
-/* Transforms the direction at `direction_in` by rows 0-2 of the current
-   transform into four lanes at `direction_out`, grouped as the original adds:
-   row0*x + (row1*y + row2*z). The input is read before the store. */
-static void transform_direction_current(uint32_t direction_in, uint32_t direction_out)
-{
-    float matrix[12];
-    float direction[3];
-    float result[4];
-
-    memcpy(matrix, game_guest_memory(RECOMP_GAME_MATRIX_CURRENT, sizeof matrix),
-        sizeof matrix);
-    memcpy(direction, game_guest_memory(direction_in, sizeof direction),
-        sizeof direction);
-    for (unsigned lane = 0u; lane < 4u; ++lane) {
-        const float along_y_z =
-            matrix[4u + lane] * direction[1] + matrix[8u + lane] * direction[2];
-
-        result[lane] = matrix[lane] * direction[0] + along_y_z;
-    }
-    memcpy(game_guest_memory(direction_out, sizeof result), result, sizeof result);
-}
-
 /* Guest 0x00284320(ECX = direction): transforms a direction in place. */
 static void matrix_stack_transform_direction_in_place(void)
 {
     const uint32_t direction = recomp_runtime.registers.ecx;
 
-    transform_direction_current(direction, direction);
+    game_guest_transform_direction(direction, direction);
     recomp_runtime.registers.edx = MATRIX_ROW1;
     kernel_return_caller_cleanup(RECOMP_GAME_MATRIX_CURRENT);
 }
 
 /* Guest 0x00284370(ECX = direction in, EDX = out). */
-static void matrix_stack_transform_direction_to(void)
+void matrix_stack_transform_direction_to(void)
 {
-    transform_direction_current(recomp_runtime.registers.ecx,
+    game_guest_transform_direction(recomp_runtime.registers.ecx,
         recomp_runtime.registers.edx);
     recomp_runtime.registers.ecx = RECOMP_GAME_MATRIX_CURRENT;
     kernel_return_caller_cleanup(MATRIX_ROW1);
@@ -411,40 +389,21 @@ static void matrix_stack_translate_local_vec3(void)
     kernel_return_caller_cleanup(MATRIX_TRANSLATION_ROW);
 }
 
-/* Transforms the xyz point read from `point_in` by the 4x4 at `matrix_address`
-   and writes all four lanes to `point_out`, in the original's grouping:
-   ((row0*x + row1*y) + (row2*z + row3)). Every input is read before the
-   result is stored, so the point may be transformed in place. */
-static void transform_point(
-    uint32_t matrix_address,
-    uint32_t point_in,
-    uint32_t point_out)
-{
-    float matrix[16];
-    float point[3];
-    float result[4];
-
-    load_matrix(matrix_address, matrix);
-    memcpy(point, game_guest_memory(point_in, sizeof point), sizeof point);
-    game_transform_point_m4(matrix, point, result);
-    memcpy(game_guest_memory(point_out, sizeof result), result, sizeof result);
-}
-
 /* Guest 0x002842c0(ECX = point in, EDX = point out): transforms a point by the
    current transform. */
-static void matrix_stack_transform_point(void)
+void matrix_stack_transform_point(void)
 {
-    transform_point(RECOMP_GAME_MATRIX_CURRENT, recomp_runtime.registers.ecx,
+    game_guest_transform_point(RECOMP_GAME_MATRIX_CURRENT, recomp_runtime.registers.ecx,
         recomp_runtime.registers.edx);
     kernel_return_caller_cleanup(MATRIX_ROW1);
 }
 
 /* Guest 0x00284260(ECX = point): the same transform in place. */
-static void matrix_stack_transform_point_in_place(void)
+void matrix_stack_transform_point_in_place(void)
 {
     const uint32_t point = recomp_runtime.registers.ecx;
 
-    transform_point(RECOMP_GAME_MATRIX_CURRENT, point, point);
+    game_guest_transform_point(RECOMP_GAME_MATRIX_CURRENT, point, point);
     kernel_return_caller_cleanup(MATRIX_ROW1);
 }
 
@@ -455,7 +414,7 @@ static void matrix_transform_point(void)
 {
     const uint32_t result = recomp_runtime.registers.eax;
 
-    transform_point(recomp_runtime.registers.ecx, recomp_runtime.registers.edx,
+    game_guest_transform_point(recomp_runtime.registers.ecx, recomp_runtime.registers.edx,
         recomp_runtime.registers.edx);
     kernel_return_caller_cleanup(result);
 }

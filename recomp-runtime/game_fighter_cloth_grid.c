@@ -11,7 +11,7 @@
    it keeps EAX..EBP and ESP in recomp_runtime.registers exactly as the
    original instructions leave them, rebuilds the same aligned frame, pushes
    the same words (the CALL return addresses included) and reaches every
-   callee through kernel_call_guest_at. Scalar SSE work keeps the original
+   callee through game_call_guest_at. Scalar SSE work keeps the original
    operand order, one IEEE single operation per instruction; packed moves
    keep all four lanes. The x87 values the callees return are popped as the
    original FSTP/FCOMIP sequences do. XMM registers are not written back:
