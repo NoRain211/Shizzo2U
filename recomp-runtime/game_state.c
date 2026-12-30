@@ -49,7 +49,9 @@ bool recomp_game_round_live(void)
         return false;
     if (cfg->state.tasks_suspended_addr != 0u && *recomp_memory(cfg->state.tasks_suspended_addr, 1u) != 0u)
         return false;
-    if (cfg->state.round_timer_addr != 0u && *recomp_memory(cfg->state.round_timer_addr, 1u) == 0u)
+    if (cfg->state.round_timer_addr != 0u && *recomp_memory(cfg->state.round_timer_addr, 1u) == 0u &&
+        (cfg->state.round_timer_hundredths_addr == 0u ||
+            *recomp_memory(cfg->state.round_timer_hundredths_addr, 1u) == 0u))
         return false;
     if (cfg->state.fighter_life_addr != 0u) {
         for (uint32_t side = 0u; side < 2u; ++side) {

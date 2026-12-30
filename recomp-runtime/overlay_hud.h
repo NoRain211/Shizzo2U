@@ -127,8 +127,15 @@ typedef struct RecompOverlayNetplayPoint {
     uint8_t ping_known;     /* ping_ms was measured; unknown points are not plotted */
 } RecompOverlayNetplayPoint;
 
+typedef enum RecompDesyncBanner {
+    RECOMP_DESYNC_BANNER_OFF = 0,
+    RECOMP_DESYNC_BANNER_ON = 1,
+    RECOMP_DESYNC_BANNER_VOID = 2, /* and the match stays out of the rankings */
+} RecompDesyncBanner;
+
 typedef struct RecompOverlayNetplayStats {
-    bool visible;
+    bool visible;           /* the card; the banner shows without it */
+    RecompDesyncBanner banner;
     bool loopback;
     bool ping_known;
     bool relay;

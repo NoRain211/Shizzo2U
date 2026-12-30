@@ -45,6 +45,7 @@ typedef struct RecompNetplayStatsSample {
     uint32_t jitter_ms;  /* smoothed pad round-trip jitter in ms; 0 when unknown or steady */
     uint32_t delay;      /* active local input delay in frames */
     bool relay;          /* routed through the matchmaker relay, not direct P2P */
+    RecompDesyncBanner banner; /* the fight on screen desynced; shown with the readout off too */
     RecompNetplayStatsFallback fallback; /* non-zero while lockstep carries the fight after handback */
 } RecompNetplayStatsSample;
 
@@ -80,7 +81,7 @@ bool recomp_netplay_stats_track(RecompNetplayStatsMeter *meter,
    (for rendering and unit tests). */
 void recomp_netplay_stats_snapshot(const RecompNetplayStatsMeter *meter,
     const RecompNetplayStatsSample *sample, double now_ms, RecompOverlayNetplayStats *out);
-/* PC SETTINGS' Netplay Stats row: Off (the default) publishes nothing. */
+/* PC SETTINGS' Netplay Stats row: Off (the default) publishes only the desync banner. */
 void recomp_netplay_stats_set_enabled(bool on);
 /* The runner's overlay hook: samples the session once per shown frame and
    publishes the snapshot the HUD draws (or clears it when off or idle). */

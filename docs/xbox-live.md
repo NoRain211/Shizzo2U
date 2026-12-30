@@ -290,7 +290,9 @@ side. It also leaves out what each player's own widescreen and 5.1 choices
 shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
 players with different settings can fight each other. A desync is logged, dumped
-and marked on the netplay card, and the match goes on with rollback. A timeout,
+and marked on the netplay card and with a banner, and the match goes on with
+rollback but stays out of the rankings
+([desync checks](rollback-netcode.md#desync-checks)). A timeout,
 a failed rewind or a save on a mispredicted frame ends the session without
 stopping the runner, and the other runner is told so it ends its session too.
 After a timeout, both games are told that a player left; when a runner quits,
@@ -351,7 +353,8 @@ rematch with added latency.
   `doa1u_live_fight.c`) after the game's first-round lockstep handshake in
   `0x00032d20`, handing back to the game's Live code at match end or on a
   timeout. A desync is reported and the match goes on with rollback, as in
-  DOA2U. Start opens the game's online pause menu; the rollback window closes to
+  DOA2U, but its ranking result is still written. Start opens the game's online
+  pause menu; the rollback window closes to
   lockstep while that overlay is open so quit/save actions stay confirmed.
 - Voice chat uses the same native XVoice adapter and 48 kHz Opus voice path as
   DOA2U (`xvoice_adapter.c`, `live_voice.c`), with **F7** to mute and unmute and

@@ -18,7 +18,8 @@ bool recomp_game_in_fight(void);
 /* A Live fight predicts only while a round is live: the game-mode task in
    its match state (recomp_game_in_fight), the fight not frozen
    by the pause menu (g_game_tasks_suspended, 0x8783c9), time left
-   (g_round_timer_seconds, 0x87ae08) and both fighters' life (0x87ae54,
+   (g_round_timer_seconds, 0x87ae08, or g_round_timer_hundredths, 0x87d400:
+   the last second starts at 0 seconds) and both fighters' life (0x87ae54,
    stride 0x94) above 0. A KO or time-over ends it seconds before the save
    at the end of a match, so menus and saves run in lockstep, which never
    rewinds. */

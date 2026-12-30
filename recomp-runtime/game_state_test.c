@@ -360,6 +360,30 @@ static void test_host_awaits_fight(void)
     CHECK(!recomp_game_live_host_awaits_fight());
 }
 
+/* A round that runs out of time stays live through its last second, which g_round_timer_seconds
+   shows as 0 while g_round_timer_hundredths still counts down (round_timer_tick, 0x119320). */
+static void test_round_live_at_time_over(void)
+{
+    memset(recomp_fast_ram, 0, RECOMP_XBOX_RAM_SIZE);
+    uint8_t *const seconds = recomp_memory(0x0087ae08u, 1u), *const hundredths = recomp_memory(0x0087d400u, 1u);
+    uint8_t *const life = recomp_memory(0x0087ae54u, 1u);
+    *recomp_memory(0x008a56d0u, 1u) = 5u;
+    *life = 160u;
+    *recomp_memory(0x0087ae54u + 0x94u, 1u) = 160u;
+    static const struct { uint8_t seconds, hundredths; bool live; } times[] = {
+        {60u, 0u, true}, {1u, 98u, true}, {1u, 0u, true}, {0u, 98u, true}, {0u, 1u, true}, {0u, 0u, false},
+    };
+    for (size_t i = 0u; i < sizeof times / sizeof *times; ++i) {
+        *seconds = times[i].seconds;
+        *hundredths = times[i].hundredths;
+        CHECK(recomp_game_round_live() == times[i].live);
+    }
+    /* A KO in the last second still ends the round. */
+    *hundredths = 50u;
+    *life = 0u;
+    CHECK(!recomp_game_round_live());
+}
+
 int main(void)
 {
     recomp_fast_ram = calloc(1u, RECOMP_XBOX_RAM_SIZE);
@@ -370,6 +394,7 @@ int main(void)
     test_active_pad_and_session_members();
     test_host_awaits_fight();
     test_in_fight();
+    test_round_live_at_time_over();
     free(recomp_fast_ram);
     if (failures != 0) {
         fprintf(stderr, "game_state_test: %d failure(s)\n", failures);

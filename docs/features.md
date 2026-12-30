@@ -194,6 +194,8 @@ player slots; private and invite-only lobbies remain hidden and unspectatable.
   meter, ping and jitter, active input delay and rollback window (or
   `LOCKSTEP`), last and 1-second peak rollback depth, and a 6-second rolling
   sparkline ([details](rollback-netcode.md#netplay-stats)).
+- **Desync banner**: if the two games stop agreeing, a banner says so, even with
+  Netplay Stats off, and the match stays out of DOA2U's rankings.
 - **Input Delay** (**PC Settings > HUD**): `Auto` (adapts to ping) or fixed
   `0 F` to `8 F` (saved as `netplayDelay` in `private/launcher.json`, unless
   `RECOMP_ROLLBACK_DELAY` is set). Applies on the next match without

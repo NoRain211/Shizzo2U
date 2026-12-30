@@ -52,5 +52,7 @@ void recomp_overlay_hud_draw_frame_data(ImDrawList *dl, const RecompOverlayImgui
     const RecompOverlayFrameData &fd, const RecompOverlayHudLayout &layout);
 void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &state,
     const RecompOverlayNetplayStats &ns, const RecompOverlayHudLayout &layout);
+void recomp_overlay_hud_draw_desync_banner(ImDrawList *dl, const RecompOverlayImgui &state,
+    RecompDesyncBanner banner, const RecompOverlayHudLayout &layout);
 
 #endif

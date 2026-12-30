@@ -997,6 +997,9 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 # player index and the fight hooks, over fake guest pages. netplay_session.cpp
 # and the game's own bodies are stubbed inside the test.
 add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c game_rollback_config.c guest_snapshot.c live_fight_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_live_fight_test PRIVATE m)
+endif()
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
 add_executable(recomp_doa1u_live_fight_test live_fight_rules.c doa1u_live_fight.c game_state.c

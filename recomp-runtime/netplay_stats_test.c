@@ -353,6 +353,26 @@ int main(void)
     expect("non-desync fallback publishes visible snapshot", snap.visible &&
         snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK && snap.window == 0u);
 
+    /* A desynced match's banner shows with the row off, and goes with the next match. */
+    recomp_netplay_stats_set_enabled(false);
+    sample.fallback = RECOMP_NETPLAY_STATS_NONE;
+    sample.banner = RECOMP_DESYNC_BANNER_VOID;
+    for (int active = 0; active < 2; ++active) {
+        sample.active = active != 0;
+        recomp_netplay_stats_overlay(NULL);
+        snap = take_netplay();
+        expect("the banner shows without the card", !snap.visible && snap.banner == RECOMP_DESYNC_BANNER_VOID);
+    }
+    recomp_netplay_stats_set_enabled(true);
+    recomp_netplay_stats_overlay(NULL);
+    snap = take_netplay();
+    expect("the banner shows with the card", snap.visible && snap.banner == RECOMP_DESYNC_BANNER_VOID);
+    recomp_netplay_stats_set_enabled(false);
+    sample.banner = RECOMP_DESYNC_BANNER_OFF;
+    recomp_netplay_stats_overlay(NULL);
+    snap = take_netplay();
+    expect("the banner clears", !snap.visible && snap.banner == RECOMP_DESYNC_BANNER_OFF);
+
     /* The end of a session clears the readout for the next one. */
     s.active = false;
     s.fallback = RECOMP_NETPLAY_STATS_NONE;

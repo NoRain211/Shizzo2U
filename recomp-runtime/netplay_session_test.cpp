@@ -1789,6 +1789,74 @@ static void testPeerFinishedFirst()
     ends();
 }
 
+// Pause then Quit: the other side's normal end arrives while this side runs ahead on guesses.
+// Nothing failed, so there is no dump, no fallback card and no goodbye back.
+static void testPeerQuitWhileAhead()
+{
+    resetWorld();
+    collectDumps();
+    peer.know(20u);
+    peer.send();
+    CHECK(startSession());
+    while (recomp_live_rollback_frame() < 24u) runFrame();
+    peer.goodbye(ENDED_MAGIC, 0u);
+    CHECK(!runFrame().ran && !recomp_live_rollback_active());
+    CHECK(recomp_live_rollback_frame() == 24u && stops == 0u && sessionEnds == 1u);
+    CHECK(!stats().active && stats().fallback == RECOMP_NETPLAY_STATS_NONE);
+    CHECK(stats().banner == RECOMP_DESYNC_BANNER_OFF && !recomp_live_match_voided());
+    CHECK(dumpsWritten().empty() && playerLeaves.empty() && endedSent() == 0u && goodbyesSent() == 0u);
+    ends();
+}
+
+// A desync voids the match past its session's end, until the next match starts.
+static void testDesyncVoidsMatchUntilNext()
+{
+    const auto desync = [] {
+        resetWorld();
+        peer.know(40u);
+        peer.send();
+        CHECK(startSession());
+        while (recomp_live_rollback_frame() < 2u) runFrame();
+        peer.send(1u, frames[1].hash ^ 1u); // frame 1 only reports
+        while (recomp_live_rollback_frame() < 31u) runFrame();
+        CHECK(!recomp_live_match_voided() && stats().banner == RECOMP_DESYNC_BANNER_OFF);
+        peer.send(30u, frames[30].hash ^ 1u);
+        runFrame();
+        CHECK(stats().banner == RECOMP_DESYNC_BANNER_VOID && recomp_live_match_voided());
+    };
+    const auto end = [] {
+        peer.goodbye(ENDED_MAGIC, 0u);
+        while (runFrame().ran) {}
+        CHECK(!recomp_live_rollback_active());
+    };
+    desync();
+    recomp_live_match_started(); // not a new match while this one runs
+    CHECK(recomp_live_match_voided());
+    end();
+    // The game's own lockstep shows the results: still the same match.
+    CHECK(!stats().active && stats().banner == RECOMP_DESYNC_BANNER_VOID && recomp_live_match_voided());
+    // Back in the lobby the banner goes, but the match stays void.
+    ram[modeAddress] = 0u;
+    CHECK(stats().banner == RECOMP_DESYNC_BANNER_OFF && recomp_live_match_voided());
+    ram[modeAddress] = 5u;
+    recomp_live_round_started(opponentIna);
+    CHECK(stats().banner == RECOMP_DESYNC_BANNER_OFF && !recomp_live_match_voided());
+
+    // A match that keeps the game's own lockstep starts clean too.
+    desync();
+    end();
+    recomp_live_match_started();
+    CHECK(stats().banner == RECOMP_DESYNC_BANNER_OFF && !recomp_live_match_voided());
+
+    // A result already written stands, and the banner does not claim otherwise.
+    desync();
+    recomp_live_match_result_written();
+    CHECK(!recomp_live_match_voided() && stats().banner == RECOMP_DESYNC_BANNER_ON);
+    end();
+    recomp_live_match_started();
+    ends();
+}
+
 // The connection drops as the match ends, so the other side's last ack never comes. This side
 // has every pad it needs: it finishes after 2 s, and the connected opponent stays in the lobby.
 static void testDropoutAtStopFrame()
@@ -3044,6 +3112,8 @@ int main()
     run("player 1's hidden rumble reaches port 0", testPlayerOneHiddenRumble);
     run("stop bit handshake", testStopBitHandshake);
     run("the end's goodbye carries the last pads", testEndBurstCarriesLastPads);
+    // Before the tests that write dumps: a boot writes only four, and past them no dump proves nothing.
+    run("the other side quit while this side ran ahead", testPeerQuitWhileAhead);
     run("desync reports once and keeps rolling back", testDesyncReportsOnceAndKeepsRollingBack);
     run("real desync stop learned by rewind", testRealDesyncStopLearnedByRewind);
     run("closed window stall uses full 15s grace", testClosedWindowStallUsesFullGrace);
@@ -3061,6 +3131,7 @@ int main()
     run("a session-start desync only reports", testSessionStartDesyncReportsOnly);
     run("the other side's failed session writes desync spans", testPeerEndedWritesDump);
     run("the other side finished first", testPeerFinishedFirst);
+    run("a desync voids the match until the next one", testDesyncVoidsMatchUntilNext);
     run("a dropout at the stop frame ends gently", testDropoutAtStopFrame);
     run("the other side's end waits for a due rewind", testPeerEndWaitsForRewind);
     run("peer left", testPeerLeft);

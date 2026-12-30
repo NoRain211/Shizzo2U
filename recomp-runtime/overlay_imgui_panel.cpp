@@ -1160,6 +1160,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         recomp_overlay_hud_draw_frame_data(dl, state, hud.frame_data, layout);
         recomp_overlay_hud_draw_netplay(dl, state, hud.netplay, layout);
+        recomp_overlay_hud_draw_desync_banner(dl, state, hud.netplay.banner, layout);
         drawStageVariantPill(dl, state, hud.stage_variant, layout);
         drawRandomHintPill(dl, state, hud.random_hint, layout);
     }

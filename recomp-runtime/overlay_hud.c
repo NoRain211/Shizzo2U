@@ -35,9 +35,14 @@ static bool frame_data_fresh(double now_ms)
     return snapshot_fresh(published_frame_data.visible, published_frame_data_ms, now_ms);
 }
 
+static bool netplay_shown(const RecompOverlayNetplayStats *stats)
+{
+    return stats->visible || stats->banner != RECOMP_DESYNC_BANNER_OFF;
+}
+
 static bool netplay_fresh(double now_ms)
 {
-    return snapshot_fresh(published_netplay.visible, published_netplay_ms, now_ms);
+    return snapshot_fresh(netplay_shown(&published_netplay), published_netplay_ms, now_ms);
 }
 
 static bool stage_variant_fresh(double now_ms)
@@ -76,7 +81,7 @@ void recomp_overlay_hud_publish_netplay_at(const RecompOverlayNetplayStats *stat
         published_netplay_ms = 0.0;
     } else {
         published_netplay = *stats;
-        published_netplay_ms = stats->visible ? now_ms : 0.0;
+        published_netplay_ms = netplay_shown(stats) ? now_ms : 0.0;
     }
     recomp_host_spinlock_unlock(&hud_lock);
 }
@@ -134,7 +139,7 @@ bool recomp_overlay_hud_take_all_at(RecompOverlayHudSnapshot *out, double now_ms
         if (random_hint_fresh(now_ms)) out->random_hint = published_random_hint;
     }
     recomp_host_spinlock_unlock(&hud_lock);
-    return out->frame_data.visible || out->netplay.visible || out->stage_variant.visible ||
+    return out->frame_data.visible || netplay_shown(&out->netplay) || out->stage_variant.visible ||
         out->random_hint.visible;
 }
 

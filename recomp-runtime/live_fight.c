@@ -7,6 +7,7 @@
 #include "live_session.h"
 #include "runtime.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -88,6 +89,14 @@
      17 Tag pair throws from bit 0 of g_video_mode_flags (0xe65a98). Clear
      bit 0 only across this call during an active Live session so 4:3 and 16:9
      peers keep the same camera side byte (0x87d49f).
+   - sphere_in_view_cone 0x286790 (ECX = sphere) decides when a thrown item
+     (0x53680, called from 0x53fb5) comes to rest: once it leaves the camera's
+     view, which clears the "item is out" byte (0x850508 + slot) that lets the
+     throw move start again. Both peers test the 4:3 view, for that call only.
+   - ranking_write_match_result 0xd08e0 and ranking_write_character_stats_board
+     0x297870 write the match's result. The match start (0xd07f0) already wrote
+     it as lost and unfinished, so after a desync the first restores the record
+     from before the match, instead of leaving that, and the second does nothing.
 
    - lockstep_set_requested_delay_batches 0x293a60 and
      lockstep_set_requested_batch_frames 0x293a90 (cdecl, 1 argument each)
@@ -143,6 +152,21 @@ enum {
     LOCKSTEP_NEXT_DELAY = 0x00f0a734u,  /* the next start's delay in batches */
     LOCKSTEP_NEXT_FRAMES = 0x00f09a54u, /* the next start's frames per batch */
     FIGHTER_RENDER_OPTIONS = 0x008504ecu, /* g_fighter_render_options */
+    ITEM_VIEW_TEST_RETURN = 0x00053fbau, /* after 0x53680's call to 0x286790 */
+    VIEW_HALF_TAN_X = 0x00879bf4u, /* g_view_half_tan_x */
+    VIEW_HALF_SIN_X = 0x00877c6cu, /* g_view_half_sin_x */
+    VIEW_HALF_COS_X = 0x0087d228u, /* g_view_half_cos_x */
+    VIEW_HALF_TAN_Y = 0x00877e9cu, /* g_view_half_tan_y: the same at every picture shape */
+    LOCAL_PLAYER_SLOT = 0x00298f70u,   /* online_get_local_player_slot: -1 when watching */
+    GRADE_FROM_POINTS = 0x002980b0u,   /* ranking_grade_from_points(points) */
+    WRITE_GRADE_POINTS = 0x00297550u,  /* ranking_write_grade_points(points, grade) */
+    WRITE_WIN_STREAK = 0x0029b380u,    /* ranking_write_win_streak(streak) */
+    WRITE_BATTLE_TYPES = 0x00297700u,  /* ranking_write_all_battle_types(won, lost, unfinished) */
+    BROADCAST_GRADE = 0x0029bde0u,     /* ranking_broadcast_grade */
+    PROFILE_READ_START = 0x0029ba30u,  /* ranking_profile_page_read_start */
+    ONLINE_MATCH_TYPE = 0x00f19a4fu,   /* types 2 and 3 keep no win streak */
+    MATCH_START_POINTS = 0x008a3c9cu,  /* the player's points before the match (0xd07f0) */
+    MATCH_START_STREAK = 0x008a3ae8u,  /* and their win streak */
 };
 
 /* Zeroed at each match's round start, before the session's first save. */
@@ -177,6 +201,9 @@ extern void sub_00293980(void); /* online_lockstep_request_stop */
 extern void sub_00127A00(void); /* online_seed_random_from_session */
 extern void sub_00011810(void); /* fighter_should_crouch_after_move */
 extern void sub_000376D0(void); /* camera_pick_move_camera */
+extern void sub_00286790(void); /* sphere_in_view_cone */
+extern void sub_000D08E0(void); /* ranking_write_match_result */
+extern void sub_00297870(void); /* ranking_write_character_stats_board */
 extern void sub_00294C90(void); /* online_msg10_load_ring_record */
 extern void sub_00295250(void); /* online_msg10_stream_end */
 extern void sub_00295720(void); /* online_msg10_stream_end_match */
@@ -515,6 +542,7 @@ static void live_round_start(void)
     /* Aborted (the peer left or the handshake failed): there is no fight to
        roll back, so leave the game to its own session messages. */
     if (recomp_runtime.registers.eax != 0u) return;
+    recomp_live_match_started();
     /* Survival (mode 6) and multi-member Team Battle (mode 8 with >1 member on
        either team) swap fighters mid-match; only one side re-enters 0xd1000 at
        a swap while the other restarts lockstep in place (0xd1570 / 0xd2070),
@@ -599,6 +627,73 @@ static void live_camera_pick_move_camera(void)
     *recomp_memory_u32(VIDEO_MODE_FLAGS) = saved;
 }
 
+static RecompFunction view_test_body = sub_00286790; /* or the decompiled body */
+
+void recomp_live_set_view_test_body(RecompFunction body)
+{
+    view_test_body = body != NULL ? body : sub_00286790;
+}
+
+/* The cone's height is the same at every picture shape, so the 4:3 width comes from it.
+   Drawing keeps this PC's own cone. */
+static void live_sphere_in_view_cone(void)
+{
+    if (*recomp_memory_u32(recomp_runtime.registers.esp) != ITEM_VIEW_TEST_RETURN || !synced_fight()) {
+        view_test_body();
+        return;
+    }
+    static const uint32_t addresses[3] = {VIEW_HALF_TAN_X, VIEW_HALF_SIN_X, VIEW_HALF_COS_X};
+    float saved[3], tan_y;
+    memcpy(&tan_y, recomp_memory(VIEW_HALF_TAN_Y, sizeof tan_y), sizeof tan_y);
+    const float tan_x = tan_y * (4.0f / 3.0f);
+    const float squared = tan_x * tan_x;
+    const float cos_x = 1.0f / sqrtf(1.0f + squared);
+    const float shared[3] = {tan_x, tan_x * cos_x, cos_x};
+    for (unsigned i = 0u; i < 3u; ++i) {
+        uint8_t *const value = recomp_memory(addresses[i], sizeof(float));
+        memcpy(&saved[i], value, sizeof(float));
+        memcpy(value, &shared[i], sizeof(float));
+    }
+    view_test_body();
+    for (unsigned i = 0u; i < 3u; ++i) memcpy(recomp_memory(addresses[i], sizeof(float)), &saved[i], sizeof(float));
+}
+
+static uint32_t call_guest(uint32_t address, const uint32_t *arguments, unsigned count)
+{
+    kernel_call_guest(address, arguments, count);
+    return recomp_runtime.registers.eax;
+}
+
+/* ranking_write_match_result (0xd08e0, cdecl, no arguments). The boards hold running totals,
+   so a write left out here would still count the match at the next one. */
+static void live_write_match_result(void)
+{
+    if (!recomp_live_match_voided()) {
+        recomp_live_match_result_written();
+        sub_000D08E0();
+        return;
+    }
+    if (call_guest(LOCAL_PLAYER_SLOT, NULL, 0u) != UINT32_MAX) {
+        const uint32_t points = *recomp_memory_u32(MATCH_START_POINTS);
+        const uint32_t grade = call_guest(GRADE_FROM_POINTS, &points, 1u);
+        call_guest(WRITE_GRADE_POINTS, (const uint32_t[]){points, grade}, 2u);
+        const uint8_t type = *recomp_memory(ONLINE_MATCH_TYPE, 1u);
+        if (type != 2u && type != 3u) call_guest(WRITE_WIN_STREAK, recomp_memory_u32(MATCH_START_STREAK), 1u);
+        call_guest(WRITE_BATTLE_TYPES, (const uint32_t[]){0u, 0u, UINT32_MAX}, 3u);
+        call_guest(BROADCAST_GRADE, NULL, 0u);
+        call_guest(PROFILE_READ_START, NULL, 0u);
+        fprintf(stderr, "recomp live: the match desynced; the rankings keep the record from before it\n");
+    }
+    kernel_return_caller_cleanup(0u);
+}
+
+/* ranking_write_character_stats_board (0x297870, cdecl, 2 arguments). */
+static void live_write_character_stats(void)
+{
+    if (recomp_live_match_voided()) kernel_return_caller_cleanup(0u);
+    else sub_00297870();
+}
+
 static void live_should_crouch_after_move(void)
 {
     if (synced_fight()) {
@@ -653,6 +748,9 @@ RecompFunction recomp_live_fight_lookup(uint32_t guest_address)
         case 0x00127a00u: return live_seed_random;
         case 0x00011810u: return live_should_crouch_after_move;
         case 0x000376d0u: return live_camera_pick_move_camera;
+        case 0x00286790u: return live_sphere_in_view_cone;
+        case 0x000d08e0u: return live_write_match_result;
+        case 0x00297870u: return live_write_character_stats;
         case 0x00294c90u: return live_msg10_load_ring_record;
         case 0x00295250u: return live_msg10_end_a;
         case 0x00295720u: return live_msg10_end_b;

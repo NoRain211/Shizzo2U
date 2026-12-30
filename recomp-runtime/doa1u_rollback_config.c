@@ -136,6 +136,7 @@ const RecompGameRollbackConfig recomp_game_rollback_doa1u = {
         .match_exclude_value = 4u,
         .tasks_suspended_addr = 0x0030ae36u,   /* g_lockstep_tasks_paused */
         .round_timer_addr = 0x0030d8eau,       /* g_round_timer_seconds */
+        .round_timer_hundredths_addr = 0u,     /* not identified: the last second runs in lockstep */
         .fighter_life_addr = 0x0030d9c0u,      /* g_fighters[0].life (+0x20), stride 0x58 */
         .fighter_life_stride = 0x58u,
         .round_live_battle_state_addr = 0x0033227cu, /* g_battle_state: 1 = Fighting */

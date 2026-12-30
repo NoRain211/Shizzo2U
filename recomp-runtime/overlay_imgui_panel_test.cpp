@@ -445,6 +445,25 @@ int main()
     expect("netplay alone renders cleanly",
         dd_net != nullptr && dd_net->CmdListsCount > 0 && dd_net->TotalVtxCount > 80);
 
+    /* The desync banner alone, inside every window and near the top of the picture. */
+    RecompOverlayNetplayStats banner{};
+    banner.banner = RECOMP_DESYNC_BANNER_VOID;
+    for (const auto &sz : sizes) {
+        const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
+        recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        recomp_overlay_hud_publish_netplay_at(&banner, 0.0);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        bool inside = dd != nullptr && dd->TotalVtxCount > 80;
+        if (dd != nullptr)
+            for (const auto *list : dd->CmdLists)
+                for (const auto &v : list->VtxBuffer)
+                    inside = inside && v.pos.x >= 0.0f && v.pos.x <= static_cast<float>(sz[0]) &&
+                        v.pos.y >= 0.0f && v.pos.y <= static_cast<float>(sz[1]) * 0.4f;
+        expect("desync banner renders without the netplay card", inside);
+    }
+
     recomp_overlay_hud_publish_netplay_at(nullptr, 0.0);
 
     /* Stage Select variant discoverability cue renders inside layout.hud across

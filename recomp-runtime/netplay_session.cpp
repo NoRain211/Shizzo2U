@@ -85,6 +85,8 @@ struct RollbackConfig {
     // Budget frames taken off because rewinds kept running over, and the seconds since the last such one.
     std::uint32_t budgetEase = 0u, easySeconds = 0u;
     RecompNetplay net;
+    // The newest match desynced, and its result was written; both hold past its session, to the next match.
+    bool matchDesynced = false, matchResultWritten = false;
     // Desync check ring and D2DS dump writer; kept across sessions so matches allocate nothing.
     RecompDesyncLog desyncLog;
 };
@@ -685,6 +687,13 @@ static bool liveOpponentEnded()
             (s.rewind_to != RECOMP_ROLLBACK_NONE || s.frame < s.remote_count ||
                 (s.frame == s.remote_count && s.frame == rollback.cur.stop)))
             return false;
+        if (rollback.net.peer_end_reason == 0u) {
+            // The other player left the fight (Pause, Quit) while this side ran ahead on guesses: nothing failed.
+            std::fprintf(stderr, "recomp live: the other player ended the fight at frame %u\n",
+                rollback.cur.session.frame);
+            requestEnd(false);
+            return true;
+        }
         std::fprintf(stderr, "recomp live: the other player's session ended at frame %u (%s)\n",
             rollback.cur.session.frame, recomp_live_end_reason_id(rollback.net.peer_end_reason));
         // Keep this side's confirmed checks alongside any failure on the other side.
@@ -1203,6 +1212,7 @@ static void compareChecks()
     // Guest RAM differed before the session; frame 30's check decides whether the fight did.
     if (sessionStart) return;
     rollback.cur.desyncReported = true;
+    rollback.matchDesynced = true;
     if (rollback.dump != nullptr)
         std::fprintf(stderr, "recomp netplay: guest RAM at frame %u goes to %s\n", rollback.cur.session.frame,
             rollback.dump);
@@ -1508,6 +1518,21 @@ std::uint32_t recomp_live_rollback_frame(void)
     return rollback.cur.session.frame;
 }
 
+void recomp_live_match_started(void)
+{
+    if (!rollback.cur.active) rollback.matchDesynced = rollback.matchResultWritten = false;
+}
+
+void recomp_live_match_result_written(void)
+{
+    rollback.matchResultWritten = true;
+}
+
+bool recomp_live_match_voided(void)
+{
+    return rollback.matchDesynced && !rollback.matchResultWritten;
+}
+
 static void clearFallbackIfFightLeft()
 {
     if (rollback.cur.fallback != RECOMP_NETPLAY_STATS_NONE && !inMatchState())
@@ -1527,6 +1552,9 @@ bool recomp_netplay_session_stats(RecompNetplayStatsSample *sample)
             : rollback.cur.fallback)
         : RECOMP_NETPLAY_STATS_NONE;
     const bool inFallback = !rollback.cur.active && fallback != RECOMP_NETPLAY_STATS_NONE;
+    if (rollback.matchDesynced && inMatchState())
+        sample->banner = recomp_live_match_voided() && recomp_game_rollback_config()->fight.desync_voids_ranking
+            ? RECOMP_DESYNC_BANNER_VOID : RECOMP_DESYNC_BANNER_ON;
     sample->active = rollback.cur.active;
     sample->fallback = fallback;
     sample->loopback = rollback.mode == RollbackMode::Loopback;
@@ -1563,6 +1591,7 @@ void recomp_live_round_started(std::uint32_t opponent_ina)
         std::fprintf(stderr, "recomp live: cannot tell the local fighter; no session starts\n");
         return;
     }
+    recomp_live_match_started();
     rollback.player = recomp_live_player_index(local, opponent_ina);
     // A new round supersedes the last fight's tail and any prior fallback HUD state.
     if (rollback.cur.phase == LivePhase::Tail) rollback.cur.phase = LivePhase::Idle;

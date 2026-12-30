@@ -45,7 +45,8 @@ the center with that panel and keeps its size, since its projection already
 has the screen's shape; its scissor fits the same way, and program draws
 shift their viewport offset in c59. The projections live in guest RAM,
 outside the ranges a Live fight's desync check hashes, so each player keeps
-their own shape.
+their own shape. Only a thrown accessory's view test uses the 4:3 cone online
+([desync checks](rollback-netcode.md#desync-checks)).
 
 Both presenters include the pinned upstream SMAA shader and lookup tables.
 `RECOMP_D3D_MSAA=1/2/4/8/16/32` selects main-target samples, with GPU capability

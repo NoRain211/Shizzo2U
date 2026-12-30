@@ -11,6 +11,7 @@
 #include "live_session.h"
 #include "runtime.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,8 @@ static uint8_t fight_ram[0x8400];
 static uint8_t frontend_active_pad;
 /* 0x854de0: pending fighter stencil-shadow draw flag. */
 static uint8_t stencil_shadow_flag;
+/* 0x8a3a00..0x8a3d00: the match's ranking points and streak from before it. */
+static uint8_t match_ram[0x300];
 /* 0xe65a98: g_video_mode_flags (bit 0 = widescreen). */
 static uint32_t video_mode_flags;
 /* 0x87ae30, 0x87aec4: g_match_side_setup for sides 0 and 1. */
@@ -59,6 +62,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087ae30u && width == 1u) return &side_setup[0];
     if (address == 0x0087aec4u && width == 1u) return &side_setup[1];
     if (address >= FIGHT_BASE && address + width <= FIGHT_BASE + sizeof fight_ram) return fight_ram + (address - FIGHT_BASE);
+    if (address >= 0x008a3a00u && address + width <= 0x008a3d00u) return match_ram + (address - 0x008a3a00u);
     if (address == 0x008504ecu && width == 4u) return (uint8_t *)&fighter_render_options;
     if (address == 0x00df57bcu && width == 1u) return &frontend_active_pad;
     if (address == 0x00854de0u && width == 1u) return &stencil_shadow_flag;
@@ -116,6 +120,39 @@ void recomp_live_round_started(uint32_t opponent_ina)
     bones_clear_at_start = fight_zero(0x00875c20u, 0x00877c20u);
 }
 void recomp_live_request_stop(void) { ++stop_requests; }
+static unsigned match_starts, results_written;
+static bool match_voided;
+void recomp_live_match_started(void) { ++match_starts; }
+void recomp_live_match_result_written(void) { ++results_written; }
+bool recomp_live_match_voided(void) { return match_voided; }
+
+static float view_cone_seen[3]; /* tan, sin and cos of the half width */
+static unsigned view_test_calls;
+static void read_view_cone(float cone[3])
+{
+    static const uint32_t addresses[3] = {0x00879bf4u, 0x00877c6cu, 0x0087d228u};
+    for (unsigned i = 0u; i < 3u; ++i) memcpy(&cone[i], recomp_memory(addresses[i], 4u), 4u);
+}
+void sub_00286790(void)
+{
+    ++view_test_calls;
+    read_view_cone(view_cone_seen);
+    recomp_runtime.registers.eax = 1u;
+    recomp_runtime.registers.esp += 4u;
+}
+static unsigned decomp_view_tests;
+static void decomp_view_test(void)
+{
+    ++decomp_view_tests;
+    sub_00286790();
+}
+static unsigned original_results, original_character_stats;
+void sub_000D08E0(void) { ++original_results; recomp_runtime.registers.esp += 4u; }
+void sub_00297870(void) { ++original_character_stats; recomp_runtime.registers.esp += 4u; }
+/* The ranking calls a voided result makes, with their arguments. */
+static uint32_t local_player_slot;
+static unsigned grade_writes, streak_writes, type_writes, grade_broadcasts, profile_reads;
+static uint32_t grade_args[2], streak_arg, type_args[3];
 
 void sub_00298930(void) { ++original_lockstep_frames; }
 void sub_000D1000(void)
@@ -250,6 +287,17 @@ void recomp_dispatch_indirect_site(uint32_t address, uint32_t saved_esp, const c
         ++lockstep_resets;
         *recomp_memory_u32(0x00f0a734u) = 3u;
         *recomp_memory_u32(0x00f09a54u) = 1u;
+    }
+    const uint32_t args = recomp_runtime.registers.esp + 4u;
+    switch (address) {
+    case 0x00298f70u: recomp_runtime.registers.eax = local_player_slot; break;
+    case 0x002980b0u: recomp_runtime.registers.eax = *recomp_memory_u32(args) / 1000u; break;
+    case 0x00297550u: ++grade_writes; memcpy(grade_args, recomp_memory(args, 8u), 8u); break;
+    case 0x0029b380u: ++streak_writes; streak_arg = *recomp_memory_u32(args); break;
+    case 0x00297700u: ++type_writes; memcpy(type_args, recomp_memory(args, 12u), 12u); break;
+    case 0x0029bde0u: ++grade_broadcasts; break;
+    case 0x0029ba30u: ++profile_reads; break;
+    default: break;
     }
     if (address == 0x00293980u) { /* online_lockstep_request_stop */
         ++lockstep_stop_requests;
@@ -898,6 +946,109 @@ static void test_camera_pick_move_camera(void)
     pick();
     CHECK(camera_pick_calls == 4u && camera_pick_video_flags_seen == 0x00000010u);
     CHECK(video_mode_flags == 0x00000011u);
+}
+
+static void set_view_cone(float tan_y, float aspect)
+{
+    const float tan_x = tan_y * aspect, cos_x = 1.0f / sqrtf(1.0f + tan_x * tan_x), sin_x = tan_x * cos_x;
+    memcpy(recomp_memory(0x00877e9cu, 4u), &tan_y, 4u);
+    memcpy(recomp_memory(0x00879bf4u, 4u), &tan_x, 4u);
+    memcpy(recomp_memory(0x00877c6cu, 4u), &sin_x, 4u);
+    memcpy(recomp_memory(0x0087d228u, 4u), &cos_x, 4u);
+}
+
+/* The thrown item's view test sees the same 4:3 cone on every picture shape; any other
+   test, and one outside a Live fight, sees this PC's own. */
+static void test_thrown_item_view(void)
+{
+    reset_guest();
+    live_on = true;
+    const RecompFunction test = recomp_live_fight_lookup(0x00286790u);
+    CHECK(test != NULL);
+    if (test == NULL) return;
+    static const float aspects[] = {4.0f / 3.0f, 16.0f / 9.0f, 32.0f / 9.0f};
+    float shared[3];
+    for (unsigned i = 0u; i < 3u; ++i) {
+        float own[3], after[3];
+        set_view_cone(0.5f, aspects[i]);
+        read_view_cone(own);
+        for (unsigned call = 0u; call < 3u; ++call) {
+            session_active = call != 1u;
+            recomp_runtime.registers.esp = 0x1040u;
+            *recomp_memory_u32(0x1040u) = call == 2u ? 0x00288aabu : 0x00053fbau; /* model_draw's, or the item's */
+            test();
+            CHECK(recomp_runtime.registers.eax == 1u && recomp_runtime.registers.esp == 0x1044u);
+            read_view_cone(after);
+            CHECK(memcmp(own, after, sizeof own) == 0);
+            if (call != 0u) {
+                CHECK(memcmp(view_cone_seen, own, sizeof own) == 0);
+            } else if (i == 0u) {
+                memcpy(shared, view_cone_seen, sizeof shared);
+                CHECK(memcmp(shared, own, sizeof shared) == 0);
+            } else {
+                CHECK(memcmp(view_cone_seen, shared, sizeof shared) == 0);
+            }
+        }
+    }
+    /* The game's own lockstep needs it too, and the decompiled body runs in the original's place. */
+    session_active = false;
+    *recomp_memory_u32(0x00f191c8u) = 3u;
+    recomp_live_set_view_test_body(decomp_view_test);
+    recomp_runtime.registers.esp = 0x1040u;
+    *recomp_memory_u32(0x1040u) = 0x00053fbau;
+    test();
+    CHECK(decomp_view_tests == 1u && memcmp(view_cone_seen, shared, sizeof shared) == 0);
+    recomp_live_set_view_test_body(NULL);
+    recomp_runtime.registers.esp = 0x1040u;
+    test();
+    CHECK(decomp_view_tests == 1u && view_test_calls == 11u);
+    *recomp_memory_u32(0x00f191c8u) = 0u;
+}
+
+/* After a desync the match's result is not written: the record from before the match is,
+   which also takes back the unfinished loss its start wrote. */
+static void test_voided_match_result(void)
+{
+    reset_guest();
+    live_on = true;
+    const RecompFunction result = recomp_live_fight_lookup(0x000d08e0u);
+    const RecompFunction character = recomp_live_fight_lookup(0x00297870u);
+    CHECK(result != NULL && character != NULL);
+    if (result == NULL || character == NULL) return;
+    *recomp_memory_u32(0x008a3c9cu) = 4200u;
+    *recomp_memory_u32(0x008a3ae8u) = 6u;
+
+    match_voided = false;
+    recomp_runtime.registers.esp = 0x1f00u;
+    result();
+    recomp_runtime.registers.esp = 0x1f00u;
+    character();
+    CHECK(original_results == 1u && original_character_stats == 1u && results_written == 1u && grade_writes == 0u);
+
+    match_voided = true;
+    local_player_slot = 1u;
+    recomp_runtime.registers.esp = 0x1f00u;
+    result();
+    CHECK(recomp_runtime.registers.esp == 0x1f04u);
+    CHECK(grade_writes == 1u && grade_args[0] == 4200u && grade_args[1] == 4u);
+    CHECK(streak_writes == 1u && streak_arg == 6u);
+    CHECK(type_writes == 1u && type_args[0] == 0u && type_args[1] == 0u && type_args[2] == UINT32_MAX);
+    CHECK(grade_broadcasts == 1u && profile_reads == 1u);
+    recomp_runtime.registers.esp = 0x1f00u;
+    character();
+    CHECK(recomp_runtime.registers.esp == 0x1f04u);
+    CHECK(original_results == 1u && original_character_stats == 1u && results_written == 1u);
+
+    /* Match types 2 and 3 keep no streak, and a spectator has no record. */
+    *recomp_memory(0x00f19a4fu, 1u) = 2u;
+    recomp_runtime.registers.esp = 0x1f00u;
+    result();
+    CHECK(grade_writes == 2u && streak_writes == 1u);
+    local_player_slot = UINT32_MAX;
+    recomp_runtime.registers.esp = 0x1f00u;
+    result();
+    CHECK(grade_writes == 2u && type_writes == 2u && original_results == 1u);
+    match_voided = false;
 }
 
 static void test_should_crouch_after_move(void)
@@ -1613,6 +1764,8 @@ int main(void)
     test_lookup();
     test_hidden_draw_skips();
     test_camera_pick_move_camera();
+    test_thrown_item_view();
+    test_voided_match_result();
     test_should_crouch_after_move();
     test_seed_random();
     test_seed_inputs_and_batch_reset();

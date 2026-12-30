@@ -164,17 +164,18 @@ static void dummy_multi_cloth_physics_init(void) { ++dummy_multi_cloth_phys_call
 static void dummy_fighter_props_physics_init(void) { ++dummy_fighter_props_phys_calls; }
 
 static bool stub_accessory_item;
-static RecompFunction accessory_item_body;
+static RecompFunction accessory_item_body, view_test_body;
 static void dummy_live_accessory_item(void) {}
 static void dummy_decomp_accessory_item(void) {}
 
 RecompFunction recomp_live_fight_lookup(uint32_t address)
 {
-    if (stub_accessory_item && address == 0x00053680u) return dummy_live_accessory_item;
+    if (stub_accessory_item && (address == 0x00053680u || address == 0x00286790u)) return dummy_live_accessory_item;
     return address == 0x0005a740u ? stub_live_fight_render_task : NULL;
 }
 
 void recomp_live_set_accessory_item_body(RecompFunction body) { accessory_item_body = body; }
+void recomp_live_set_view_test_body(RecompFunction body) { view_test_body = body; }
 
 RecompFunction recomp_live_tv_lookup(uint32_t address)
 {
@@ -228,7 +229,8 @@ bool recomp_live_tv_spectating(void) { return false; }
 
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 {
-    return stub_accessory_item && address == 0x00053680u ? dummy_decomp_accessory_item : NULL;
+    return stub_accessory_item && (address == 0x00053680u || address == 0x00286790u)
+        ? dummy_decomp_accessory_item : NULL;
 }
 
 RecompFunction recomp_fiber_lookup_manual(uint32_t address)
@@ -834,6 +836,8 @@ static int test_fighter_render_task_multi_cloth(void)
     stub_accessory_item = true;
     ok &= recomp_lookup_manual(0x00053680u) == dummy_live_accessory_item &&
         accessory_item_body == dummy_decomp_accessory_item;
+    ok &= recomp_lookup_manual(0x00286790u) == dummy_live_accessory_item &&
+        view_test_body == dummy_decomp_accessory_item;
     stub_accessory_item = false;
 
     /* 0x587f0 chains fighter_props (base) into multi_cloth when both hook it. */

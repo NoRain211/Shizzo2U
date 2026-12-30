@@ -351,6 +351,12 @@ counters; it writes no guest memory, input record or desync hash, so it is safe
 in a Live fight and applies at once online (the reworked ImGui card has been
 verified in unit and presenter tests, not yet in a live SyncTest run).
 
+A match that desyncs also shows a red banner at the top of the picture, `DESYNC
+DETECTED - MATCH WILL NOT COUNT`, whether the row is on or not, until its fight
+is left. Like the card, it is host output only. In DOA1U, whose ranking code is
+not hooked, and after a desync found once the result was already written, it
+says only `DESYNC DETECTED`.
+
 ## Transport and pacing
 
 `netplay.c` sends one UDP packet per frame, and repeats the newest one every
@@ -566,7 +572,9 @@ Limits of the transport:
   half a second, then sends `D2EN` (the session ended, the player stays in the
   match) or `D2BY` (the player leaves) six times over half a second. A side that
   gets a normal `D2EN` before its own stop frame still runs up to it on the pads
-  it holds, and does not wait there for the last ack. When neither the ack nor a
+  it holds, and does not wait there for the last ack. A side that already ran
+  ahead of those pads on guesses, as when the other player picks Pause and Quit,
+  hands the fight back to the game with no dump and no `FALLBACK` mark. When neither the ack nor a
   `D2EN` comes, a side holding every pad finishes after 2 s. For 15 s after a
   session ends, the transport answers an opponent that still sends with this
   side's last pads and goodbye (`answer_ended` in `live_transport.c`), so a
@@ -601,7 +609,16 @@ side ends first); writes guest RAM to
 `RECOMP_ROLLBACK_DUMP` when that is set (as of the frame that found it, a
 few frames after the checked one); and marks the netplay card with `DESYNC`.
 The session goes on with rollback, and later checks of that match stay quiet.
-So a false alarm costs a log line and a dump, not the match. Loopback runs
+
+The match no longer counts in DOA2U's rankings, on either side. The game writes
+a match as lost and unfinished when it starts (`0xd07f0`) and writes the result
+over that when it ends (`0xd08e0`), as running totals. Blocking only the last
+write would leave both players with the loss, and the next match would upload the
+desynced one anyway. So the match-end hook (`live_fight.c`) writes back the
+points, win streak and unfinished count from before the match, and the character
+board (`0x297870`) is left alone. The next match starts clean. A desync found
+only after the result was written cannot undo it. A false alarm costs the
+match's ranking result as well as a log line and a dump. Loopback runs
 make no desync checks. A side stalled on the other still compares. Every 20 matching checks
 the log says so, with the slowest check.
 
@@ -664,7 +681,11 @@ One camera byte is not local: `camera_pick_move_camera` (`0x376d0`) picks a
 move's camera side from the picture's shape, and `0x87d49f` holds the result,
 which the fight reads. A 16:9 and a 4:3 player could then play different
 fights. In a session the hook gives both the 4:3 answer, and the byte stays
-checked. With the whole of guest
+checked. A thrown accessory (`fighter_accessory_item_update`, `0x53680`) had the
+same problem: it comes to rest when it leaves the camera's view, and only then
+may the throw move start again. Its view test (`0x286790`, called from
+`0x53fb5`) now uses the 4:3 cone on both sides; drawing keeps each PC's own.
+With the whole of guest
 RAM hashed, the first live round failed its first check after the HUD
 appeared, at frame 1,500, and both sides' guest RAM at that frame differed in
 15 bytes, all of them HUD colours. SyncTest and the dumps still compare them.
