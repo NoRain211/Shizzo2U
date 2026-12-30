@@ -299,6 +299,7 @@ static void submit_fighter_pass(unsigned fighter, unsigned menu_team, bool keep_
     {
         RecompD3dPresenterDrawCommand *bd = &base_command.data.draw;
         bd->target = template_draw->target;
+        bd->fighter = template_draw->fighter;
         memcpy(bd->viewport, template_draw->viewport, sizeof bd->viewport);
         memcpy(bd->screen_space_offset, template_draw->screen_space_offset, sizeof bd->screen_space_offset);
         bd->has_scissor = template_draw->has_scissor;

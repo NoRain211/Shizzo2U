@@ -359,7 +359,8 @@ static int test_bare_hands_multi_material_and_reset(void)
     const uint16_t m2_idx[2] = {3u, 4u};
 
     const RecompD3dPresenterDrawCommand body_draw = make_draw(hand_verts, 3u, dummy_idx, 3u);
-    const RecompD3dPresenterDrawCommand m0_draw = make_draw(hand_verts, 1005u, m0_idx, 2u);
+    RecompD3dPresenterDrawCommand m0_draw = make_draw(hand_verts, 1005u, m0_idx, 2u);
+    m0_draw.fighter = RECOMP_D3D_FIGHTER_DRAW;
     const RecompD3dPresenterDrawCommand m1_draw = make_draw(hand_verts, 1005u, m1_idx, 2u);
     const RecompD3dPresenterDrawCommand m2_draw = make_draw(hand_verts, 1005u, m2_idx, 2u);
 
@@ -373,6 +374,8 @@ static int test_bare_hands_multi_material_and_reset(void)
     CHECK(recomp_costume_inject_draw(0u, kIdentity, kIdentity, kIdentity, &m2_draw, NULL, NULL));
     /* DOAXBV bare hands (both part 0 body and part 1 fist hand) submitted; no native hand. */
     CHECK(submitted.count == 2u);
+    /* The shadow map tells fighters from stage props by this mark. */
+    CHECK(submitted.draws[0].fighter == RECOMP_D3D_FIGHTER_DRAW);
     CHECK(submitted.draws[0].interp_source.vertex_address == 0xd0000000u);
     CHECK(submitted.draws[1].interp_source.vertex_address == 0xd0000001u);
 
