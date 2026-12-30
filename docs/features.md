@@ -6,6 +6,7 @@ Everything the native PC port adds or changes, in detail. See the
 ## Contents
 
 - [Platforms and setup](#platforms-and-setup)
+- [DOA1 Ultimate](#doa1-ultimate)
 - [Graphics and performance](#graphics-and-performance)
 - [Online play (DOA ONLINE)](#online-play-doa-online)
 - [Gameplay and menus](#gameplay-and-menus)
@@ -37,6 +38,23 @@ Everything the native PC port adds or changes, in detail. See the
 - **Saves and soft reset.** Profiles, saves and the disc cache stay in
   `private/play-disc`. Holding **Start + Back + LT + RT** performs the Xbox
   soft reset.
+
+---
+
+## DOA1 Ultimate
+
+Disc 2 also carries _Dead or Alive 1 Ultimate_. Setup builds it alongside
+DOA2 Ultimate; if the disc has no `Doa1.xbe` or it cannot be built, setup says
+so and DOA2 Ultimate still builds.
+
+- **Choosing it.** Set **Title** on the launcher's **Game** page to
+  **DOA1 Ultimate**. `DOA2U.exe` then starts the last chosen game. From a
+  checkout: `python tools/run_game.py --game doa1u --play`.
+- **Shared runtime.** It uses the same native graphics, audio and input. The
+  launcher hides settings and imports that only DOA2U honours.
+- **Online.** DOA1U's own Live pages use the same matchmaker and accounts, with
+  rollback netcode, voice chat and text chat. There is no DOA TV, and DOA1U and
+  DOA2U players do not share sessions ([details](xbox-live.md#dead-or-alive-1-ultimate)).
 
 ---
 
@@ -519,7 +537,7 @@ update rebuilds from `private/play-disc` automatically). After setup,
 `DOA2U.exe` (or `./run_game.sh`) launches straight into the game with your
 saved `private/launcher.json` settings.
 
-- **All platforms:** **Game** (Start Game, Disc 2 ISO, Import Disc; choosing or
+- **All platforms:** **Game** (Start Game, Title, Disc 2 ISO, Import Disc; choosing or
   dropping Disc 2 starts the build, and choosing or dropping a DOA3, DOA4,
   DOAXBV, or Dimensions disc imports its soundtrack and supported extras), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
@@ -788,7 +806,7 @@ applies outside fights.
 
 ## Status and known issues
 
-Current release: **0.7.6**. Story, Watch, Sparring, every stage, every ending
+Current release: **0.8.3**. Story, Watch, Sparring, every stage, every ending
 and rollback online matches run in development testing, while several newer
 features and edge cases are verified in unit/presenter tests or disassembly and
 have not yet been exercised in full live playthroughs. Unhandled GPU draws stop
@@ -816,9 +834,10 @@ the runner with a diagnostic line in `private/play-logs`.
 | DOAXBV swimsuits | Six shared fighters (and Christie when present) draw all 328 suits each as a host overlay on Direct3D 11 and SDL_GPU; see [swimsuits](doaxbv-swimsuits.md) |
 | Free camera & Photo Mode | Working in attract demo on macOS; fight-mode gate and tightened near clip verified in tests/disassembly |
 | Frame Data, Frame Meter, Hold Feedback, Remember Picks, Sparring Dummy, Netplay Stats card | Verified against disassembly and synthetic/presenter tests; not yet fully verified in live Sparring or Live matches |
-| Online play (DOA ONLINE & rollback) | Local multi-runner Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating verified; friends, invites, rankings and cross-internet play tested in unit tests only ([Xbox Live](xbox-live.md)) |
-| DOA TV, Voice Chat (Opus + XHV) & Session Text Chat | Verified in unit tests; live multi-machine sessions not yet tested |
-| Hand-written game logic (decompilation) | In progress: 113 hot game/library functions hand-decompiled and bound across 15 tested groups (`RECOMP_DECOMP`), and ~47% of tracked registry functions decompiled/bound/tested (see [README](../README.md#decompilation-progress) and [decomp guide](decomp-guide.md)) |
+| Online play (DOA ONLINE & rollback) | Players have played matches over the internet. Formally verified only with multiple runners on one machine: Quick Match, lobbies, Team Battle rollback (no desync) and 3–4 runner spectating. Cross-machine and cross-platform play, friends, invites and rankings have no formal multi-machine verification ([Xbox Live](xbox-live.md)) |
+| DOA TV, Voice Chat (Opus + XHV) & Session Text Chat | Verified in unit tests (spectating also on one machine); no formal multi-machine verification yet |
+| DOA1 Ultimate | Builds from the same disc; a Live match and rematch verified between two scripted runners on one machine; offline modes not systematically verified |
+| Hand-written game logic (decompilation) | In progress: 109 game-owned functions (1.14%, 1.53% of game-owned code bytes) plus 4 library functions are replaced by hand-written, tested C (`RECOMP_DECOMP`). The rest runs as translated code ([README](../README.md#decompilation-progress), [decomp guide](decomp-guide.md)) |
 
 ### Known issues
 

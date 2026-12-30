@@ -131,6 +131,24 @@ class DecompAuditTests(unittest.TestCase):
         self.assertEqual(report["issues"]["unknown_bound"], [])
         self.assertEqual(report["issues"]["untested_groups"], [])
         self.assertFalse(report["issues"]["readme_out_of_sync"])
+        readme = (decomp_audit.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(decomp_audit.GRID_START, readme)
+        self.assertIn(decomp_audit.REPLACED_START, readme)
+
+    def test_detects_stale_replaced_code_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fixture(root)
+            table = decomp_audit.audit(root)["replaced_table"]
+            self.assertIn("| Functions | 1 | 2 | 50.00% |", table)
+            readme = root / "README.md"
+            grid = readme.read_text(encoding="utf-8")
+            for body, stale in ((table, False), (table.replace("50.00%", "47%"), True)):
+                readme.write_text(
+                    f"{grid}{decomp_audit.REPLACED_START}\n{body}\n{decomp_audit.REPLACED_END}\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(decomp_audit.audit(root)["issues"]["readme_out_of_sync"], stale)
 
     def test_export_rejects_empty_group_selection(self):
         with tempfile.TemporaryDirectory() as tmp:

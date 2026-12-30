@@ -142,7 +142,7 @@ def status_table(entries):
     tags.append("UNTAGGED")
 
     lines = [
-        "| Area | Named | Decompiled | Bound / tested | Total | Progress |",
+        "| Area | Named | Annotated | Bound / tested | Total | Past named |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     total_named = total_decompiled = total_ported = total_all = 0

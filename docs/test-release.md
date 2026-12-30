@@ -45,6 +45,31 @@ launch copies about 700 MB of the game's disc archives into its hard-disk
 cache, which takes a few seconds. Saves and the cache live in
 private\play-disc. Start + Back + both triggers resets the game.
 
+In-game settings: SETTINGS > PC SETTINGS on the main menu, or QUICK SETTINGS
+in an offline pause menu, changes display, graphics, audio, gameplay, HUD and
+controller settings.
+
+Optional discs: after the build, choose GAME > Import Disc, or drop a disc
+image or folder on Launcher.exe. Each comes from your own copy:
+
+- DOA3: soundtrack, extra costumes and playable Christie (Christie needs the
+  Japanese or European DOA3 release).
+- DOA4: soundtrack, hit voices (this game's fighters are silent when hit),
+  extra costumes and Christie's slope throws. The launcher downloads ffmpeg
+  when it needs it.
+- DOAXBV (Dead or Alive Xtreme Beach Volleyball): soundtrack and swimsuits.
+- Dimensions (a decrypted .cci or .3ds image, or its RomFS folder):
+  soundtrack.
+- DOA2: Hardcore (PS2, USA) and Dead or Alive (PlayStation, USA; choose the
+  .cue): extra costumes.
+
+BONUS > JUKEBOX on the main menu swaps in-game music, and MP3, WAV or FLAC
+files in the user_music folder join it.
+
+Mods and texture packs: put each file mod in its own folder under mods, and
+replacement textures (PNG or DDS) in textures\replacement, then restart the
+game. See the features page below.
+
 With Unlocks on Everything (the default), every character and costume is
 unlocked while you play, but your profile saves only what you earn. Earn
 offers only what your profile has earned, so switching back gives you your
@@ -58,31 +83,57 @@ controllers SDL3 supports). The keyboard drives player 1:
     A = X    S = Y    Z = A    X = B
     Q = White    W = Black    E = Left trigger    R = Right trigger
 
-Online play (test, work in progress): DOA ONLINE on the main menu opens the
-game's own Xbox Live pages, which run on the project's server. The first
-start writes `live-identity.bin` to the play folder's `.recomp-storage`, next
-to the saves, and the first logon makes an account from it, named after your
-game profile; losing that file loses the account. Quick Match, OptiMatch and
-the lobby have been played, and fights use rollback netcode; friends and
-rankings have only been tested without the game. Both players need this same
-release built from the same disc; players of other builds do not see each
-other's sessions. Versus is the game's own again: two controllers on one
-machine, or one controller against the CPU. On Windows, allow the game through the firewall when asked.
+Online play (work in progress): DOA ONLINE on the main menu opens the game's
+own Xbox Live pages, which run on the project's server. The first start writes
+`live-identity.bin` to the play folder's `.recomp-storage`, next to the saves,
+and the first logon makes an account from it, named after your game profile;
+losing that file loses the account. Quick Match, OptiMatch and the lobby have
+been played. Fights use rollback netcode, except Survival and Team Battle with
+more than one fighter on a team, which use the game's own lockstep. Friends,
+invites and rankings have only been tested without the game. Both players need
+this same release built from the same disc; players of other builds, or with
+different mods (added costumes aside), do not see each other's sessions.
+On Windows, allow the game through the firewall when asked.
+
+- DOA TV (DOA2 Ultimate only): the DOA TV icon on the DOA ONLINE menu watches
+  public lobbies without taking a player slot.
+- Voice chat: 48 kHz Opus. It starts Muted: you hear the others, and your
+  microphone stays off until you press F7. PC SETTINGS > Audio > Voice Chat
+  chooses Muted, On or Off.
+- Text chat: press T to type a message, and F8 to hide or show the chat.
+
+Versus is the game's own again: two controllers on one machine, or one
+controller against the CPU.
 
 What the server sees: nothing is sent until you open DOA ONLINE. Logging on
 sends the server your IP address and port, the account's ID, the build's
 fingerprint and your profile name, which other players see as your
 gamertag. Players who join you, or ask the server to connect to you, get your
 IP address and port, as on the Xbox. To keep Live off, open a Command Prompt
-in the release folder and run `set RECOMP_LIVE=0` and then `Launcher.exe`.
+in the release folder and run `set RECOMP_LIVE=0` and then `Launcher.exe`. A profile made with
+Live on shows as damaged with Live off: answer No if the game offers to
+delete it.
 
 Known limits: this is bring-up software. Story, Watch and the attract demo
-play in development runs on every stage, but many modes and characters
-have not been tried. A draw the port cannot render yet stops the game, and the log
-says why. Online play is a test: two players across the internet, and players on
-different systems, have not played each other yet, and voice chat is not
-supported. If the two games stop matching, the fight ends and the game says a player left.
+play in development runs on every stage, but many modes and characters have
+not been tried. A draw the port cannot render yet stops the game, and the log
+says why. Players have played matches over the internet, but the developers
+have not formally verified play between separate machines or different
+systems; DOA TV, voice chat and text chat are verified mainly in tests. If the
+two games stop matching, the log records it, the Netplay Stats card shows
+DESYNC and the match goes on.
 A demanding moment on The Burai Zenin can still drop a single frame.
+
+Troubleshooting: the launcher is unsigned, so Windows SmartScreen may say
+"Windows protected your PC". If the ZIP came from
+https://github.com/NoRain211/Shizzo2U/releases, choose More info > Run anyway.
+If the build fails, check free space and that the folder path is short. If the
+game stutters or stops while drawing, try another Renderer on VIDEO, and turn
+off mods by starting their folder names with _.
+
+More: every feature and option, and what is verified or experimental:
+https://github.com/NoRain211/Shizzo2U/blob/main/docs/features.md
+Help and matchmaking chat on Discord: https://discord.gg/56TGGxZnE3
 
 Reporting problems: open an issue at
 https://github.com/NoRain211/Shizzo2U/issues and say what you did and what

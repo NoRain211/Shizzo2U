@@ -102,7 +102,8 @@ class ReleaseSelectionTest(unittest.TestCase):
                 self.assertTrue(shipped(path, platform), (path, platform))
 
     def test_developer_notes_stay_out(self):
-        for path in ("AGENTS.md", "CONTEXT.md", "README.md", "docs/bring-up.md", "tools/test_run_game.py",
+        for path in ("AGENTS.md", "CONTEXT.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
+                     ".github/PULL_REQUEST_TEMPLATE.md", "docs/bring-up.md", "tools/test_run_game.py",
                      "tools/matchmaker_tv.py", "tools/decomp_audit.py", "tools/desync_diff.py"):
             self.assertFalse(shipped(path, "windows"), path)
         # Texture dumps are extracted game art and replacement packs are the player's.

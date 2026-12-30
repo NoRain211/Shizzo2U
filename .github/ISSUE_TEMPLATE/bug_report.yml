@@ -1,0 +1,46 @@
+name: Bug report
+description: Something broke, looks wrong or stops the game.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Never upload game files, disc images, saves, `live-identity.bin` or
+        whole logs.** Only paste the last lines of a log, with private paths and
+        names removed. Report security problems privately (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Release version
+      placeholder: 0.8.3, or the commit for a source checkout
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Windows, Linux, Steam Deck, macOS]
+    validations:
+      required: true
+  - type: dropdown
+    id: renderer
+    attributes:
+      label: Renderer
+      options: [Direct3D 11, Vulkan, Direct3D 12, Metal, Not sure or not relevant]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log tail
+      description: >-
+        The last lines, redacted, of the newest log in `private/play-logs`, or
+        `private/build-logs` if setup failed.
+      render: text
