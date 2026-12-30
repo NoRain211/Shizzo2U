@@ -107,6 +107,9 @@ func importedDiscsSummary() -> String {
     if fm.fileExists(atPath: root.appendingPathComponent("jukebox/doaxbv/tracks.txt").path) || hasDoaxbvPath {
         imported.append("DOAX")
     }
+    if fm.fileExists(atPath: root.appendingPathComponent("private/doax2-suits.pack").path) {
+        imported.append("DOAX2")
+    }
     if fm.fileExists(atPath: root.appendingPathComponent("jukebox/doad/tracks.txt").path) {
         imported.append("DOAD")
     }
@@ -351,7 +354,7 @@ final class LauncherView: NSView {
     let gameRow = Row("Title", "Choose which Dead or Alive Ultimate game to launch", ["DOA2 Ultimate", "DOA1 Ultimate"],
                       stringSetting("game", "doa2u") == "doa1u" ? 1 : 0, defaultIndex: 0)
     let chooseGame = Row("Disc 2 ISO", "", ["Choose ISO"], 0)
-    let importDiscRow = Row("Import Disc", "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, or Dimensions disc to import its music and extras",
+    let importDiscRow = Row("Import Disc", "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, DOAX2, or Dimensions disc to import its music and extras",
                             ["Choose Disc"], 0)
     let updateRow = Row("Release Check", updaterAvailable ? "Choose Check to look for a newer release"
                         : "Updates are for the release ZIP; this is a source checkout", ["Check"], 0, section: "Release Updates")
@@ -361,7 +364,7 @@ final class LauncherView: NSView {
                      ["Everything", "Earn"], boolSetting("unlockAll", true) ? 0 : 1, defaultIndex: 0)
     let freeCamera = Row("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", ["Off", "On"],
                          boolSetting("freeCamera", false) ? 1 : 0, defaultIndex: 0, isToggle: true, section: "Tools")
-    let swimsuits = Row("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc",
+    let swimsuits = Row("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV or DOAX2 disc",
                         ["Off", "On"], boolSetting("swimsuits", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let startFavorite = Row("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)",
                             ["Off", "On"], boolSetting("swimsuit_start_favorite", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
@@ -668,7 +671,7 @@ final class LauncherView: NSView {
     func chooseImportDisc() {
         guard !hasTaskBar else { notice = "Wait for the current task to finish"; return }
         let panel = NSOpenPanel()
-        panel.message = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, or Dimensions disc image or extracted folder"
+        panel.message = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc image or extracted folder"
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
@@ -711,7 +714,7 @@ final class LauncherView: NSView {
                 return
             }
             switch lastLine {
-            case "doa3", "doa4", "doaxbv", "doad", "playstation":
+            case "doa3", "doa4", "doaxbv", "doax2", "doad", "playstation":
                 if self.doa1uSelected {
                     self.notice = "Soundtrack and costume imports are for DOA2 Ultimate; switch Title to DOA2 Ultimate first"
                 } else {
@@ -729,9 +732,9 @@ final class LauncherView: NSView {
                 if isCardImageExtension(path) {
                     self.notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import."
                 } else if fallbackToBuild {
-                    self.notice = "\(name) is not Disc 2 or a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, or Dimensions disc."
+                    self.notice = "\(name) is not Disc 2 or a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc."
                 } else {
-                    self.notice = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, or Dimensions disc to import."
+                    self.notice = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc to import."
                 }
             }
         }
@@ -825,7 +828,7 @@ final class LauncherView: NSView {
     func syncSavedDiscSources() {
         guard let data = try? Data(contentsOf: settingsURL),
               let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        for key in ["doa3_source", "doa4_source", "doaxbv_source", "doad_source"] {
+        for key in ["doa3_source", "doa4_source", "doaxbv_source", "doax2_source", "doad_source"] {
             settings[key] = latest[key]
         }
     }
@@ -1133,7 +1136,7 @@ final class LauncherView: NSView {
         if exited && status == 0 {
             if let data = try? Data(contentsOf: settingsURL),
                let latest = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                for key in ["doa3_source", "doa4_source", "doaxbv_source", "doad_source"] {
+                for key in ["doa3_source", "doa4_source", "doaxbv_source", "doax2_source", "doad_source"] {
                     if let val = latest[key] { settings[key] = val }
                 }
                 let voiceReceiptAfter = readVoiceReceiptStamp()

@@ -313,7 +313,7 @@ show.
   Camera, **D-Pad Left** selects the next fighter and **LB + D-Pad Left/Right**
   browses that selected fighter's suit.
 - **Setup.** **Game > Import Disc** in the Windows, macOS, and Linux
-  launchers (also imports DOA3/DOA4/DOAXBV/Dimensions soundtracks, costumes,
+  launchers (also imports DOA3/DOA4/DOAXBV/Dimensions soundtracks, costumes, DOAX2 swimsuits,
   Christie, DOA4 hit voices, and the PlayStation costumes below); or put a DOAXBV ISO in
   `private/` or its path in `private/doaxbv-path.txt`. `--swimsuits` /
   `--no-swimsuits` on `tools/run_game.py`; `swimsuits` and
@@ -521,7 +521,7 @@ saved `private/launcher.json` settings.
 
 - **All platforms:** **Game** (Start Game, Disc 2 ISO, Import Disc; choosing or
   dropping Disc 2 starts the build, and choosing or dropping a DOA3, DOA4,
-  DOAXBV, or Dimensions disc imports its soundtrack and supported extras), **Video**
+  DOAXBV, DOAX2, or Dimensions disc imports its soundtrack and supported extras), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting, UI Upscaling, VRR), **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Dedication Card, Stage Select,
@@ -569,7 +569,7 @@ profile).
 | | Remember Picks | Off, On | Immediately offline (after DOA ONLINE if online) |
 | | Stage Select | Wide Hero, Original | Immediately |
 | | Versus CPU | Options, Level 1–Level 8 | Immediately offline (after DOA ONLINE if online) |
-| | Costumes & Christie | Import Disc: pick your DOA3 or DOA4 disc image (Christie needs a Japanese or European DOA3 disc) | Next launch, which imports them first |
+| | Costumes & Christie | Import Disc: pick your DOA3, DOA4 or DOAX2 disc image (Christie needs a Japanese or European DOA3 disc) | Next launch, which imports them first |
 | **HUD** | Life Bar | Default, 16 colours, Custom | Immediately |
 | | Fight HUD | Original, Damage, Stun Meter, Both | Immediately |
 | | Netplay Stats | Off, On | Immediately |
@@ -643,6 +643,7 @@ python tools/import_doa3_costumes.py --doa3 <DOA3 ISO or folder>
 python tools/import_doa4_costumes.py <DOA4 ISO or folder>
 python tools/import_doa2_costumes.py <DOA2: Hardcore ISO>
 python tools/import_doa1ps1_costumes.py <PlayStation Dead or Alive .cue>
+python tools/import_doax2_swimsuits.py <DOAX2 ISO or folder>
 ```
 
 Run any of these with `--help` for more options. If you have an older flat

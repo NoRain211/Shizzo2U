@@ -1090,6 +1090,7 @@ struct RecompSuitPack {
     uint32_t *refs;
     uint32_t *chunk_offset, *chunk_length;
     uint64_t data;            /* file offset of the chunk data */
+    struct RecompSuitPack *more; /* appended pack: its suits and girls follow this one's */
 };
 
 /* Expands girl-exclusive suits (suit IDs present on exactly one girl in the
@@ -1206,7 +1207,7 @@ RecompSuitPack *recomp_suit_pack_open(const char *path)
     k->file = fopen(path, "rb");
     uint8_t magic[4]; uint32_t head[5];
     bool ok = k->file && fread(magic, 1, 4, k->file) == 4 && memcmp(magic, "DXP1", 4) == 0 &&
-        fread(head, 4, 5, k->file) == 5 && head[0] == 1u && head[1] <= 64u && head[2] <= 65536u &&
+        fread(head, 4, 5, k->file) == 5 && (head[0] == 1u || head[0] == 2u) && head[1] <= 64u && head[2] <= 65536u &&
         head[3] <= (1u << 24) && head[4] <= (1u << 24);
     if (ok) {
         k->girl_count = head[1]; k->suit_count = head[2]; k->chunk_count = head[3]; k->ref_count = head[4];
@@ -1240,7 +1241,8 @@ RecompSuitPack *recomp_suit_pack_open(const char *path)
 #else
         k->data = (uint64_t)ftello(k->file);
 #endif
-        ok = synthesize_exclusive_suits(k);
+        /* Version 2 holds finished images, already fitted to each girl. */
+        ok = head[0] == 2u || synthesize_exclusive_suits(k);
     }
     if (!ok) { recomp_suit_pack_close(k); return NULL; }
     return k;
@@ -1249,20 +1251,36 @@ RecompSuitPack *recomp_suit_pack_open(const char *path)
 void recomp_suit_pack_close(RecompSuitPack *k)
 {
     if (!k) return;
+    recomp_suit_pack_close(k->more);
     if (k->file) fclose(k->file);
     free(k->girls); free(k->suits); free(k->refs); free(k->chunk_offset); free(k->chunk_length);
     free(k);
 }
 
-uint32_t recomp_suit_pack_girl_count(const RecompSuitPack *k) { return k ? k->girl_count : 0u; }
+bool recomp_suit_pack_append(RecompSuitPack *k, const char *path)
+{
+    if (!k || k->more || !(k->more = recomp_suit_pack_open(path))) return false;
+    for (uint32_t i = 0; i < k->more->suit_count; ++i) k->more->suits[i].info.girl += k->girl_count;
+    return true;
+}
+
+uint32_t recomp_suit_pack_girl_count(const RecompSuitPack *k)
+{
+    return k ? k->girl_count + recomp_suit_pack_girl_count(k->more) : 0u;
+}
 const RecompSuitPackGirl *recomp_suit_pack_girl(const RecompSuitPack *k, uint32_t i)
 {
-    return k && i < k->girl_count ? &k->girls[i] : NULL;
+    if (!k) return NULL;
+    return i < k->girl_count ? &k->girls[i] : recomp_suit_pack_girl(k->more, i - k->girl_count);
 }
-uint32_t recomp_suit_pack_suit_count(const RecompSuitPack *k) { return k ? k->suit_count : 0u; }
+uint32_t recomp_suit_pack_suit_count(const RecompSuitPack *k)
+{
+    return k ? k->suit_count + recomp_suit_pack_suit_count(k->more) : 0u;
+}
 const RecompSuitPackSuit *recomp_suit_pack_suit(const RecompSuitPack *k, uint32_t i)
 {
-    return k && i < k->suit_count ? &k->suits[i].info : NULL;
+    if (!k) return NULL;
+    return i < k->suit_count ? &k->suits[i].info : recomp_suit_pack_suit(k->more, i - k->suit_count);
 }
 
 bool recomp_suit_pack_refit_sources(const RecompSuitPack *k, uint32_t index,
@@ -1276,7 +1294,9 @@ bool recomp_suit_pack_refit_sources(const RecompSuitPack *k, uint32_t index,
 
 bool recomp_suit_pack_recipe(RecompSuitPack *k, uint32_t index, uint8_t **recipe, size_t *size)
 {
-    if (!k || index >= k->suit_count || k->suits[index].refit || !recipe || !size) return false;
+    if (!k || !recipe || !size) return false;
+    if (index >= k->suit_count) return recomp_suit_pack_recipe(k->more, index - k->suit_count, recipe, size);
+    if (k->suits[index].refit) return false;
     const PackSuit *s = &k->suits[index];
     size_t total = 0;
     for (uint32_t i = 0; i < s->count; ++i) total += k->chunk_length[k->refs[s->first + i]];
@@ -1304,13 +1324,14 @@ int recomp_suit_origin(uint32_t suit_id)
     if (suit_id >= 194u && suit_id <= 247u) return 2; /* Hitomi (constellations + Bear + Pyxis/Galaxy) */
     if (suit_id >= 248u && suit_id <= 291u) return 7; /* Lisa (goddesses) */
     if (suit_id >= 292u && suit_id <= 328u) return 6; /* Christie (gemstones + Panther) */
+    if (suit_id >= RECOMP_SUIT_DOAX2_FIRST) return RECOMP_SUIT_ORIGIN_DOAX2;
     return -1;
 }
 
 const char *recomp_suit_origin_name(int origin)
 {
     static const char *const names[RECOMP_SUIT_ORIGIN_COUNT] = {
-        "Kasumi", "Ayane", "Hitomi", "Tina", "Helena", "Lei Fang", "Christie", "Lisa"
+        "Kasumi", "Ayane", "Hitomi", "Tina", "Helena", "Lei Fang", "Christie", "Lisa", "DOAX2"
     };
     return (origin >= 0 && origin < RECOMP_SUIT_ORIGIN_COUNT) ? names[origin] : NULL;
 }

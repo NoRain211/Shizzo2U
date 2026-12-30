@@ -1481,7 +1481,7 @@ def main():
     parser.add_argument("--out", default=DEFAULT_OUT, help="the Jukebox's albums (default jukebox)")
     parser.add_argument("--ffmpeg", help="ffmpeg with the xma1 decoder (default: the build's tools/ffmpeg, else PATH)")
     parser.add_argument("--adx-encoder", help="recomp_adx_encode (default: the one the game's build made)")
-    parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4, doaxbv, doad or playstation and stop")
+    parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4, doaxbv, doax2, doad or playstation and stop")
     parser.add_argument("--level", action="store_true",
                         help="level the loudness of every album already imported (no disc needed)")
     parser.add_argument("--refresh", action="store_true",
@@ -1540,6 +1540,8 @@ def main():
         elif args.detect:
             print(game or "unknown")
             return 0
+        elif game == "doax2" and not args.soundtrack_only and _is_install_jukebox_out(args.out):
+            return optional_discs.import_costumes(ROOT, source_arg)  # it gives swimsuits only
         elif game == "doa3":
             import_doa3(source, args.out, find_encoder(args.adx_encoder))
             sync_doa3 = (not args.soundtrack_only

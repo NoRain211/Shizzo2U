@@ -362,12 +362,43 @@ class PlanAndPromptTests(unittest.TestCase):
             self.assertTrue(optional_discs.mark_skipped_discs(self.root, {"doa3": Path("a")}))
             self.assertTrue(optional_discs.mark_skipped_discs(self.root, {"doa3": Path("a")}))
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")),
-                         {**saved, "doa4_skipped": True, "doad_skipped": True})
+                         {**saved, "doa4_skipped": True, "doax2_skipped": True, "doad_skipped": True})
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",)), {})
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",), include_skipped=True),
                          {"doa4": doa4.resolve()})
         optional_discs.remember_discs(self.root, {"doa4": doa4})
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",)), {"doa4": doa4.resolve()})
+
+    def test_doax2_disc_imports_its_swimsuits_now_or_at_the_next_start(self):
+        disc = self.root / "xtreme2.iso"
+        make_xdvdfs(disc, {name: b"AFS\0" for name in ("chr.afs", "werone.afs", "wertwo.afs")})
+        self.assertEqual(optional_discs.probe_disc(disc), "doax2")
+        self.assertTrue(optional_discs.disc_imported(self.root, "doax2"))  # an install without the importer
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools/import_doax2_swimsuits.py").touch()
+        pack = self.root / "private/doax2-suits.pack"
+        pack.parent.mkdir(exist_ok=True)
+        pack.write_bytes(b"DXP1\x01\0\0\0")  # another layout
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+
+        def run(command):
+            self.assertEqual([Path(part).name for part in command[1:]],
+                             ["import_doax2_swimsuits.py", disc.name, "--out", pack.name])
+            pack.write_bytes(optional_discs.DOAX2_PACK_HEAD)
+            return 0
+
+        run = Mock(side_effect=run)
+        out = io.StringIO()
+        with patch("optional_discs.game_running", return_value=False):
+            self.assertEqual(optional_discs.import_costumes(self.root, disc, run=run, output=out), 0)
+            self.assertTrue(out.getvalue().endswith("costumes imported. Open Character Select to wear them.\n"))
+            self.assertTrue(optional_discs.disc_imported(self.root, "doax2"))
+            self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doax2",)), {"doax2": disc.resolve()})
+            self.assertIn("Restart the game", optional_discs.queue_extras(self.root, disc))
+            with contextlib.redirect_stdout(io.StringIO()):
+                optional_discs.import_queued_extras(self.root, run)
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse((self.root / optional_discs.QUEUED_EXTRAS).exists())
 
     def test_christie_refresh_reads_a_skipped_doa4_disc_only_to_keep_her_throws(self):
         doa4 = self.root / "doa4.iso"

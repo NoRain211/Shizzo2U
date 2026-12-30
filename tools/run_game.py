@@ -223,16 +223,19 @@ def suit_pack():
 
 def swimsuit_env():
     """Variables for the swimsuit switch: every DOA2U woman can wear her DOAXBV
-    swimsuits, built from the player's own DOAXBV disc."""
+    swimsuits, built from the player's own DOAXBV disc, and five of them the DOAX2
+    ones tools/import_doax2_swimsuits.py converted."""
+    env = {}
     disc = doaxbv_disc()
-    if disc is None:
-        return {}
-    named_pack = os.environ.get("RECOMP_COSTUME_PACK")
-    pack = Path(named_pack) if named_pack else suit_pack()
-    if pack is None:
-        return {}
-    env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
-    if _launcher_json().get("swimsuit_start_favorite"):
+    if disc is not None:
+        named_pack = os.environ.get("RECOMP_COSTUME_PACK")
+        pack = Path(named_pack) if named_pack else suit_pack()
+        if pack is not None:
+            env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
+    doax2 = ROOT / "private" / "doax2-suits.pack"
+    if doax2.is_file():
+        env["RECOMP_DOAX2_PACK"] = str(doax2)
+    if env and _launcher_json().get("swimsuit_start_favorite"):
         env["RECOMP_COSTUME_START_FAVORITE"] = "1"
     return env
 
@@ -271,12 +274,12 @@ def settings_env(env, cli, saved, swimsuits=None):
         env["RECOMP_D3D_SCALE"] = str(options["resolution"] / 480)
     use_swimsuits = swimsuits if swimsuits is not None else (saved and swimsuits_enabled())
     if swimsuits is False or (saved and not use_swimsuits):
-        for key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_COSTUME_START_FAVORITE"):
+        for key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_DOAX2_PACK", "RECOMP_COSTUME_START_FAVORITE"):
             env.pop(key, None)
     elif use_swimsuits:
         env.pop("RECOMP_COSTUME_START_FAVORITE", None)
         for key, value in swimsuit_env().items():
-            if key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK") and env.get(key):
+            if key in ("RECOMP_DOAXBV_DISC", "RECOMP_COSTUME_PACK", "RECOMP_DOAX2_PACK") and env.get(key):
                 continue
             env[key] = value
     return env

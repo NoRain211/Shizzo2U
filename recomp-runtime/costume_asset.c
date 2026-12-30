@@ -284,13 +284,18 @@ static void sort_parts_and_remap(RecompCostumeAsset *a)
 static bool load_native_asset(RecompSuitPack *pack, uint32_t pack_index,
     unsigned slot, RecompSuitDisc *disc, RecompCostumeAsset *a)
 {
-    if (!pack || !disc || !a) return false;
+    if (!pack || !a) return false;
     uint8_t *recipe = NULL, *built = NULL;
     size_t recipe_size = 0, built_size = 0;
     if (!recomp_suit_pack_recipe(pack, pack_index, &recipe, &recipe_size)) return false;
-    const bool built_ok = recomp_suit_recipe_build(recipe, recipe_size, disc, &built, &built_size);
-    free(recipe);
-    if (!built_ok) return false;
+    if (recipe_size >= 4u && memcmp(recipe, "DXC1", 4) == 0) { /* already built (DOAX2) */
+        built = recipe;
+        built_size = recipe_size;
+    } else {
+        const bool built_ok = recomp_suit_recipe_build(recipe, recipe_size, disc, &built, &built_size);
+        free(recipe);
+        if (!built_ok) return false;
+    }
 
     Image image = {built, built_size, 0u}, *f = &image;
     char magic[4];
@@ -321,7 +326,7 @@ static bool load_native_asset(RecompSuitPack *pack, uint32_t pack_index,
 bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
     unsigned slot, RecompSuitDisc *disc, RecompCostumeAsset *a)
 {
-    if (!pack || !disc || !a) return false;
+    if (!pack || !a) return false;
     uint32_t body_index = 0u, suit_index = 0u;
     if (recomp_suit_pack_refit_sources(pack, pack_index, &body_index, &suit_index)) {
         RecompCostumeAsset *body_src = calloc(1, sizeof *body_src);
@@ -397,7 +402,6 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
             cache->slots[k].used = cache->clock;
             return cache->slots[k].asset;
         }
-    if (!disc) return NULL;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k) {
         if (cache->slots[k].asset && asset_in_use(cache->slots[k].asset, worn, worn_count)) continue;
         if (slot < 0 || !cache->slots[k].asset ||

@@ -14,6 +14,7 @@ Use it for local-only inputs and generated artifacts such as:
   `datahdd.afs` and `datadvd.afs`) for the swimsuits
 - `doaxbv-suits.pack`, the swimsuit recipes unpacked from
   `recipes/doaxbv-suits.pack.gz`
+- `doax2-suits.pack`, the swimsuits converted from your DOAX2 disc
 - `suit-favorites.txt`, your favorite swimsuits per girl
 
 Do not commit those files.

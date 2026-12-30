@@ -40,6 +40,7 @@ enum class Filter : int {
     DoaxbvLeiFang,
     DoaxbvChristie,
     DoaxbvLisa,
+    Doax2,
     Count,
 };
 
@@ -105,6 +106,7 @@ const char *filterLabel(Filter f)
     case Filter::DoaxbvLeiFang: return "Lei Fang's suits";
     case Filter::DoaxbvChristie: return "Christie's suits";
     case Filter::DoaxbvLisa: return "Lisa's suits";
+    case Filter::Doax2: return "DOAX2";
     default: return "DOAXBV";
     }
 }

@@ -28,6 +28,7 @@ static const char *const girls[GIRLS] = {
 static struct {
     bool configured, enabled, keep_head;
     RecompSuitPack *pack;
+    RecompSuitDisc *disc; /* NULL without a DOAXBV disc: pack then has only DOAX2 suits */
     uint32_t count;
     int8_t *girl;
     bool *fav;
@@ -52,40 +53,21 @@ static struct {
 static RecompCostumeTeams teams;
 static struct { bool lb, rb, lt, rt, x, y, b, l3, r3, open, connected; } pad_state[PADS];
 
-static RecompSuitPack *open_pack(void)
-{
-    const char *path = getenv("RECOMP_COSTUME_PACK");
-    return path && *path ? recomp_suit_pack_open(path) : NULL;
-}
-
-static RecompSuitDisc *open_disc(void)
-{
-    const char *dir = getenv("RECOMP_DOAXBV_DISC");
-    return dir && *dir ? recomp_suit_disc_open(dir) : NULL;
-}
-
 bool recomp_costume_menu_open_source(RecompSuitPack **pack, RecompSuitDisc **disc)
 {
-    *pack = open_pack();
-    *disc = *pack ? open_disc() : NULL;
-    if (*disc) return true;
-    recomp_suit_pack_close(*pack);
-    *pack = NULL;
-    return false;
-}
-
-static RecompSuitDisc *doaxbv_disc(void)
-{
-    static RecompSuitDisc *disc;
-    static bool tried;
-    if (!tried) {
-        tried = true;
-        const char *dir = getenv("RECOMP_DOAXBV_DISC");
-        disc = open_disc();
-        fprintf(stderr, "recomp costume inject: DOAXBV disc %s%s\n",
-            dir ? dir : "(RECOMP_DOAXBV_DISC unset)", disc ? "" : " not usable");
+    const char *recipes = getenv("RECOMP_COSTUME_PACK"), *dir = getenv("RECOMP_DOAXBV_DISC");
+    const char *doax2 = getenv("RECOMP_DOAX2_PACK");
+    *disc = dir && *dir ? recomp_suit_disc_open(dir) : NULL;
+    *pack = *disc && recipes && *recipes ? recomp_suit_pack_open(recipes) : NULL;
+    if (!*pack) {
+        recomp_suit_disc_close(*disc);
+        *disc = NULL;
     }
-    return disc;
+    if (doax2 && *doax2) {
+        if (!*pack) *pack = recomp_suit_pack_open(doax2);
+        else recomp_suit_pack_append(*pack, doax2);
+    }
+    return *pack != NULL;
 }
 
 static const char *suit_label(int index)
@@ -125,7 +107,7 @@ int recomp_costume_menu_item_origin(unsigned index)
 
 static RecompCostumeAsset *pool_get(int index)
 {
-    return recomp_costume_cache_get(&menu.cache, menu.pack, doaxbv_disc(), index,
+    return recomp_costume_cache_get(&menu.cache, menu.pack, menu.disc, index,
         menu.failed, menu.worn, RECOMP_COSTUME_FIGHTERS);
 }
 
@@ -246,6 +228,7 @@ static bool favorites_save(void)
 static void favorites_load(void)
 {
     const char *named = getenv("RECOMP_COSTUME_FAVORITES"), *pack = getenv("RECOMP_COSTUME_PACK");
+    if (!pack || !*pack) pack = getenv("RECOMP_DOAX2_PACK");
     if (named && *named) {
         snprintf(menu.favorites_path, sizeof menu.favorites_path, "%s", named);
     } else if (pack && *pack) {
@@ -403,7 +386,11 @@ bool recomp_costume_menu_enabled(void)
         menu.configured = true;
         const char *suit = getenv("RECOMP_COSTUME_SUIT");
         menu.keep_head = !(suit && *suit == '0');
-        if ((menu.pack = open_pack()) != NULL) {
+        const bool opened = recomp_costume_menu_open_source(&menu.pack, &menu.disc);
+        const char *dir = getenv("RECOMP_DOAXBV_DISC");
+        fprintf(stderr, "recomp costume inject: DOAXBV disc %s%s\n",
+            dir ? dir : "(RECOMP_DOAXBV_DISC unset)", menu.disc ? "" : " not usable");
+        if (opened) {
             menu.count = recomp_suit_pack_suit_count(menu.pack);
             menu.girl = malloc(menu.count ? menu.count : 1u);
             menu.fav = calloc(menu.count ? menu.count : 1u, sizeof *menu.fav);
@@ -418,8 +405,6 @@ bool recomp_costume_menu_enabled(void)
                     for (int g = 0; g < GIRLS; ++g)
                         if (strcmp(girls[g], gi->name) == 0) { menu.girl[i] = (int8_t)g; break; }
                 }
-                fprintf(stderr, "recomp costume inject: %u suits in %s\n", menu.count,
-                    getenv("RECOMP_COSTUME_PACK"));
             }
         }
         recomp_costume_teams_init(&teams);
@@ -432,7 +417,7 @@ bool recomp_costume_menu_enabled(void)
             opacity ? (atoi(opacity) < 0 ? 0 : atoi(opacity) > 100 ? 100 : atoi(opacity) / 25 * 25) : 100;
         const char *fav_only = getenv("RECOMP_COSTUME_FAVORITES_ONLY");
         if (fav_only && *fav_only == '1') menu.fav_only[0] = menu.fav_only[1] = true;
-        menu.enabled = menu.count > 0u && doaxbv_disc() != NULL;
+        menu.enabled = menu.count > 0u;
         if (menu.enabled) {
             recomp_input_host_set_combo_hook(pad_hook);
             fprintf(stderr, "recomp costume inject: %u suits available; 1 / 2 (Shift back), L3 menu\n",

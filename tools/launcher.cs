@@ -736,6 +736,8 @@ class LauncherForm : Form
         catch (UnauthorizedAccessException) { }
         if (File.Exists(Path.Combine(jukebox, "doaxbv", "tracks.txt")) || hasDoaxbvPath)
             imported.Add("DOAX");
+        if (File.Exists(Game.Private("doax2-suits.pack")))
+            imported.Add("DOAX2");
         if (File.Exists(Path.Combine(jukebox, "doad", "tracks.txt")))
             imported.Add("DOAD");
         return imported.Count > 0 ? string.Join(", ", imported.ToArray()) : "Optional discs";
@@ -793,7 +795,7 @@ class LauncherForm : Form
         dedication = Choice("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", new[] { "Show", "Hide" }, !Game.Bool(settings, "dedicationCard", true), 0);
         stageSelect = Choice("Stage Select", "Wide Hero shows a large live preview and every stage; Original keeps the game's strip", new[] { "Wide Hero", "Original" }, Game.Bool(settings, "classicStageSelect", false), 0);
         freeCamera = Choice("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0, true, "Tools");
-        swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
+        swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV or DOAX2 disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
         startFavorite = Choice("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)", new[] { "Off", "On" }, Game.Bool(settings, "swimsuit_start_favorite", false), 0, true);
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; may stutter while writing",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
@@ -811,7 +813,7 @@ class LauncherForm : Form
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        importRow = new Row { Label = "Import Disc", Info = "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, or Dimensions disc to import its music and extras", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Info = "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, DOAX2, or Dimensions disc to import its music and extras", Action = "import" };
 
         pages = new[] {
             new Page { Name = "Game", Info = "", Rows = new[] {
@@ -1946,13 +1948,13 @@ class LauncherForm : Form
                 : "That is your Disc 2 ISO; choose Disc 2 ISO above to build the game.";
             return;
         }
-        if (game != "doa3" && game != "doa4" && game != "doaxbv" && game != "doad" && game != "playstation") { notice = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, or Dimensions disc to import."; return; }
+        if (game != "doa3" && game != "doa4" && game != "doaxbv" && game != "doax2" && game != "doad" && game != "playstation") { notice = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc to import."; return; }
         StartImport(path);
     }
 
-    // Runs tools\import_soundtrack.py for any DOA3, DOA4, DOAXBV or Dimensions disc or folder,
+    // Runs tools\import_soundtrack.py for any DOA3, DOA4, DOAXBV, DOAX2 or Dimensions disc or folder,
     // importing soundtracks along with DOA3/DOA4 costumes, DOA3 Christie, DOA4 hit voices/slope throws,
-    // and DOAXBV swimsuits.
+    // and DOAXBV or DOAX2 swimsuits.
     void StartImport(string path)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
@@ -2338,7 +2340,7 @@ class LauncherForm : Form
         else if (r.Action == "import")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, or Dimensions disc", Filter = "DOA disc images|*.iso;*.xiso;*.cue;*.cci;*.3ds;datahdd.afs;datadvd.afs;bgm.afs;snd.afs;bgm.ssw|All files|*.*" })
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc", Filter = "DOA disc images|*.iso;*.xiso;*.cue;*.cci;*.3ds;datahdd.afs;datadvd.afs;bgm.afs;snd.afs;bgm.ssw|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(NormalizeDiscPick(dialog.FileName));
         }
         else if (r.Action == "voice-editor")
@@ -2481,13 +2483,13 @@ class LauncherForm : Form
         string path = NormalizeDiscPick(rawPath);
         DetectDiscAsync(path, delegate (string game)
         {
-            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad" || game == "playstation")
+            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doax2" || game == "doad" || game == "playstation")
             {
                 if (Doa1uSelected) notice = "Soundtrack and costume imports are for DOA2 Ultimate; switch Title to DOA2 Ultimate first";
                 else ImportDisc(path, game);
             }
             else if (game == "doa2u" && Directory.Exists(path)) notice = "That is a Disc 2 folder; choose your Disc 2 .iso or .xiso on the Game page to build.";
-            else if (Directory.Exists(path)) notice = Path.GetFileName(path.TrimEnd('\\', '/')) + " is not a recognized Dead or Alive 3, 4, Xtreme Beach Volleyball, or Dimensions folder.";
+            else if (Directory.Exists(path)) notice = Path.GetFileName(path.TrimEnd('\\', '/')) + " is not a recognized Dead or Alive 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions folder.";
             else if (Game.IsCardImage(path)) notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
             else UseDisc(path);

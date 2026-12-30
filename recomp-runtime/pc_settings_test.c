@@ -775,7 +775,7 @@ int main(void)
     expect("import row confirms", extras_imports == 1u && changed_setting == 99u);
     const uint32_t import_help[3] = {19u, 9u, 0u};
     hook(0x00091560u, import_help, 3u);
-    expect("import row help", strcmp(help_line(help_text), "Add DOA3 or DOA4 costumes and Christie from your own disc image.") == 0);
+    expect("import row help", strcmp(help_line(help_text), "Add DOA3, DOA4 or DOAX2 costumes and Christie from your own disc.") == 0);
     extras_status = "Restart the game to add DOA4 costumes.";
     hook(0x00091560u, import_help, 3u);
     expect("import row status", strcmp(help_line(help_text), extras_status) == 0);

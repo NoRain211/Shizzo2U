@@ -690,6 +690,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     self.assertEqual(swimsuit_env(), expected)
                     (root / "private/launcher.json").write_text(json.dumps({"swimsuit_start_favorite": True}))
                     self.assertEqual(swimsuit_env(), {**expected, "RECOMP_COSTUME_START_FAVORITE": "1"})
+                    (root / "private/launcher.json").unlink()
+                    doax2 = root / "private/doax2-suits.pack"
+                    doax2.touch()
+                    self.assertEqual(swimsuit_env(), {**expected, "RECOMP_DOAX2_PACK": str(doax2)})
+                with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None):
+                    self.assertEqual(swimsuit_env(), {"RECOMP_DOAX2_PACK": str(doax2)})
+                    doax2.unlink()
                 os.environ["RECOMP_COSTUME_PACK"] = "custom.pack"
                 with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
                         patch("run_game.suit_pack") as unpack:
@@ -708,7 +715,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertTrue(swimsuits_enabled())
 
     def test_settings_env_applies_swimsuits_by_override_then_saved_choice(self):
-        suits = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
+        suits = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack", "RECOMP_DOAX2_PACK": "doax2"}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "private").mkdir()
@@ -734,11 +741,11 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(settings_env({"X": "1"}, {}, True, True), {"X": "1", **suits})
                 self.assertEqual(
                     settings_env({"RECOMP_COSTUME_PACK": "custom.pack"}, {}, True, True),
-                    {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "custom.pack"},
+                    {**suits, "RECOMP_COSTUME_PACK": "custom.pack"},
                 )
                 self.assertEqual(
                     settings_env({"RECOMP_DOAXBV_DISC": "custom.iso"}, {}, True, True),
-                    {"RECOMP_DOAXBV_DISC": "custom.iso", "RECOMP_COSTUME_PACK": "pack"},
+                    {**suits, "RECOMP_DOAXBV_DISC": "custom.iso"},
                 )
 
     def test_run_forwards_swimsuits_to_every_runner_start(self):

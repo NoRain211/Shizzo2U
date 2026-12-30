@@ -372,6 +372,42 @@ int main(void)
     }
     free(pk2.p);
 
+    /* A version 2 pack (DOAX2) holds finished images: appended, its suits and girls
+       follow the first pack's, and a one-girl suit is not refitted to the others. */
+    {
+        Buf pk3 = {0};
+        char name[48] = "DOAX2 A", girl[16] = "tina";
+        put(&pk3, "DXP1", 4); u32(&pk3, 2); u32(&pk3, 2); u32(&pk3, 1); u32(&pk3, 2); u32(&pk3, 2);
+        put(&pk3, girl, 16); f32(&pk3, 7.5f); f32(&pk3, 1.5f);
+        strcpy(girl, "helena"); put(&pk3, girl, 16); f32(&pk3, 8.25f); f32(&pk3, 1.5f);
+        u32(&pk3, 1); u32(&pk3, 1000); put(&pk3, name, 48); u32(&pk3, 0); u32(&pk3, 2);
+        u32(&pk3, 1); u32(&pk3, 0);
+        u32(&pk3, 0); u32(&pk3, 4); u32(&pk3, 4); u32(&pk3, 4);
+        put(&pk3, "TAILDXC1", 8);
+        write_file("suit_recipe_test3.pack", &pk3);
+        free(pk3.p);
+
+        RecompSuitPack *first = recomp_suit_pack_open("suit_recipe_test.pack");
+        CHECK(first && !recomp_suit_pack_append(first, "suit_recipe_test_missing.pack"));
+        const uint32_t suits = recomp_suit_pack_suit_count(first), girls = recomp_suit_pack_girl_count(first);
+        CHECK(recomp_suit_pack_append(first, "suit_recipe_test3.pack"));
+        CHECK(!recomp_suit_pack_append(first, "suit_recipe_test3.pack"));
+        CHECK(recomp_suit_pack_suit_count(first) == suits + 1u && recomp_suit_pack_girl_count(first) == girls + 2u);
+        const RecompSuitPackSuit *added = recomp_suit_pack_suit(first, suits);
+        CHECK(added && added->suit == 1000u && strcmp(added->name, "DOAX2 A") == 0);
+        CHECK(added && strcmp(recomp_suit_pack_girl(first, added->girl)->name, "helena") == 0);
+        CHECK(!recomp_suit_pack_suit(first, suits + 1u) && !recomp_suit_pack_girl(first, girls + 2u));
+        uint8_t *image = NULL; size_t image_size = 0;
+        CHECK(recomp_suit_pack_recipe(first, suits, &image, &image_size) && image_size == 8u &&
+            memcmp(image, "DXC1TAIL", 8) == 0);
+        free(image);
+        CHECK(!recomp_suit_pack_recipe(first, suits + 1u, &image, &image_size));
+        CHECK(!recomp_suit_pack_refit_sources(first, suits, NULL, NULL));
+        recomp_suit_pack_close(first);
+    }
+    CHECK(recomp_suit_origin(999u) == -1 && recomp_suit_origin(1000u) == RECOMP_SUIT_ORIGIN_DOAX2);
+    CHECK(strcmp(recomp_suit_origin_name(RECOMP_SUIT_ORIGIN_DOAX2), "DOAX2") == 0);
+
     /* DOAXBV suit ID -> original character boundaries (never guessed outside 1..328). */
     CHECK(recomp_suit_origin(0u) == -1 && recomp_suit_origin(329u) == -1);
     CHECK(recomp_suit_origin_name(-1) == NULL && recomp_suit_origin_name(RECOMP_SUIT_ORIGIN_COUNT) == NULL);

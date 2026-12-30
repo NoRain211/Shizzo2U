@@ -829,7 +829,8 @@ def resolve_optional_discs(args):
     """Find (and in an interactive terminal, prompt for) optional game images and folders before building."""
     if args.lift_only:
         return {}
-    explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doad": args.doad}
+    explicit = {"doa3": args.doa3, "doa4": args.doa4, "doaxbv": args.doaxbv, "doax2": args.doax2,
+                "doad": args.doad}
     has_explicit = any(path is not None for path in explicit.values())
     if args.update and not args.no_optional_discs:
         plan = plan_optional_discs(ROOT, explicit=explicit, auto_search=False)
@@ -1064,6 +1065,7 @@ def main():
     parser.add_argument("--doa3", type=Path, help="Optional Dead or Alive 3 ISO or extracted disc folder to import")
     parser.add_argument("--doa4", type=Path, help="Optional Dead or Alive 4 ISO or extracted disc folder to import")
     parser.add_argument("--doaxbv", "--doax", type=Path, help="Optional Xtreme Beach Volleyball ISO or extracted folder")
+    parser.add_argument("--doax2", type=Path, help="Optional Dead or Alive Xtreme 2 (Xbox 360) ISO or extracted folder")
     parser.add_argument("--doad", type=Path, help="Optional Dimensions decrypted .cci/.3ds or extracted RomFS folder")
     parser.add_argument("--no-optional-discs", action="store_true",
                         help="Skip auto-searching and prompting for optional game images and folders")

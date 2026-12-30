@@ -31,6 +31,8 @@ class Chunk:
 class Xpr2:
     """Xbox 360 big-endian XPR2 container (read from a file path or raw bytes)."""
 
+    extra_header = 0  # DOAX2's resource headers are 12 bytes longer (costume_doax2.py)
+
     def __init__(self, source, *, name=None):
         if isinstance(source, (bytes, bytearray, memoryview)):
             self.name = (name or "").lower()
@@ -61,7 +63,7 @@ USAGE = {0: "pos", 1: "weight", 2: "bones", 3: "nrm", 5: "uv", 6: "tan", 7: "bin
 TYPES = {
     0x2A23B9: "f3", 0x2C23A5: "f2", 0x1A23A6: "f4", 0x182886: "d3dcolor",
     0x1A2286: "ub4", 0x1A2086: "ub4n", 0x2C2359: "s2", 0x1A2358: "s4",
-    0x2C235F: "h2", 0x1A2360: "h4", 0x2A2187: "dec3n", 0x2C82A1: "f1",
+    0x2C235F: "h2", 0x1A2360: "h4", 0x2A2187: "dec3n", 0x2A2190: "hend3n", 0x2C82A1: "f1",
 }
 
 
@@ -85,7 +87,7 @@ def buffers(xpr, tag):
     """(address in file, byte size) of each vertex or index buffer."""
     out = []
     for o, _s in xpr.of(tag):
-        a, b = u32s(xpr.d, o + 12, 2)
+        a, b = u32s(xpr.d, o + 12 + xpr.extra_header, 2)
         out.append((xpr.data + (a & ~3), b & ~3) if tag == b"VBUF" else (xpr.data + a, b))
     return out
 
@@ -295,7 +297,7 @@ def texture(xpr, number):
     """Base image in Xbox order. BC blocks stay linear; ARGB uses Morton order."""
     require_numpy()
     o, _ = xpr.of(b"TX2D")[number]
-    flags, loc, dims, swizzle = u32s(xpr.d, o + 16, 4)
+    flags, loc, dims, swizzle = u32s(xpr.d, o + 16 + xpr.extra_header, 4)
     if flags >> 31 != 1:
         raise ValueError(f"unexpected TX2D flags {flags:#x}")
     width, height = (dims & 8191) + 1, ((dims >> 13) & 8191) + 1

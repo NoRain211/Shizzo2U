@@ -2019,6 +2019,18 @@ class JukeboxSyncTests(unittest.TestCase):
                 self.assertEqual(soundtrack.main(), code)
             self.assertEqual((run.call_count, out.getvalue()), (imports, "" if imports else "playstation\n"))
 
+    def test_a_doax2_disc_imports_its_swimsuits(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        for name in ("chr.afs", "werone.afs", "wertwo.afs"):
+            Path(folder, name).write_bytes(b"AFS\0")
+        for args, code, imports in ((["--detect"], 0, 0), ([], 75, 1)):
+            out = io.StringIO()
+            with mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", folder, "--refresh", *args]), \
+                    mock.patch.object(soundtrack.optional_discs, "import_costumes", return_value=75) as run, \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(soundtrack.main(), code)
+            self.assertEqual((run.call_count, out.getvalue()), (imports, "" if imports else "doax2\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

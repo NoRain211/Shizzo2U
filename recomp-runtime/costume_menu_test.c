@@ -52,9 +52,23 @@ RecompSuitPack *recomp_suit_pack_open(const char *path)
     return (path != NULL && *path != '\0') ? &stub_pack : NULL;
 }
 
+static const char *appended;
+
+bool recomp_suit_pack_append(RecompSuitPack *pack, const char *path)
+{
+    (void)pack;
+    appended = path;
+    return true;
+}
+
 void recomp_suit_pack_close(RecompSuitPack *pack)
 {
     (void)pack;
+}
+
+void recomp_suit_disc_close(RecompSuitDisc *disc)
+{
+    (void)disc;
 }
 
 uint32_t recomp_suit_pack_suit_count(const RecompSuitPack *pack)
@@ -131,6 +145,20 @@ int main(void)
     set_env("RECOMP_COSTUME_PACK", "stub-pack");
     set_env("RECOMP_COSTUME_FAVORITES", fav_path);
     set_env("RECOMP_TEST_FOCUSED", "1");
+
+    /* The DOAX2 pack follows the DOAXBV recipes, or stands alone without their disc. */
+    RecompSuitPack *pack;
+    RecompSuitDisc *disc;
+    CHECK(recomp_costume_menu_open_source(&pack, &disc) && disc == &stub_disc && !appended);
+    set_env("RECOMP_DOAX2_PACK", "stub-doax2");
+    CHECK(recomp_costume_menu_open_source(&pack, &disc) && disc == &stub_disc &&
+        appended && strcmp(appended, "stub-doax2") == 0);
+    appended = NULL;
+    set_env("RECOMP_DOAXBV_DISC", "");
+    CHECK(recomp_costume_menu_open_source(&pack, &disc) && pack == &stub_pack && !disc && !appended);
+    set_env("RECOMP_DOAX2_PACK", "");
+    CHECK(!recomp_costume_menu_open_source(&pack, &disc) && !pack && !disc);
+    set_env("RECOMP_DOAXBV_DISC", "stub-disc");
 
     CHECK(SDL_Init(SDL_INIT_GAMEPAD));
     CHECK(recomp_costume_menu_enabled());

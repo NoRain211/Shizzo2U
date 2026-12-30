@@ -17,8 +17,9 @@ extern "C" {
 #endif
 
 bool recomp_costume_menu_enabled(void);
-/* Opens the player's suit pack and DOAXBV disc again, for a thread that needs
-   its own handles; false, with both NULL, when either is missing. */
+/* Opens the player's suits, for this menu or a thread that needs its own
+   handles: the DOAXBV recipes with their disc, then the DOAX2 pack. disc is
+   NULL with only DOAX2 suits; false, with both NULL, when there are none. */
 bool recomp_costume_menu_open_source(RecompSuitPack **pack, RecompSuitDisc **disc);
 int recomp_costume_menu_girl(uint8_t character);
 const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite);

@@ -799,7 +799,7 @@ bool drawSuit(Suits &suits, const Job &job, uint32_t index, Canvas &canvas)
         suits.opened = true;
         recomp_costume_menu_open_source(&suits.pack, &suits.disc);
     }
-    if (suits.disc == nullptr) return false;
+    if (suits.pack == nullptr) return false;
     const std::unique_ptr<RecompCostumeAsset, AssetFree> asset(
         static_cast<RecompCostumeAsset *>(std::calloc(1u, sizeof(RecompCostumeAsset))));
     if (!asset || !recomp_costume_asset_load(suits.pack, index, 0u, suits.disc, asset.get())) return false;
