@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "multi_cloth_internal.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -36,12 +37,16 @@ static CatRecord g_cats[CAT_HISTORY];
 static unsigned g_cat_next;
 static uint32_t g_cat_gen;
 
+/* A physics reset seen on a hidden rollback frame, for the next shown one. */
+static bool g_pending_reset[RECOMP_MULTI_CLOTH_SLOTS];
+
 void recomp_multi_cloth_reset(void)
 {
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
         mc_clear_slot(s);
     }
     memset(g_cats, 0, sizeof g_cats);
+    memset(g_pending_reset, 0, sizeof g_pending_reset);
     g_cat_next = 0u;
     ++g_cat_gen;
     mc_any_loaded = false;
@@ -869,9 +874,14 @@ void recomp_multi_cloth_render_task_with_base(RecompFunction base)
         force_reset = *recomp_memory(GUEST_PHYSICS_BASE + phys_slot * GUEST_PHYSICS_STRIDE, 1u) == 0xffu;
     }
     (base != NULL ? base : sub_0005A740)();
-    if (mc_any_loaded) {
-        recomp_multi_cloth_step_slot(bone_slot, phys_slot, force_reset);
-    }
+    if (!mc_any_loaded || phys_slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
+    /* The base task clears the reset flag, so a hidden frame's reset waits here. */
+    if (force_reset) g_pending_reset[phys_slot] = true;
+    /* Only draws read the cloth: it moves once per shown frame and does not rewind. */
+    if (recomp_live_skip_hidden_draw()) return;
+    force_reset = g_pending_reset[phys_slot];
+    g_pending_reset[phys_slot] = false;
+    recomp_multi_cloth_step_slot(bone_slot, phys_slot, force_reset);
 }
 
 static void render_task_hook(void)
@@ -895,6 +905,8 @@ typedef struct McSavedState {
     size_t blob_cap;
     uint8_t *blob;
     bool failed;
+    bool no_rewind; /* a session whose hidden frames leave the cloth alone */
+    bool pending_reset[RECOMP_MULTI_CLOTH_SLOTS];
 } McSavedState;
 
 static size_t layer_state_bytes(const McLayer *l)
@@ -931,6 +943,9 @@ void recomp_multi_cloth_state_save(void *state)
         out->slot_gen[s] = mc_slots[s].generation;
     }
     out->cat_gen = g_cat_gen;
+    memcpy(out->pending_reset, g_pending_reset, sizeof g_pending_reset);
+    out->no_rewind = recomp_live_skips_hidden_draws();
+    if (out->no_rewind) return;
     const size_t total = current_blob_bytes();
     if (total == 0u) return;
     if (total > cap) {
@@ -979,6 +994,7 @@ bool recomp_multi_cloth_state_restorable(const void *state, size_t size)
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
         if (saved->slot_gen[s] != mc_slots[s].generation) return false;
     }
+    if (saved->no_rewind) return true;
     if (saved->blob_bytes != current_blob_bytes()) return false;
     return saved->blob_bytes == 0u || saved->blob != NULL;
 }
@@ -987,6 +1003,7 @@ void recomp_multi_cloth_state_restore(const void *state)
 {
     if (!recomp_multi_cloth_state_restorable(state, sizeof(McSavedState))) return;
     const McSavedState *saved = (const McSavedState *)state;
+    memcpy(g_pending_reset, saved->pending_reset, sizeof g_pending_reset);
     if (saved->blob_bytes == 0u) return;
     const uint8_t *p = saved->blob;
     for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {

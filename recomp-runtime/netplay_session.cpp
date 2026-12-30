@@ -1517,8 +1517,12 @@ bool recomp_live_rollback_hidden(void)
 
 bool recomp_live_skip_hidden_draw(void)
 {
-    return rollback.cur.active && rollback.cur.hidden &&
-        (rollback.mode == RollbackMode::Live || rollback.skipHiddenDrawEnv);
+    return rollback.cur.hidden && recomp_live_skips_hidden_draws();
+}
+
+bool recomp_live_skips_hidden_draws(void)
+{
+    return rollback.cur.active && (rollback.mode == RollbackMode::Live || rollback.skipHiddenDrawEnv);
 }
 
 std::uint32_t recomp_live_rollback_frame(void)

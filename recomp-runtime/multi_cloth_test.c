@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "live_session.h"
 #include "multi_cloth_internal.h"
 
 #include <math.h>
@@ -19,6 +20,10 @@ uint8_t *recomp_fast_ram;
 
 /* Stubs for the lifted functions referenced by multi_cloth.c. */
 static unsigned stub_base_render_calls;
+/* netplay_session.cpp: a session that skips hidden draws, and whether this frame is one. */
+static bool session_skips, frame_hidden;
+bool recomp_live_skips_hidden_draws(void) { return session_skips; }
+bool recomp_live_skip_hidden_draw(void) { return session_skips && frame_hidden; }
 void sub_000587F0(void) { recomp_runtime.registers.esp += 4u; }
 void sub_0005A740(void) { recomp_runtime.registers.esp += 4u; }
 static void stub_base_render_task(void) { ++stub_base_render_calls; recomp_runtime.registers.esp += 4u; }
@@ -265,6 +270,15 @@ static bool culling_is_exact(void)
         if (memcmp(culled, full, sizeof culled) != 0) return false;
     }
     return true;
+}
+
+static void render_frame(bool hidden)
+{
+    frame_hidden = hidden;
+    recomp_runtime.registers.esp = 0x00100000u;
+    *recomp_memory_u32(0x00100004u) = 0u;
+    *recomp_memory_u32(0x00100008u) = 0u;
+    recomp_multi_cloth_render_task_with_base(stub_base_render_task);
 }
 
 int main(void)
@@ -942,6 +956,71 @@ int main(void)
 
     /* 13. Collision culling changes no bit. */
     ok &= check(culling_is_exact(), "culled collision matches the full tests bit for bit");
+
+    /* 14. A session that skips hidden draws steps cloth on shown frames only,
+           leaves it alone on a rewind, and keeps a hidden frame's reset. */
+    {
+        recomp_multi_cloth_reset();
+        set_identity_bones(0u);
+        set_bone_translation(0u, 1u, 0.0f, 1.0f, 0.0f);
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f)), "load rollback mcl");
+        uint8_t *const flag = recomp_memory(0x0080b7a8u, 1u);
+        const McLayer *const l = &mc_slots[0].layers[0];
+        float shown[9], rest[9];
+        void *saved = calloc(1u, recomp_multi_cloth_state_size()), *later = calloc(1u, recomp_multi_cloth_state_size());
+        if (saved == NULL || later == NULL) return 1;
+        session_skips = true;
+        *flag = 0u;
+        render_frame(false);
+        memcpy(rest, l->pos, sizeof rest);
+        recomp_multi_cloth_state_save(saved);
+        set_bone_translation(0u, 1u, 0.05f, 1.0f, 0.0f);
+        render_frame(false);
+        memcpy(shown, l->pos, sizeof shown);
+        ok &= check(memcmp(shown, rest, sizeof shown) != 0, "a shown frame steps the cloth");
+        ok &= check(recomp_multi_cloth_state_restorable(saved, recomp_multi_cloth_state_size()), "rewind allowed");
+        recomp_multi_cloth_state_restore(saved);
+        ok &= check(memcmp(shown, l->pos, sizeof shown) == 0, "a rewind leaves the cloth where it was shown");
+        const unsigned base_calls = stub_base_render_calls;
+        *flag = 0xffu;
+        render_frame(true);
+        *flag = 0u; /* the base task clears it */
+        recomp_multi_cloth_state_save(later);
+        render_frame(true);
+        ok &= check(stub_base_render_calls == base_calls + 2u, "hidden frames still run the base task");
+        ok &= check(memcmp(shown, l->pos, sizeof shown) == 0, "hidden frames do not step the cloth");
+        /* Rewound to before the reset: the rerun decides whether it happens again. */
+        recomp_multi_cloth_state_restore(saved);
+        render_frame(true);
+        set_bone_translation(0u, 1u, 0.10f, 1.0f, 0.0f);
+        render_frame(false);
+        ok &= check(memcmp(l->pos, l->prev, sizeof shown) != 0, "an undone reset is dropped");
+        /* Rewound to after it: it still waits for the next shown frame. */
+        recomp_multi_cloth_state_restore(later);
+        render_frame(true);
+        render_frame(false);
+        ok &= check(memcmp(l->pos, l->prev, sizeof shown) == 0, "a hidden reset reaches the next shown frame");
+        set_bone_translation(0u, 1u, 0.15f, 1.0f, 0.0f);
+        render_frame(false);
+        ok &= check(memcmp(l->pos, l->prev, sizeof shown) != 0, "and only that one");
+        ok &= check(recomp_multi_cloth_load_bytes(0u, mcl, build_test_mcl(mcl, 0u, z3, z3, z3, 0.0f)), "reload costume");
+        ok &= check(!recomp_multi_cloth_state_restorable(saved, recomp_multi_cloth_state_size()),
+            "a rewind across a costume load is still refused");
+        /* SyncTest and a plain Loopback step, save and restore every frame. */
+        session_skips = false;
+        render_frame(false);
+        recomp_multi_cloth_state_save(saved);
+        memcpy(shown, l->pos, sizeof shown);
+        set_bone_translation(0u, 1u, 0.20f, 1.0f, 0.0f);
+        render_frame(true);
+        ok &= check(memcmp(shown, l->pos, sizeof shown) != 0, "a replayed frame steps the cloth outside such a session");
+        recomp_multi_cloth_state_restore(saved);
+        ok &= check(memcmp(shown, l->pos, sizeof shown) == 0, "and a rewind restores it");
+        recomp_multi_cloth_state_release(saved);
+        recomp_multi_cloth_state_release(later);
+        free(saved);
+        free(later);
+    }
 
     recomp_multi_cloth_reset();
     if (!ok) return 1;

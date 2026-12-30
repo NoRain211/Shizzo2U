@@ -137,6 +137,13 @@ SyncTest.
   re-applies routing cleanly. A skipped flip still
   runs Present's vblank wait, which moves guest time even though the frame
   clock never sleeps there; without it hidden frames diverged.
+- The DOA4 costumes' host-side cloth (`multi_cloth.c`) is only drawn, never
+  read by the fight. In a Live session it steps once per shown frame and is
+  neither saved nor rewound; a physics reset on a hidden frame waits for the
+  next shown one. Its vertex bytes in guest RAM therefore differ between
+  peers, outside the fight hash. SyncTest, and Loopback without
+  `RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1`, still step, save and restore it on
+  every frame, since they compare those bytes.
 - Frames that write saves or present from the display mode change cannot be
   rewound. A rollback window must not reach back past one.
 - Both peers must produce identical floating-point results. Basic float
