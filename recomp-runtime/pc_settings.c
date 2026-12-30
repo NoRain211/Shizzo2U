@@ -47,6 +47,7 @@ enum {
     PC_PAGE = 19,
     PC_ROWS = RECOMP_PC_SETTING_COUNT,
     CATEGORIES = RECOMP_PC_CATEGORIES,
+    CONTROLLERS = 5,               /* the Controllers category index */
     PORTS = RECOMP_INPUT_PORT_COUNT,
     PORT_ROW = PC_ROWS,            /* the controller rows stand in the setting list after the settings */
     REBIND_ROW_PC = PORT_ROW + PORTS, /* opens Button Config from PC SETTINGS -> Controllers */
