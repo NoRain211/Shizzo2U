@@ -201,13 +201,17 @@ func rgb(_ r: Int, _ g: Int, _ b: Int, _ a: Int = 255) -> NSColor {
 }
 func font(_ name: String, _ size: CGFloat) -> NSFont { NSFont(name: name, size: size) ?? .boldSystemFont(ofSize: size) }
 
+// tools/launcher_settings_schema.json, shared by the three launchers; empty when missing or unreadable.
+let schema: [String: Any] = (try? Data(contentsOf: root.appendingPathComponent("tools/launcher_settings_schema.json")))
+    .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+
 // A setting with its choices, or an action row when action != nil.
 final class Row {
-    let label: String
+    var label: String
     var info: String
     var names: [String]
     var index: Int
-    let defaultIndex: Int
+    var defaultIndex: Int
     var section: String?
     var isToggle: Bool
     var action: (() -> Void)?
@@ -216,6 +220,20 @@ final class Row {
         self.label = label; self.info = info; self.names = names
         self.index = max(0, index); self.defaultIndex = max(0, defaultIndex)
         self.isToggle = isToggle; self.section = section
+    }
+    // Text and defaults from the shared schema; a missing or mismatched entry keeps the built-in ones.
+    func applySchema(_ key: String) {
+        guard let entry = schema[key] as? [String: Any] else { return }
+        label = entry["label"] as? String ?? label
+        info = entry["description"] as? String ?? info
+        section = entry["section"] as? String ?? section
+        guard let choices = entry["choices"] as? [[String: Any]], choices.count == names.count else { return }
+        names = choices.map { $0["label"] as? String ?? "" }
+        guard let fallback = entry["default"] as? NSObject,
+              let found = choices.firstIndex(where: { fallback.isEqual($0["value"]) }) else { return }
+        defaultIndex = found
+        let keys = [key] + choices.flatMap { ($0["also"] as? [String: Any]).map { also in Array(also.keys) } ?? [] }
+        if keys.allSatisfy({ settings[$0] == nil }) { index = found }
     }
 }
 
@@ -479,6 +497,17 @@ final class LauncherView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        let schemaRows: [String: Row] = [
+            "game": gameRow, "height": resolution, "displayMode": displayMode, "screen": screen, "fps": fps,
+            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "ambientOcclusion": ao, "lighting": lighting,
+            "uiUpscale": uiUpscale, "vrr": vrr, "surround": surround, "hitVoiceVolume": hitVoices,
+            "voiceChat": voiceChat, "textChat": textChat,
+            "skipIntro": intro, "menuCategories": mainMenu, "unlockAll": unlock, "randomCpuCostumes": cpuCostumes,
+            "dedicationCard": dedication, "classicStageSelect": stageSelect, "freeCamera": freeCamera,
+            "swimsuits": swimsuits, "swimsuit_start_favorite": startFavorite, "textureDump": textureDump,
+            "keyboardPort": keyboardPort, "checkUpdates": checkAtStart,
+        ]
+        for (key, schemaRow) in schemaRows { schemaRow.applySchema(key) }
         importDiscRow.action = { [weak self] in self?.chooseImportDisc() }
         updateRow.action = { [weak self] in self?.update(quiet: false) }
         playRow.action = { [weak self] in self?.startGame() }

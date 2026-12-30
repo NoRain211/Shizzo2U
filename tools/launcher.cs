@@ -193,6 +193,18 @@ static class Game
         }
     }
 
+    // tools/launcher_settings_schema.json, shared by the three launchers; empty when missing or unreadable.
+    public static Dictionary<string, object> LoadSchema()
+    {
+        try
+        {
+            return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                File.ReadAllText(Path.Combine(Root, "tools", "launcher_settings_schema.json"), Encoding.UTF8))
+                ?? new Dictionary<string, object>();
+        }
+        catch (Exception) { return new Dictionary<string, object>(); }
+    }
+
     public static int Int(Dictionary<string, object> s, string key, int fallback)
     {
         object v;
@@ -751,6 +763,30 @@ class LauncherForm : Form
         return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback, IsToggle = isToggle, Section = section, Advanced = advanced };
     }
 
+    // Text and defaults from the shared schema; a missing or mismatched entry keeps the built-in ones.
+    static void ApplySchema(Dictionary<string, object> schema, string key, Row row, Dictionary<string, object> saved)
+    {
+        object value;
+        var entry = schema.TryGetValue(key, out value) ? value as Dictionary<string, object> : null;
+        if (entry == null) return;
+        row.Label = Game.Str(entry, "label", row.Label);
+        row.Info = Game.Str(entry, "description", row.Info);
+        row.Section = Game.Str(entry, "section", row.Section);
+        var list = entry.TryGetValue("choices", out value) ? value as System.Collections.IList : null;
+        if (list == null) return;
+        var choices = list.OfType<Dictionary<string, object>>().ToArray();
+        if (choices.Length != row.Names.Length) return;
+        row.Names = choices.Select(c => Game.Str(c, "label", "")).ToArray();
+        object fallback;
+        if (!entry.TryGetValue("default", out fallback) || fallback == null) return;
+        int index = Array.FindIndex(choices, c => c.ContainsKey("value") && Equals(c["value"], fallback));
+        if (index < 0) return;
+        row.Default = index;
+        var others = choices.Where(c => c.ContainsKey("also") && c["also"] is Dictionary<string, object>)
+            .SelectMany(c => ((Dictionary<string, object>)c["also"]).Keys);
+        if (!saved.ContainsKey(key) && !others.Any(saved.ContainsKey)) row.Index = index;
+    }
+
     public LauncherForm(string disc)
     {
         var settings = Game.LoadSettings();
@@ -843,6 +879,17 @@ class LauncherForm : Form
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
             new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart } },
         };
+        var schema = Game.LoadSchema();
+        foreach (var pair in new Dictionary<string, Row> {
+            { "game", gameRow }, { "height", resolution }, { "displayMode", displayModeRow }, { "screen", screen }, { "fps", fps },
+            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "ambientOcclusion", ao }, { "lighting", lighting },
+            { "uiUpscale", uiUpscale }, { "vulkan", renderer }, { "vrr", vrr }, { "surround", surround },
+            { "hitVoiceVolume", voiceSetting }, { "voiceChat", voiceChat }, { "textChat", textChat },
+            { "skipIntro", intro }, { "menuCategories", mainMenu }, { "unlockAll", unlock },
+            { "randomCpuCostumes", cpuCostumes }, { "dedicationCard", dedication }, { "classicStageSelect", stageSelect },
+            { "freeCamera", freeCamera }, { "swimsuits", swimsuits }, { "swimsuit_start_favorite", startFavorite },
+            { "textureDump", textureDump }, { "keyboardPort", keyboardPort }, { "checkUpdates", checkAtStart } })
+            ApplySchema(schema, pair.Key, pair.Value, settings);
         RefreshGameState();
         row = built ? 0 : 2;
         // The exe's own icon, when the build embedded private\launcher-icon.ico, also marks the window and taskbar.

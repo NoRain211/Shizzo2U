@@ -1,0 +1,418 @@
+{
+  "game": {
+    "page": "Game",
+    "label": "Title",
+    "description": "Choose which Dead or Alive Ultimate game to launch",
+    "type": "enum",
+    "default": "doa2u",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "doa2u", "label": "DOA2 Ultimate"},
+      {"value": "doa1u", "label": "DOA1 Ultimate"}
+    ]
+  },
+  "game_source": {
+    "page": "Game",
+    "label": "Disc 2 ISO",
+    "description": "The Disc 2 ISO the game is built from",
+    "type": "string",
+    "default": "",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true
+  },
+  "height": {
+    "page": "Video",
+    "section": "Display",
+    "label": "Resolution",
+    "description": "Sets the render height; width follows the chosen aspect ratio",
+    "type": "int",
+    "default": null,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": 480, "label": "480p"},
+      {"value": 720, "label": "720p"},
+      {"value": 1080, "label": "1080p"},
+      {"value": 1440, "label": "1440p"},
+      {"value": 2160, "label": "2160p"}
+    ]
+  },
+  "displayMode": {
+    "page": "Video",
+    "label": "Display Mode",
+    "description": "Windowed, borderless fullscreen over the monitor, or exclusive fullscreen",
+    "type": "enum",
+    "default": "borderless",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "windowed", "label": "Windowed"},
+      {"value": "borderless", "label": "Borderless"},
+      {"value": "fullscreen", "label": "Fullscreen"}
+    ]
+  },
+  "screen": {
+    "page": "Video",
+    "label": "Aspect Ratio",
+    "description": "Widescreen widens the game's camera; 16:9 menus keep their original proportions",
+    "type": "enum",
+    "default": "16:9",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "4:3", "label": "4:3", "also": {"widescreen": false}},
+      {"value": "16:9", "label": "16:9", "also": {"widescreen": true}},
+      {"value": "16:10", "label": "16:10", "also": {"widescreen": true}},
+      {"value": "21:9", "label": "21:9", "also": {"widescreen": true}},
+      {"value": "32:9", "label": "32:9", "also": {"widescreen": true}}
+    ]
+  },
+  "fps": {
+    "page": "Video",
+    "label": "Frame Rate",
+    "description": "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe",
+    "type": "int",
+    "default": 60,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": 60, "label": "60 fps"},
+      {"value": 120, "label": "120 fps"},
+      {"value": 180, "label": "180 fps"},
+      {"value": 240, "label": "240 fps"}
+    ]
+  },
+  "msaa": {
+    "page": "Video",
+    "section": "Image Quality",
+    "label": "MSAA",
+    "description": "Smooths polygon edges; falls back to the GPU's highest supported sample count",
+    "type": "int",
+    "default": 8,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": 1, "label": "Off"},
+      {"value": 2, "label": "2x"},
+      {"value": 4, "label": "4x"},
+      {"value": 8, "label": "8x"}
+    ]
+  },
+  "smaa": {
+    "page": "Video",
+    "label": "SMAA",
+    "description": "Applies SMAA Ultra post-process anti-aliasing after MSAA",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "sharpen": {
+    "page": "Video",
+    "label": "Sharpening",
+    "description": "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
+    "type": "enum",
+    "default": "off",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "off", "label": "Off"},
+      {"value": "low", "label": "Low"},
+      {"value": "medium", "label": "Medium"},
+      {"value": "high", "label": "High"}
+    ]
+  },
+  "ambientOcclusion": {
+    "page": "Video",
+    "label": "Ambient Occlusion",
+    "description": "Darkens creases and contact areas; Off leaves the picture as originally rendered",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "lighting": {
+    "page": "Video",
+    "label": "Lighting",
+    "description": "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
+    "type": "enum",
+    "default": "original",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "original", "label": "Original"},
+      {"value": "per-pixel", "label": "Per-pixel"}
+    ]
+  },
+  "uiUpscale": {
+    "page": "Video",
+    "label": "UI Upscaling",
+    "description": "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "vulkan": {
+    "page": "Video",
+    "label": "Renderer",
+    "description": "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on AMD handhelds",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "D3D 11", "also": {"d3d12": false}},
+      {"value": true, "label": "Vulkan", "also": {"d3d12": false}},
+      {"value": true, "label": "D3D 12", "also": {"d3d12": true}}
+    ]
+  },
+  "vrr": {
+    "page": "Video",
+    "label": "VRR",
+    "description": "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "surround": {
+    "page": "Audio",
+    "section": "Sound",
+    "label": "Output",
+    "description": "5.1 plays the game's native surround mix",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Stereo"},
+      {"value": true, "label": "5.1"}
+    ]
+  },
+  "hitVoiceVolume": {
+    "page": "Audio",
+    "section": "DOA4 Hit Voices",
+    "label": "Hit Voices",
+    "description": "Imported DOA4 hit grunts and KO voices in offline fights (import your DOA4 disc on the Game page)",
+    "type": "enum",
+    "default": "normal",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": null, "label": "Off", "also": {"hitVoices": false}},
+      {"value": "quiet", "label": "Quiet", "also": {"hitVoices": true}},
+      {"value": "normal", "label": "Normal", "also": {"hitVoices": true}},
+      {"value": "loud", "label": "Loud", "also": {"hitVoices": true}}
+    ]
+  },
+  "voiceChat": {
+    "page": "Audio",
+    "section": "Online Chat",
+    "label": "Voice Chat",
+    "description": "Muted starts your mic muted (F7 unmutes); Off disables voice chat and the microphone",
+    "type": "enum",
+    "default": "muted",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "muted", "label": "Muted"},
+      {"value": "on", "label": "On"},
+      {"value": "off", "label": "Off"}
+    ]
+  },
+  "textChat": {
+    "page": "Audio",
+    "label": "Text Chat",
+    "description": "Where Live text chat shows: left corner, stretched or floating along the bottom, or off",
+    "type": "enum",
+    "default": "left",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "left", "label": "Left"},
+      {"value": "stretch", "label": "Stretch"},
+      {"value": "float", "label": "Float"},
+      {"value": "off", "label": "Off"}
+    ]
+  },
+  "skipIntro": {
+    "page": "Gameplay",
+    "section": "Experience",
+    "label": "Intro Movies",
+    "description": "Skip jumps straight to the title screen at boot",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": false, "label": "Play"},
+      {"value": true, "label": "Skip"}
+    ]
+  },
+  "menuCategories": {
+    "page": "Gameplay",
+    "label": "Main Menu",
+    "description": "Grouped puts modes such as Sparring and Time Attack in categories; Original lists every mode in one row",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": true, "label": "Grouped"},
+      {"value": false, "label": "Original"}
+    ]
+  },
+  "unlockAll": {
+    "page": "Gameplay",
+    "label": "Unlocks",
+    "description": "Earn offers only profile-earned items; Everything never overwrites your save",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": true, "label": "Everything"},
+      {"value": false, "label": "Earn"}
+    ]
+  },
+  "randomCpuCostumes": {
+    "page": "Gameplay",
+    "label": "CPU Costumes",
+    "description": "Random dresses CPU opponents in any unlocked costume; offline only",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": false, "label": "Default"},
+      {"value": true, "label": "Random"}
+    ]
+  },
+  "dedicationCard": {
+    "page": "Gameplay",
+    "label": "Dedication Card",
+    "description": "Tomonobu Itagaki memorial card before the Story Mode credits",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": true, "label": "Show"},
+      {"value": false, "label": "Hide"}
+    ]
+  },
+  "classicStageSelect": {
+    "page": "Gameplay",
+    "label": "Stage Select",
+    "description": "Wide Hero shows a large live preview and every stage; Original keeps the game's strip",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": false, "label": "Wide Hero"},
+      {"value": true, "label": "Original"}
+    ]
+  },
+  "freeCamera": {
+    "page": "Gameplay",
+    "section": "Tools",
+    "label": "Free Camera",
+    "description": "Press F1 or click the right stick to fly the camera and take screenshots",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "swimsuits": {
+    "page": "Gameplay",
+    "label": "Swimsuits",
+    "description": "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "swimsuit_start_favorite": {
+    "page": "Gameplay",
+    "label": "Start In Favorite",
+    "description": "Each fighter starts in her first favorite swimsuit (L3 + X / B)",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
+  "textureDump": {
+    "page": "Gameplay",
+    "label": "Texture Dump",
+    "description": "Writes each texture once to textures/dumps for editing; may stutter while writing",
+    "type": "enum",
+    "default": "off",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": false,
+    "choices": [
+      {"value": "off", "label": "Off"},
+      {"value": "png", "label": "PNG"},
+      {"value": "dds", "label": "DDS"}
+    ]
+  },
+  "keyboardPort": {
+    "page": "Gameplay",
+    "section": "Controls",
+    "label": "Keyboard Player",
+    "description": "Which player port the keyboard controls when a controller is also plugged in",
+    "type": "int",
+    "default": 0,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": 0, "label": "P1"},
+      {"value": 1, "label": "P2"},
+      {"value": 2, "label": "P3"},
+      {"value": 3, "label": "P4"}
+    ]
+  },
+  "checkUpdates": {
+    "page": "Updates",
+    "label": "Check at Startup",
+    "description": "Looks for a newer release automatically when the launcher opens",
+    "type": "bool",
+    "default": true,
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  }
+}

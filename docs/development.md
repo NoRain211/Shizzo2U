@@ -95,6 +95,11 @@ accepts the registry path as its first argument. Names outside
 `tools/doa2u/functions` are skipped and reported; add those addresses to
 `seed_functions.json` and regenerate the list first.
 
+The three launchers take each setting's label, description, choice names and
+default from `tools/launcher_settings_schema.json`, and keep built-in copies for
+when it is missing. Change the schema and the launchers together;
+`tools/test_launcher_schema.py` fails on any difference.
+
 `run_game.py` takes the launcher's settings as switches, and
 `--seconds <n>` runs a bounded probe instead of `--play`:
 
