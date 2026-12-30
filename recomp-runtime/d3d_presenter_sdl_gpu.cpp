@@ -52,6 +52,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -61,6 +62,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -251,7 +253,11 @@ struct PipelineKey {
     uint8_t stencil_enable, stencil_read, stencil_write, stencil_func;
     uint8_t stencil_fail, stencil_zfail, stencil_pass;
     uint8_t blend_enable, write_mask, src_factor, dst_factor, blend_op;
+    // Explicit tail padding so copy construction/assignment preserves every byte hashed by memcmp/hashBytes.
+    uint8_t pad[sizeof(void *) - 2u];
 };
+static_assert(offsetof(PipelineKey, pad) + sizeof(PipelineKey::pad) == sizeof(PipelineKey),
+    "PipelineKey must have no hidden padding");
 
 struct PipelineKeyHash {
     size_t operator()(const PipelineKey &key) const
@@ -268,13 +274,16 @@ struct PipelineKeyEqual {
 };
 
 struct ShaderKey {
-    uint32_t fvf;
-    uint32_t program_count;
-    uint64_t program_hash;
-    uint8_t scaled_depth_bias, sample_depth_bias, output, projected_stages;  // output: a DrawOutput
-    uint32_t samples;
-    bool alpha_discard = true, per_pixel_lighting = true;
+    uint32_t fvf = 0u;
+    uint32_t program_count = 0u;
+    uint64_t program_hash = 0u;
+    uint8_t scaled_depth_bias = 0u, sample_depth_bias = 0u, output = 0u, projected_stages = 0u;  // output: a DrawOutput
+    uint32_t samples = 0u;
+    uint8_t alpha_discard = 1u, per_pixel_lighting = 1u;
+    uint8_t pad[6]{};
 };
+static_assert(std::has_unique_object_representations_v<ShaderKey>,
+    "ShaderKey must have no hidden padding");
 
 struct ShaderKeyHash {
     size_t operator()(const ShaderKey &key) const { return static_cast<size_t>(hashBytes(&key, sizeof key)); }

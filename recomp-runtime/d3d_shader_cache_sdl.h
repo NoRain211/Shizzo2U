@@ -93,8 +93,8 @@ ShaderKey drawShaderKey(RecompD3dPresenter *presenter, const RecompD3dDrawShader
     key.sample_depth_bias = draw_key.sample_depth_bias;
     key.output = output;
     key.projected_stages = draw_key.projected_stages;
-    key.alpha_discard = draw_key.alpha_discard;
-    key.per_pixel_lighting = draw_key.per_pixel_lighting;
+    key.alpha_discard = draw_key.alpha_discard ? 1u : 0u;
+    key.per_pixel_lighting = draw_key.per_pixel_lighting ? 1u : 0u;
     key.samples = draw_key.sample_depth_bias ? samples : 0u;
     return key;
 }
@@ -366,9 +366,14 @@ constexpr uint32_t kPipelineRecordVersion = 2u;  // bump when a key field's mean
 struct PipelineRecord {
     uint32_t version, shader_format, msaa, depth_format;
     float scale;
+    uint32_t pad;
     ShaderKey shader;
     PipelineKey key;  // vertex and fragment are null
 };
+static_assert(offsetof(PipelineRecord, pad) + sizeof(PipelineRecord::pad) == offsetof(PipelineRecord, shader) &&
+    offsetof(PipelineRecord, shader) + sizeof(PipelineRecord::shader) == offsetof(PipelineRecord, key) &&
+    offsetof(PipelineRecord, key) + sizeof(PipelineRecord::key) == sizeof(PipelineRecord),
+    "PipelineRecord must have no hidden padding");
 
 // The boot program a shader key names, or null when it has none or it is not a boot program.
 const RecompD3dBootProgram *bootProgram(const RecompD3dPresenter *presenter, const ShaderKey &key)
@@ -430,8 +435,8 @@ void precompilePipelines(RecompD3dPresenter *presenter, float scale, uint32_t ms
         if (shader.program_count != 0u && program == nullptr) continue;
         const RecompD3dDrawShaderKey draw_key{shader.fvf, shader.program_count,
             program != nullptr ? program->tokens : nullptr, false, shader.scaled_depth_bias != 0u,
-            shader.sample_depth_bias != 0u, shader.projected_stages != 0u, shader.alpha_discard,
-            shader.per_pixel_lighting};
+            shader.sample_depth_bias != 0u, shader.projected_stages != 0u, shader.alpha_discard != 0u,
+            shader.per_pixel_lighting != 0u};
         const ShaderPair shaders = lookupShaders(presenter, draw_key, shader, false);
         if (shaders.vertex == nullptr) continue;
         PipelineKey &key = record.key;
