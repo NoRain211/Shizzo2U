@@ -16,9 +16,10 @@ from unittest.mock import MagicMock, patch
 
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
-from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
-                      seed_hdd_cache, settings_env, start_update_check, suit_pack, swimsuit_env, swimsuits_enabled,
-                      sync_pending_doa3_costumes, sync_pending_doa4_extras)
+from run_game import (dialog_commands, doaxbv_disc, failure_message, open_launcher, prepare_disc, rebuild_after_update,
+                      run, runner_path, saved_settings, seed_hdd_cache, settings_env, show_error, start_update_check,
+                      suit_pack, swimsuit_env, swimsuits_enabled, sync_pending_doa3_costumes, sync_pending_doa4_extras,
+                      wants_dialog)
 
 
 def runner(code, output=()):
@@ -27,6 +28,78 @@ def runner(code, output=()):
     child.__enter__.return_value = child
     child.wait.return_value = code
     return child
+
+
+class ErrorDialogTests(unittest.TestCase):
+    def test_message_holds_the_last_twenty_lines_and_the_log_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "session.log"
+            log.write_text("".join(f"line {n}\n" for n in range(30)) + "x" * 500 + "\n", encoding="utf-8")
+            lines = failure_message("The game stopped with exit code 1.", log).split("\n")
+        self.assertEqual(lines[:3], ["The game stopped with exit code 1.", "", "line 11"])
+        self.assertEqual(lines[-3:], ["x" * 160, "", f"Full log: {redact_private(str(log))}"])
+        self.assertEqual(len(lines), 2 + 20 + 2)
+        self.assertIn("Full log:", failure_message("Gone.", Path(folder) / "missing.log"))
+
+    def test_only_a_player_without_a_terminal_gets_a_dialog(self):
+        terminal = MagicMock()
+        terminal.isatty.return_value = True
+        pipe = MagicMock()
+        pipe.isatty.return_value = False
+        with patch("run_game.sys.platform", "linux"), patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
+            with patch("run_game.sys.stderr", pipe):
+                self.assertTrue(wants_dialog(False, True))
+                self.assertFalse(wants_dialog(False, False))  # a bounded probe
+                with patch.dict(os.environ, {"CI": "true"}):
+                    self.assertFalse(wants_dialog(True, True))
+                with patch.dict(os.environ, {"DISPLAY": ""}):
+                    self.assertFalse(wants_dialog(True, True))
+                with patch("run_game.sys.platform", "win32"):
+                    self.assertFalse(wants_dialog(True, True))
+            with patch("run_game.sys.stderr", terminal):
+                self.assertFalse(wants_dialog(False, True))
+                self.assertTrue(wants_dialog(True, True))  # launcher.sh asked
+
+    def test_linux_tries_a_launcher_that_knows_the_flag_then_zenity_and_kdialog(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)), \
+                patch("run_game.sys.platform", "linux"):
+            launcher = Path(folder) / "tools/artifacts/launcher-linux-x86_64"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_bytes(b"an older launcher")
+            self.assertEqual([command[0] for command in dialog_commands("title", "text")], ["zenity", "kdialog"])
+            launcher.write_bytes(b"\0launcher: --error-dialog failed\0")
+            self.assertEqual(dialog_commands("title", "text")[0], [str(launcher), "--error-dialog", "title", "text"])
+            # A tool that is missing or cannot show it passes to the next one.
+            with patch("run_game.subprocess.run",
+                       side_effect=[OSError, MagicMock(returncode=255), MagicMock(returncode=0)]) as tried:
+                show_error("doa1u", "text")
+            self.assertEqual(tried.call_count, 3)
+            self.assertIn("Dead or Alive 1 Ultimate", tried.call_args.args[0])
+
+    def test_a_failed_game_shows_once_and_a_quit_or_soft_reset_does_not(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private/program").mkdir(parents=True)
+            selected = root / "private/import/game.input"
+            selected.parent.mkdir()
+            selected.write_bytes(b"synthetic input")
+            receipt = dict(recipe=dict(xbe_sha256="hash"), manifest_sha256="hash", ebp_count=0, runner_sha256="hash")
+            (root / "private/program/receipt.json").write_text(json.dumps(receipt))
+            with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
+                    patch("run_game.program_manifest", return_value=("hash", 0)), \
+                    patch("run_game.sha256", return_value="hash"), patch("run_game.show_error") as shown, \
+                    patch("run_game.subprocess.Popen") as execute, patch.dict(os.environ):
+                execute.side_effect = [runner(4), runner(0), runner(-15), runner(3), runner(3, ["last words\n"])]
+                self.assertEqual(run(None, gui_errors=True), 0)
+                self.assertEqual(run(None, gui_errors=True), -15)
+                self.assertEqual(run(None), 3)
+                shown.assert_not_called()
+                self.assertEqual(run(None, gui_errors=True), 3)
+                shown.assert_called_once()
+                game, message = shown.call_args.args
+                self.assertEqual(game, "doa2u")
+                self.assertIn("exit code 3.", message)
+                self.assertIn("last words", message)
 
 
 class DiscTests(unittest.TestCase):
@@ -60,7 +133,7 @@ try {
 }
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + ',"versusCpuLevel":' + $(if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { '8' } else { '"options"' }) + '}')
-foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect') {
+foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect', 'voiceChat', 'textChat') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -93,6 +166,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                     saved = saved_settings()
                 choices = json.loads((root / "private/launcher.json").read_text())
                 self.assertEqual(choices["sparringDummy2P"], last)
+                self.assertEqual((choices["voiceChat"], choices["textChat"]), ("off", "off") if last else ("muted", "left"))
                 self.assertEqual(choices["versusCpuLevel"], 8 if last else "options")
                 self.assertEqual(choices["dedicationCard"], not last)
                 self.assertEqual(choices["classicStageSelect"], last)
@@ -1529,16 +1603,16 @@ $isPageVisible = $type.GetMethod('IsPageVisible', $inst)
 if ($isPageVisible.Invoke($form, @(4))) { throw 'Jukebox page should be hidden for DOA1U' }
 if (-not $isPageVisible.Invoke($form, @(3))) { throw 'Gameplay page should stay visible for the keyboard rows' }
 
-# Video hides Display Mode; Audio hides DOA4 voice rows; Gameplay shows only the keyboard rows.
+# Video keeps Display Mode; Audio hides DOA4 voice rows but keeps chat; Gameplay shows only the keyboard rows.
 $rowsProp = $type.GetProperty('Rows', $inst)
 $type.GetField('menu', $inst).SetValue($form, 1)
 $videoLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
-if ($videoLabels -contains 'Display Mode') { throw 'Display Mode should be hidden for DOA1U' }
+if (-not ($videoLabels -contains 'Display Mode')) { throw 'Display Mode should show for DOA1U' }
 if (-not ($videoLabels -contains 'Resolution') -or -not ($videoLabels -contains 'Aspect Ratio')) { throw 'Missing Video rows for DOA1U' }
 
 $type.GetField('menu', $inst).SetValue($form, 2)
 $audioLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
-if (($audioLabels -join ',') -ne 'Output') { throw "Unexpected DOA1U Audio rows: $($audioLabels -join ',')" }
+if (($audioLabels -join ',') -ne 'Output,Voice Chat,Text Chat') { throw "Unexpected DOA1U Audio rows: $($audioLabels -join ',')" }
 
 $type.GetField('menu', $inst).SetValue($form, 3)
 $gameplayLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
@@ -1555,7 +1629,7 @@ foreach ($p in 1, 2) {
 # Saving while DOA1U is selected keeps every DOA2U-only choice intact.
 $out = $type.GetMethod('Settings').Invoke($form, $null)
 if ($out['game'] -ne 'doa1u') { throw 'Expected game=doa1u' }
-if ($out['displayMode'] -ne 'windowed' -or $out['hitVoices'] -ne $false -or $out['hitVoiceVolume'] -ne 'loud' -or
+if ($out['displayMode'] -ne 'borderless' -or $out['hitVoices'] -ne $false -or $out['hitVoiceVolume'] -ne 'loud' -or
     $out['skipIntro'] -ne $true -or $out['unlockAll'] -ne $false -or $out['randomCpuCostumes'] -ne $true -or
     $out['dedicationCard'] -ne $false -or $out['freeCamera'] -ne $true -or $out['swimsuits'] -ne $false -or
     $out['swimsuit_start_favorite'] -ne $true -or $out['textureDump'] -ne 'png' -or $out['keyboardPort'] -ne 2) {
@@ -1607,7 +1681,7 @@ $null = $type.GetMethod('ChangeValue', $inst).Invoke($form, @(-1))
 if (-not $isPageVisible.Invoke($form, @(4))) { throw 'Jukebox page should return for DOA2U' }
 $type.GetField('menu', $inst).SetValue($form, 1)
 if (-not ((@($rowsProp.GetValue($form) | ForEach-Object { $_.Label })) -contains 'Display Mode')) { throw 'Display Mode should return for DOA2U' }
-if ($type.GetField('displayModeRow', $inst).GetValue($form).Index -ne 0) { throw 'displayModeRow changed after DOA1U roundtrip' }
+if ($type.GetField('displayModeRow', $inst).GetValue($form).Index -ne 1) { throw 'displayModeRow lost the DOA1U reset after a roundtrip' }
 
 # Verify RunnerFor picks both backends for both games.
 $runnerFor = $game.GetMethod('RunnerFor', [Reflection.BindingFlags]'Public, Static')

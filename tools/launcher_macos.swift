@@ -24,6 +24,12 @@ let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
 let games = ["doa2u", "doa1u"]
+// launcher.json's voiceChat and textChat, as recomp-runtime/pc_settings_store.cpp reads them.
+let voiceChats = ["muted", "on", "off"]
+let textChats = ["left", "stretch", "float", "off"]
+// DOA1U has no PC SETTINGS page, so only DOA2U shows these.
+let playHint = "Frame Data, Hold Feedback, Life Bar, Input Delay, Netplay Stats, KO Replay and more: in-game SETTINGS > PC SETTINGS"
+let gameplayHint = "Training, HUD and online options are in-game: SETTINGS > PC SETTINGS"
 let doaxbvPathURL = root.appendingPathComponent("private/doaxbv-path.txt")
 
 // Merge into the current file on save. The game can update it while the launcher is open.
@@ -341,6 +347,11 @@ final class LauncherView: NSView {
     let hitVoices = Row("Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights (import your DOA4 disc on the Game page)",
                         ["Off", "Quiet", "Normal", "Loud"], hitVoicesIndex(settings), defaultIndex: 2,
                         section: "DOA4 Hit Voices")
+    let voiceChat = Row("Voice Chat", "Muted starts your mic muted (F7 unmutes); Off disables voice chat and the microphone",
+                        ["Muted", "On", "Off"], voiceChats.firstIndex(of: stringSetting("voiceChat", "muted")) ?? 0,
+                        section: "Online Chat")
+    let textChat = Row("Text Chat", "Where Live text chat shows: left corner, stretched or floating along the bottom, or off",
+                       ["Left", "Stretch", "Float", "Off"], textChats.firstIndex(of: stringSetting("textChat", "left")) ?? 0)
     let musicFolder = Row("Music Folder", "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER",
                           ["Open"], 0, section: "Custom Music")
     let intro = Row("Intro Movies", "Skip jumps straight to the title screen at boot", ["Play", "Skip"],
@@ -384,9 +395,9 @@ final class LauncherView: NSView {
              rows: [playRow, gameRow, chooseGame, importDiscRow], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
              rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting, uiUpscale, vrr], hasDefaults: true),
-        Page(name: "Audio", info: "Surround output and DOA4 hit voice volume",
-             rows: [surround, hitVoices], hasDefaults: true),
-        Page(name: "Gameplay", info: "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard port",
+        Page(name: "Audio", info: "Surround output, DOA4 hit voice volume and online chat",
+             rows: [surround, hitVoices, voiceChat, textChat], hasDefaults: true),
+        Page(name: "Gameplay", info: gameplayHint,
              rows: [intro, mainMenu, unlock, cpuCostumes, dedication, stageSelect, freeCamera, swimsuits, startFavorite, textureDump, keyboardPort, keyBindingsRow], hasDefaults: true),
         Page(name: "Jukebox", info: jukeboxStatus(),
              rows: [musicFolder], hasDefaults: false),
@@ -492,13 +503,13 @@ final class LauncherView: NSView {
         !(doa1uSelected && m == LauncherView.jukeboxPage)
     }
     // Settings only DOA2U honours (runner.cpp) stay hidden while DOA1U is selected.
-    lazy var doa2uOnlyRows: [Row] = [displayMode, hitVoices, intro, mainMenu, unlock, cpuCostumes, dedication,
+    lazy var doa2uOnlyRows: [Row] = [hitVoices, intro, mainMenu, unlock, cpuCostumes, dedication,
                                      stageSelect, freeCamera, swimsuits, startFavorite, textureDump, importDiscRow]
     func isRowVisible(_ r: Row) -> Bool {
         !doa1uSelected || !doa2uOnlyRows.contains { $0 === r }
     }
     func pageSubtitle(_ m: Int) -> String {
-        if doa1uSelected && m == LauncherView.audioPage { return "Surround output" }
+        if doa1uSelected && m == LauncherView.audioPage { return "Surround output and online chat" }
         if doa1uSelected && m == LauncherView.gameplayPage { return "Keyboard controls" }
         return pages[m].info
     }
@@ -576,6 +587,8 @@ final class LauncherView: NSView {
             "classicStageSelect": stageSelect.index == 1,
             "textureDump": dumps[textureDump.index],
             "keyboardPort": keyboardPort.index,
+            "voiceChat": voiceChats[voiceChat.index],
+            "textChat": textChats[textChat.index],
         ]
         // Keep both aspect keys from the game unless the launcher row changed.
         let resize = forPlay && screen.index == 3 && (latest["screen"] as? String) == screenSetting()
@@ -1685,9 +1698,7 @@ final class LauncherView: NSView {
             text("DEAD OR ALIVE", logoFont, chrome, NSRect(x: hero.minX, y: hero.minY + 28, width: logoRight - hero.minX - two - 6, height: 36), .right, shadow: true, oblique: 0.2)
             text("ULTIMATE", ultimateFont, chrome, NSRect(x: hero.minX, y: hero.minY + 66, width: logoRight - hero.minX - 4, height: 24), .right, shadow: true)
             let heroTitle = discMissingDoa1u ? "DOA1U Unavailable" : (built ? "Ready to Fight" : "Build Required")
-            let summary = doa1uSelected
-                ? "\(resolution.names[resolution.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
-                : "\(resolution.names[resolution.index])  \u{00B7}  \(displayMode.names[displayMode.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
+            let summary = "\(resolution.names[resolution.index])  \u{00B7}  \(displayMode.names[displayMode.index])  \u{00B7}  \(screen.names[screen.index])  \u{00B7}  \(surround.names[surround.index])"
             let heroSub = built ? summary
                 : discMissingDoa1u ? "No Doa1.xbe found on the imported disc"
                 : doa1uSelected ? "DOA1 Ultimate is not built yet. Choose or drop your Disc 2 ISO"
@@ -1847,7 +1858,8 @@ final class LauncherView: NSView {
         NSRect(x: railW + 1, y: footerY, width: w - railW - 1, height: 1).fill(using: .sourceOver)
 
         let infoRow = hoverRow >= 0 && hoverRow < rows.count ? hoverRow : row
-        let info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.count ? rows[infoRow].info : pageSubtitle(tab))
+        let info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.count
+            ? (rows[infoRow] === playRow && !doa1uSelected ? playHint : rows[infoRow].info) : pageSubtitle(tab))
         let hint = canCancelTask
             ? (gamepadMode
                 ? (playstationPad ? "L1/R1 Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  Square Cancel" : "LB/RB Tab  \u{00B7}  D-Pad Adjust  \u{00B7}  X Cancel")
@@ -2534,6 +2546,20 @@ final class Launcher: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
+// run_game.py shows a failed game here: the launcher has exited by the time the game runs.
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "--error-dialog" {
+    guard CommandLine.arguments.count == 4 else {
+        FileHandle.standardError.write("launcher: --error-dialog needs a title and message\n".data(using: .utf8)!)
+        exit(2)
+    }
+    let alert = NSAlert()
+    alert.alertStyle = .critical
+    alert.messageText = CommandLine.arguments[2]
+    alert.informativeText = CommandLine.arguments[3]
+    app.activate(ignoringOtherApps: true)
+    alert.runModal()
+    exit(0)
+}
 let launcher = Launcher()
 app.delegate = launcher
 app.run()

@@ -148,6 +148,10 @@ int main()
     expect("fullscreen read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 2u);
     write(path, "{\"displayMode\":\"bogus\"}");
     expect("unknown display mode", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 1u);
+    // What a launcher saves for DOA1U, which doa1u_runner.cpp applies.
+    write(path, "{\"game\":\"doa1u\",\"displayMode\":\"windowed\",\"voiceChat\":\"on\",\"textChat\":\"float\"}");
+    expect("doa1u launcher choices", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_DISPLAY_MODE] == 0u && again[RECOMP_PC_VOICE_CHAT] == 1u && again[RECOMP_PC_TEXT_CHAT] == 2u);
     // Netplay Stats is a boolean beside the other flags and off unless saved on.
     write(path, "{\"netplayStats\":true}");
     expect("netplay stats read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_STATS] == 1u);

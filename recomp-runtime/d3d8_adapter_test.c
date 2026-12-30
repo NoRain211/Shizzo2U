@@ -504,6 +504,19 @@ static int fit_tests(void)
     recomp_d3d8_fit_2d_layer(&effect);
     passed &= expect("a full-height draw with no texture fits",
         effect.layer_scale[0] == 0.5f && effect.scissor[0] == 180 && effect.scissor[2] == 540);
+    /* #694: the movie's 4:3 quad (x 90..630 of 720x480 in widescreen) keeps its shape on any screen. */
+    passed &= create_wide(1.6f);
+    effect = layer_band(-0.5f, 479.5f, true, false, effect_vertices);
+    effect_vertices[0][0] = effect_vertices[2][0] = 89.5f;
+    effect_vertices[1][0] = effect_vertices[3][0] = 629.5f;
+    recomp_d3d8_fit_2d_layer(&effect);
+    passed &= expect("16:10 letterboxes the movie instead of stretching it",
+        effect.layer_scale[0] == 1.0f && fabsf(effect.layer_scale[1] - 0.9f) < 1e-5f);
+    passed &= create_wide(32.0f / 9.0f);
+    effect.layer_scale[0] = effect.layer_scale[1] = 0.0f;
+    recomp_d3d8_fit_2d_layer(&effect);
+    passed &= expect("32:9 pillarboxes the movie",
+        effect.layer_scale[0] == 0.5f && effect.layer_scale[1] == 1.0f);
     effect = layer_band(0.0f, 480.0f, true, true, effect_vertices);
     effect.target.offscreen = true;
     recomp_d3d8_fit_2d_layer(&effect);

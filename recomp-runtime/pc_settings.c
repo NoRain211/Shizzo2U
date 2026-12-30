@@ -52,6 +52,9 @@ enum {
     PORT_ROW = PC_ROWS,            /* the controller rows stand in the setting list after the settings */
     REBIND_ROW_PC = PORT_ROW + PORTS, /* opens Button Config from PC SETTINGS -> Controllers */
     IMPORT_ROW_PC,                 /* Gameplay: costumes and Christie from a disc */
+    SHORTCUTS_ROW_PC,              /* Controllers: opens the shortcut list */
+    SHORTCUT_PC,                   /* the list's rows, one after another */
+    SHORTCUTS_VIEW = CATEGORIES,   /* the list's settings column; the category list does not hold it */
     PORT_TEXT = 32,                /* UTF-16 units per controller row label or value buffer */
     SHOWN = 10,                    /* the most settings a category holds */
     CATEGORY_X = 0x24,             /* the category bars' x; the settings' are at 0x10a */
@@ -206,7 +209,7 @@ static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_VERSUS_CPU] = true,
 };
 /* Each category's settings, in the order shown; -1 ends a short one. */
-static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
+static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
      RECOMP_PC_FPS, -1, -1, -1, -1},
     {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_AO, RECOMP_PC_LIGHTING, -1, -1, -1, -1, -1},
@@ -216,8 +219,16 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES][SHOWN] = {
      RECOMP_PC_DEDICATION, RECOMP_PC_REMEMBER_PICKS, RECOMP_PC_STAGE_SELECT, RECOMP_PC_VERSUS_CPU, IMPORT_ROW_PC},
     {RECOMP_PC_LIFE_BAR, RECOMP_PC_FIGHT_HUD, RECOMP_PC_NETPLAY_STATS, RECOMP_PC_FRAME_DATA,
      RECOMP_PC_HOLD_FEEDBACK, RECOMP_PC_NETPLAY_DELAY, RECOMP_PC_TEXT_CHAT, RECOMP_PC_SPARRING_DUMMY, -1, -1},
-    {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, REBIND_ROW_PC, -1, -1, -1, -1},
+    {PORT_ROW, PORT_ROW + 1, PORT_ROW + 2, PORT_ROW + 3, RECOMP_PC_KEYBOARD_PORT, REBIND_ROW_PC, SHORTCUTS_ROW_PC,
+     -1, -1, -1},
+    {SHORTCUT_PC, SHORTCUT_PC + 1, SHORTCUT_PC + 2, SHORTCUT_PC + 3, SHORTCUT_PC + 4, SHORTCUT_PC + 5,
+     SHORTCUT_PC + 6, SHORTCUT_PC + 7, SHORTCUT_PC + 8, SHORTCUT_PC + 9},
 };
+/* The hotkeys the port adds, as docs/features.md lists them, beside their names (pc_settings_text.c). */
+static const char *const SHORTCUT_KEYS[RECOMP_PC_SHORTCUTS] = {"F11 / Alt+Enter", "F1 / ~", "F3", "F4 / F5",
+    "F7", "F8", "F12", "T", "Back (2 s)", "Start+Back+LT+RT"};
+/* Where the Controllers row is in its category, to return to. */
+enum { SHORTCUTS_AT = 6 };
 static bool live[PC_ROWS], after_online[PC_ROWS];
 
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
@@ -309,6 +320,7 @@ static unsigned jb_focus;        /* 0 deck, 1 cards, 2 Versus Music, 3 Stage Mus
 static unsigned jb_play_in;      /* frames until what plays follows the deck; 0 for never */
 static uint32_t port_text;       /* guest UTF-16 buffers: PORTS labels, then PORTS values */
 static uint32_t pc_help;         /* guest UTF-16 buffer: the selected setting's help line */
+static uint32_t shortcut_text;   /* guest UTF-16 buffers: the list's names, its keys, then Controllers' row */
 
 /* ---- Guest helpers -------------------------------------------------- */
 
@@ -386,13 +398,15 @@ static uint32_t format_setting_help(unsigned language, int setting)
     if (setting == IMPORT_ROW_PC) {
         const char *status = host.import_status != NULL ? host.import_status() : "";
         if (*status != '\0') return put_cut(pc_help, PC_HELP - 1u, status);
-    } else if (setting < 0 || setting >= PORT_ROW + PORTS) {
+    } else if (setting < 0 || (setting >= PORT_ROW + PORTS && setting < SHORTCUTS_ROW_PC)) {
         return 0u;
     }
     const RecompPcLanguage *text = recomp_pc_settings_language(language);
     const recomp_utf16 *parts[2] = {NULL, NULL};
     if (setting == IMPORT_ROW_PC) {
         parts[0] = text->import_help;
+    } else if (setting >= SHORTCUTS_ROW_PC) {
+        parts[0] = text->shortcut_help;
     } else if (setting >= PORT_ROW) {
         parts[0] = text->port_help;
     } else {
@@ -540,6 +554,16 @@ static uint32_t port_value(unsigned port)
         return put_text(port_text + 2u * PORT_TEXT * (PORTS + port), PORT_TEXT, name);
     const unsigned kb_port = values != 0u ? u16(values + 2u * RECOMP_PC_KEYBOARD_PORT) : 0u;
     return text_for(MSG_DEVICES + (pad != NULL ? 2u : port == kb_port ? 0u : 1u));
+}
+
+/* A shortcut row's text in its own buffer: the runner's message table has little room. */
+static uint32_t shortcut_line(unsigned slot, const recomp_utf16 *text)
+{
+    const uint32_t buffer = shortcut_text + 2u * PORT_TEXT * slot;
+    unsigned n = 0u;
+    for (; text[n] != 0u && n + 1u < PORT_TEXT; ++n) set_u16(buffer + 2u * n, (uint16_t)text[n]);
+    set_u16(buffer + 2u * n, 0u);
+    return buffer;
 }
 
 void recomp_pc_settings_request_page(void) { pc_requested = true; }
@@ -735,6 +759,7 @@ void recomp_pc_settings_install(const RecompPcSettingsHost *with, const uint8_t 
     quick = false;
     port_text = recomp_runner_alloc(2u * 2u * PORT_TEXT * PORTS, 4u);
     pc_help = recomp_runner_alloc(2u * PC_HELP, 4u);
+    shortcut_text = recomp_runner_alloc(2u * PORT_TEXT * (2u * RECOMP_PC_SHORTCUTS + 1u), 4u);
     for (unsigned row = 0u; row < PC_ROWS; ++row)
         set_u16(values + 2u * row, choices[row] < CHOICES[row] ? choices[row] : 0u);
 
@@ -828,6 +853,12 @@ static void pc_input(void)
     const uint16_t row = u16(CURSORS + 2u);
     const uint32_t back[2] = {row, count};
     if ((kernel_call_lifted(sub_0011BCA0, back, 2u) & 0xffu) != 0u) {
+        if (category == SHORTCUTS_VIEW) {
+            category = CONTROLLERS;
+            set_u16(CURSORS + 2u, SHORTCUTS_AT);
+            reset_layout();
+            return;
+        }
         on_categories = true;
         set_u16(CURSORS + 2u, (uint16_t)category);
         return;
@@ -835,6 +866,14 @@ static void pc_input(void)
     const int setting = setting_at(row);
     if (setting == REBIND_ROW_PC) {
         if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) recomp_button_config_open_from_pc();
+        return;
+    }
+    if (setting == SHORTCUTS_ROW_PC) {
+        if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
+            category = SHORTCUTS_VIEW;
+            set_u16(CURSORS + 2u, 0u);
+            reset_layout();
+        }
         return;
     }
     if (setting == IMPORT_ROW_PC && host.import_extras != NULL && (call1(sub_0011BDA0, 1u) & 0xffu) != 0u)
@@ -1171,6 +1210,20 @@ static void page_text(void)
             kernel_return_caller_cleanup(text_for(MSG_IMPORT + (key == PC_PAGE ? 0u : 1u)));
             return;
         }
+        if (setting >= SHORTCUTS_ROW_PC && (key == PC_PAGE || (key >= VALUE_KIND && key < VALUE_KIND + SHOWN))) {
+            const RecompPcLanguage *text = recomp_pc_settings_language(game_language());
+            const unsigned n = (unsigned)(setting - SHORTCUT_PC);
+            uint32_t line = empty_text; /* the Controllers row has no value */
+            if (setting == SHORTCUTS_ROW_PC) {
+                if (key == PC_PAGE) line = shortcut_line(2u * RECOMP_PC_SHORTCUTS, text->shortcut_row);
+            } else if (key == PC_PAGE) {
+                line = shortcut_line(n, text->shortcut_names[n]);
+            } else {
+                line = put_text(shortcut_text + 2u * PORT_TEXT * (RECOMP_PC_SHORTCUTS + n), PORT_TEXT, SHORTCUT_KEYS[n]);
+            }
+            kernel_return_caller_cleanup(line);
+            return;
+        }
         if (setting >= PORT_ROW && setting < PORT_ROW + PORTS && (key == PC_PAGE || (key >= VALUE_KIND && key < VALUE_KIND + SHOWN))) {
             const unsigned port = (unsigned)setting - PORT_ROW;
             kernel_return_caller_cleanup(key == PC_PAGE ? port_label(port) : port_value(port));
@@ -1445,7 +1498,8 @@ static void pc_page_draw(uint32_t leaving)
     }
     drawing_pc = true;
     drawing_categories = true;
-    const uint32_t labels[4] = {PC_PAGE, category, fade, leaving};
+    const unsigned listed = category < CATEGORIES ? category : CONTROLLERS;
+    const uint32_t labels[4] = {PC_PAGE, listed, fade, leaving};
     kernel_call_lifted(sub_00091440, labels, 4u);
     const uint32_t category_mark[6] = {context, category_layout, 0u, on_categories ? category : NO_CURSOR, CATEGORIES, leaving};
     kernel_call_lifted(sub_00090F00, category_mark, 6u);
@@ -1456,7 +1510,7 @@ static void pc_page_draw(uint32_t leaving)
     const uint32_t rows[4] = {PC_PAGE, row_cursor, fade, leaving};
     kernel_call_lifted(sub_00091440, rows, 4u);
     const int cursor_setting = !on_categories ? setting_at(cursor) : -1;
-    const uint32_t value_cursor = category == CONTROLLERS &&
+    const uint32_t value_cursor = category >= CONTROLLERS &&
         (cursor_setting < 0 || cursor_setting >= PC_ROWS) ? NO_CURSOR : row_cursor;
     const uint32_t value_args[6] = {PC_PAGE, value_cursor, fade, mask, shown, leaving};
     kernel_call_lifted(sub_00093270, value_args, 6u);

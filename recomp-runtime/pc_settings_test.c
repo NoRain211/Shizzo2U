@@ -854,9 +854,10 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 6u && value_count == 6u &&
+    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 7u && value_count == 7u &&
         strcmp(label_str[0], "P1") == 0 && strcmp(label_str[3], "P4") == 0 &&
-        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "Rebind") == 0);
+        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "Rebind") == 0 &&
+        strcmp(label_str[6], "Shortcuts") == 0 && strcmp(value_str[6], "") == 0);
     expect("controller names", strcmp(value_str[0], "Keyboard") == 0 && strcmp(value_str[1], "Xbox Wireless Controller") == 0 &&
         strcmp(value_str[2], "Controller") == 0 && strcmp(value_str[3], "None") == 0 &&
         strcmp(value_str[4], "P1") == 0 && strcmp(value_str[5], "") == 0);
@@ -901,6 +902,32 @@ int main(void)
     expect("pc settings rebind returns to pc settings", rd16(PAGE) == 19u && rd16(DEPTH) == 1u &&
         rebind_saves == 1u && config_leaves == 1u);
     rebind_saves = config_leaves = 0u;
+    /* Row 6 (Shortcuts) lists the port's hotkeys, which only show; back returns to that row. */
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    confirm_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    confirm_pressed = 0u;
+    changed_setting = 99u;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    label_calls = 0u;
+    hook(draw, &context, 1u);
+    expect("shortcut rows", rd16(CURSORS + 2u) == 0u && label_list_counts[1] == 10u && value_count == 10u &&
+        changed_setting == 99u && strcmp(label_str[0], "Fullscreen") == 0 &&
+        strcmp(value_str[0], "F11 / Alt+Enter") == 0 && strcmp(label_str[1], "Free camera") == 0 &&
+        strcmp(value_str[1], "F1 / ~") == 0 && strcmp(label_str[9], "Soft reset") == 0 &&
+        strcmp(value_str[9], "Start+Back+LT+RT") == 0);
+    hook(0x00091560u, free_help, 3u);
+    expect("shortcut help",
+        strcmp(help_line(help_text), "Keyboard keys and pad buttons that work while you play.") == 0);
+    back_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    back_pressed = 0u;
+    hook(draw, &context, 1u);
+    expect("shortcut list returns to controllers", rd16(CURSORS + 2u) == 6u && value_count == 7u);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;

@@ -543,11 +543,17 @@ saved `private/launcher.json` settings.
   dropping Disc 2 starts the build, and choosing or dropping a DOA3, DOA4,
   DOAXBV, or Dimensions disc imports its soundtrack and supported extras), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
-  Ambient Occlusion, Lighting, UI Upscaling, VRR), **Audio** (Output, Hit Voices), **Gameplay**
+  Ambient Occlusion, Lighting, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
+  Voice Chat, Text Chat), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Dedication Card, Stage Select,
   Free Camera, Swimsuits, Start In Favorite, Texture Dump, Keyboard Player,
   Key Bindings), **Jukebox** (Music Folder), and **Updates** (Release Check,
   Check at Startup).
+- **DOA1 Ultimate:** has no PC Settings page, so set Display Mode, Voice Chat and
+  Text Chat in the launcher.
+- **Failed starts (macOS, Linux, Steam Deck):** when the game stops with an
+  error and no terminal shows it (or you started it from `launcher.sh`), a
+  dialog shows the end of the play log and its path.
 - **Windows extras:** **Video > Advanced** adds the graphics **Renderer**
   choice (Direct3D 11, Vulkan or Direct3D 12), and the standalone **Voice
   Editor** and **Jukebox > Track Editor** apps.
@@ -601,6 +607,7 @@ profile).
 | **Controllers** | P1–P4 | Live status (controller name / Keyboard / None) | Read-only |
 | | Keyboard | P1, P2, P3, P4 | Immediately |
 | | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |
+| | Shortcuts | Lists the port's hotkeys (hidden in Quick Settings) | Read-only |
 
 ---
 
@@ -758,6 +765,8 @@ applies outside fights.
 | **T** / **F8** | Type Live session text chat / hide or show chat overlay |
 | Hold **Back** (2 s) | Offline quit-to-desktop prompt (**A** quits, **B** cancels) |
 | **Start + Back + LT + RT** | Xbox soft reset |
+
+**PC Settings > Controllers > Shortcuts** lists these keys in game.
 
 ### Rebinding controls
 

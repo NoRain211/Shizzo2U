@@ -60,12 +60,20 @@ const char *const kHitVoicesOffUnsaved = "Voices imported, but Hit Voices Off co
 // Short, so it and the notice it follows fit the two-line footer.
 const char *const kHitVoicesOffSuffix = ". Hit Voices Off could not be saved";
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
+// launcher.json's voiceChat and textChat, as recomp-runtime/pc_settings_store.cpp reads them.
+const char *const kVoiceChats[] = {"muted", "on", "off"};
+const char *const kVoiceChatLabels[] = {"Muted", "On", "Off"};
+const char *const kTextChats[] = {"left", "stretch", "float", "off"};
+const char *const kTextChatLabels[] = {"Left", "Stretch", "Float", "Off"};
+// DOA1U has no PC SETTINGS page, so only DOA2U shows these.
+const char *const kPlayHint = "Frame Data, Hold Feedback, Life Bar, Input Delay, Netplay Stats, KO Replay and more: in-game SETTINGS > PC SETTINGS";
+const char *const kGameplayHint = "Training, HUD and online options are in-game: SETTINGS > PC SETTINGS";
 const char *const kGames[] = {"doa2u", "doa1u"};
 const char *const kGameLabels[] = {"DOA2 Ultimate", "DOA1 Ultimate"};
 
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, WIDESCREEN, FPS, VRR,
-    SURROUND, HIT_VOICES,
+    SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT,
     SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE,
     DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS,
     MUSIC_FOLDER,
@@ -89,6 +97,8 @@ const Row kRows[] = {
     {"VRR", 2, true, nullptr, "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
     {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights (import your DOA4 disc on the Game page)"},
+    {"Voice Chat", static_cast<int>(std::size(kVoiceChats)), false, "Online Chat", "Muted starts your mic muted (F7 unmutes); Off disables voice chat and the microphone"},
+    {"Text Chat", static_cast<int>(std::size(kTextChats)), false, nullptr, "Where Live text chat shows: left corner, stretched or floating along the bottom, or off"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
     {"Main Menu", 2, false, nullptr, "Grouped puts modes such as Sparring and Time Attack in categories; Original lists every mode in one row"},
     {"Unlocks", 2, false, nullptr, "Earn offers only profile-earned items; Everything never overwrites your save"},
@@ -116,9 +126,9 @@ const Page kPages[] = {
     {"Game", "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs", false, {PLAY, GAME, CHOOSE_ISO, IMPORT_DISC}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, aspect ratio, and variable refresh rate", true,
         {RESOLUTION, DISPLAY_MODE, VRR, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE}},
-    {"Audio", "Surround output and DOA4 hit voice volume", true,
-        {SURROUND, HIT_VOICES}},
-    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and controls", true,
+    {"Audio", "Surround output, DOA4 hit voice volume and online chat", true,
+        {SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT}},
+    {"Gameplay", kGameplayHint, true,
         {SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, DEDICATION, STAGE_SELECT, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS}},
     {"Jukebox", "", false, {MUSIC_FOLDER}},
     {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
@@ -145,6 +155,8 @@ struct Settings {
     bool surround = false;
     bool hit_voices = true;
     std::string hit_voice_volume = "normal"; // "quiet", "normal" or "loud"
+    std::string voice_chat = "muted"; // "muted", "on" or "off"
+    std::string text_chat = "left";   // "left", "stretch", "float" or "off"
     bool skip_intro = false;
     bool check_updates = true;
     bool unlock_all = true;
@@ -529,6 +541,8 @@ Settings loadSettings(const std::string &path)
     settings.surround = entryBool(entries, "surround", false);
     settings.hit_voices = entryBool(entries, "hitVoices", true);
     settings.hit_voice_volume = entryStr(entries, "hitVoiceVolume", "normal");
+    settings.voice_chat = entryStr(entries, "voiceChat", "muted");
+    settings.text_chat = entryStr(entries, "textChat", "left");
     settings.skip_intro = entryBool(entries, "skipIntro", false);
     settings.check_updates = entryBool(entries, "checkUpdates", true);
     settings.unlock_all = entryBool(entries, "unlockAll", true);
@@ -615,6 +629,8 @@ bool saveSettings(const std::string &path, const Settings &settings)
     // Off preserves the previously chosen volume (matching pc_settings_store.cpp).
     if (settings.hit_voices)
         put("hitVoiceVolume", std::string("\"") + settings.hit_voice_volume + "\"");
+    put("voiceChat", std::string("\"") + settings.voice_chat + "\"");
+    put("textChat", std::string("\"") + settings.text_chat + "\"");
     put("freeCamera", settings.free_camera ? "true" : "false");
     put("swimsuits", settings.swimsuits ? "true" : "false");
     put("swimsuit_start_favorite", settings.start_favorite ? "true" : "false");
@@ -953,7 +969,7 @@ struct Launcher {
     {
         if (!doa1uSelected()) return true;
         switch (item) {
-        case DISPLAY_MODE: case HIT_VOICES: case SKIP_INTRO: case MAIN_MENU: case UNLOCKS:
+        case HIT_VOICES: case SKIP_INTRO: case MAIN_MENU: case UNLOCKS:
         case CPU_COSTUMES: case FREE_CAMERA: case SWIMSUITS: case START_FAVORITE:
         case DEDICATION: case STAGE_SELECT: case TEXTURE_DUMP: case IMPORT_DISC: case MUSIC_FOLDER:
             return false;
@@ -1067,6 +1083,8 @@ struct Launcher {
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
         case HIT_VOICES: return kHitVoiceLabels[value];
+        case VOICE_CHAT: return kVoiceChatLabels[value];
+        case TEXT_CHAT: return kTextChatLabels[value];
         case SKIP_INTRO: return value ? "Skip" : "Play";
         case MAIN_MENU: return value ? "Original" : "Grouped";
         case UNLOCKS: return value ? "Earn" : "Everything";
@@ -1189,7 +1207,7 @@ struct Launcher {
     {
         if (menu == kUpdatePage) return updateStatus();
         if (menu == kJukeboxPage) return jukeboxStatus();
-        if (doa1uSelected() && menu == kAudioPage) return "Surround output";
+        if (doa1uSelected() && menu == kAudioPage) return "Surround output and online chat";
         if (doa1uSelected() && menu == kGameplayPage) return "Keyboard controls";
         return kPages[menu].info;
     }
@@ -1198,6 +1216,7 @@ struct Launcher {
     {
         if (item == CHOOSE_ISO) return buildStatus();
         if (item == UPDATE) return updateStatus();
+        if (item == PLAY && !doa1uSelected()) return kPlayHint;
         return kRows[item].info;
     }
 
@@ -3018,7 +3037,7 @@ struct Launcher {
                 kUltimateStyle, {218, 222, 223}, AlignRight);
             const std::string hero_title = disc_missing_doa1u ? "DOA1U Unavailable" : built ? "Ready to Fight" : "Build Required";
             const std::string summary = choiceText(RESOLUTION, choice[RESOLUTION]) + "  ·  " +
-                (doa1uSelected() ? "" : choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + "  ·  ") +
+                choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + "  ·  " +
                 choiceText(WIDESCREEN, choice[WIDESCREEN]) + "  ·  " +
                 choiceText(SURROUND, choice[SURROUND]);
             drawTextIn({hero.x + 20, hero.y + hero.h - 56, hero.w - 40, 26}, hero_title, kTitleStyle, kWhite);
@@ -3242,6 +3261,12 @@ void closeAllGamepads()
 
 int main(int argc, char **argv)
 {
+    // run_game.py shows a failed game here: Steam's Game Mode has no terminal.
+    if (argc > 1 && std::strcmp(argv[1], "--error-dialog") == 0) {
+        if (argc == 4 && SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, argv[2], argv[3], nullptr)) return 0;
+        std::fprintf(stderr, "launcher: --error-dialog failed: %s\n", SDL_GetError());
+        return 2;
+    }
     const std::string root = argc > 1 ? argv[1] : ".";
     const std::string settings_path = root + "/private/launcher.json";
     Settings settings = loadSettings(settings_path);
@@ -3348,6 +3373,8 @@ int main(int argc, char **argv)
     launcher.defaults[VRR] = 0; // off
     launcher.defaults[SURROUND] = 0;
     launcher.defaults[HIT_VOICES] = 2; // normal
+    launcher.defaults[VOICE_CHAT] = 0; // muted
+    launcher.defaults[TEXT_CHAT] = 0; // left
     launcher.defaults[SKIP_INTRO] = 0;
     launcher.defaults[UNLOCKS] = 0; // everything
     launcher.defaults[CPU_COSTUMES] = 0;
@@ -3382,6 +3409,10 @@ int main(int argc, char **argv)
     launcher.choice[VRR] = settings.vrr ? 1 : 0;
     launcher.choice[SURROUND] = settings.surround ? 1 : 0;
     launcher.choice[HIT_VOICES] = hitVoicesChoice(settings);
+    for (int i = 0; i < static_cast<int>(std::size(kVoiceChats)); ++i)
+        if (settings.voice_chat == kVoiceChats[i]) launcher.choice[VOICE_CHAT] = i;
+    for (int i = 0; i < static_cast<int>(std::size(kTextChats)); ++i)
+        if (settings.text_chat == kTextChats[i]) launcher.choice[TEXT_CHAT] = i;
     launcher.choice[SKIP_INTRO] = settings.skip_intro ? 1 : 0;
     launcher.choice[CHECK_UPDATES] = settings.check_updates ? 1 : 0;
     if (launcher.updater_available && settings.check_updates) launcher.startUpdate(true);
@@ -3583,6 +3614,8 @@ int main(int argc, char **argv)
             settings.hit_voice_volume = launcher.choice[HIT_VOICES] == 1 ? "quiet"
                 : launcher.choice[HIT_VOICES] == 3 ? "loud" : "normal";
         }
+        settings.voice_chat = kVoiceChats[launcher.choice[VOICE_CHAT]];
+        settings.text_chat = kTextChats[launcher.choice[TEXT_CHAT]];
         settings.fps = kFpsValues[launcher.choice[FPS]];
         settings.skip_intro = launcher.choice[SKIP_INTRO] != 0;
         settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;

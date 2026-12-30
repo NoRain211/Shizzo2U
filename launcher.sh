@@ -13,11 +13,11 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
     # It is x86_64 only; other machines (ARM Linux) use the launcher their game build makes.
     if [[ -x "${PREBUILT}" && "$(uname -m)" == "x86_64" ]]; then
         if "${PREBUILT}" "${ROOT}"; then
-            exec "${ROOT}/run_game.sh" --play --saved "$@"
+            exec "${ROOT}/run_game.sh" --play --saved --gui-errors "$@"
         fi
         exit 1
     fi
-    exec "${ROOT}/run_game.sh" --play --launcher "$@"
+    exec "${ROOT}/run_game.sh" --play --launcher --gui-errors "$@"
 fi
 
 SOURCE="${ROOT}/tools/launcher_macos.swift"
@@ -35,5 +35,5 @@ if [[ ! -x "${BINARY}" || "${SOURCE}" -nt "${BINARY}" ]]; then
 fi
 
 if "${BINARY}" "${ROOT}"; then
-    exec "${ROOT}/run_game.sh" --play --saved "$@"
+    exec "${ROOT}/run_game.sh" --play --saved --gui-errors "$@"
 fi

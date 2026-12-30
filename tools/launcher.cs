@@ -549,6 +549,12 @@ class LauncherForm : Form
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
     static readonly string[] Games = { "doa2u", "doa1u" };
+    // launcher.json's voiceChat and textChat, as recomp-runtime/pc_settings_store.cpp reads them.
+    static readonly string[] VoiceChats = { "muted", "on", "off" };
+    static readonly string[] TextChats = { "left", "stretch", "float", "off" };
+    // DOA1U has no PC SETTINGS page, so only DOA2U shows these.
+    const string PlayHint = "Frame Data, Hold Feedback, Life Bar, Input Delay, Netplay Stats, KO Replay and more: in-game SETTINGS > PC SETTINGS";
+    const string GameplayHint = "Training, HUD and online options are in-game: SETTINGS > PC SETTINGS";
     const int GamePage = 0, VideoPage = 1, AudioPage = 2, GameplayPage = 3, JukeboxPage = 4, UpdatePage = 5;
     const string DiscordUrl = "https://discord.gg/56TGGxZnE3";
     // The Discord mark in a 24-unit box: one outline of cubic Bezier segments, the eyes cut out below.
@@ -568,7 +574,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -785,6 +791,12 @@ class LauncherForm : Form
         voiceSetting = new Row { Label = "Hit Voices", Section = "DOA4 Hit Voices", Info = "Imported DOA4 hit grunts and KO voices in offline fights (import your DOA4 disc on the Game page)",
             Names = new[] { "Off", "Quiet", "Normal", "Loud" }, Default = 2,
             Index = HitVoicesIndex(settings) };
+        voiceChat = new Row { Label = "Voice Chat", Section = "Online Chat", Info = "Muted starts your mic muted (F7 unmutes); Off disables voice chat and the microphone",
+            Names = new[] { "Muted", "On", "Off" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(VoiceChats, Game.Str(settings, "voiceChat", "muted"))) };
+        textChat = new Row { Label = "Text Chat", Info = "Where Live text chat shows: left corner, stretched or floating along the bottom, or off",
+            Names = new[] { "Left", "Stretch", "Float", "Off" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(TextChats, Game.Str(settings, "textChat", "left"))) };
 
         intro = Choice("Intro Movies", "Skip jumps straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0, false, "Experience");
         mainMenu = Choice("Main Menu", "Grouped puts modes such as Sparring and Time Attack in categories; Original lists every mode in one row", new[] { "Grouped", "Original" }, !Game.Bool(settings, "menuCategories", true), 0);
@@ -819,10 +831,11 @@ class LauncherForm : Form
                 gameRow, chooseGame, importRow } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
                 Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, uiUpscale, advancedRow, renderer, vrr } },
-            new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
+            new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voices, voice clips and online chat",
                 Rows = new[] { surround, voiceSetting,
-                    new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
-            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard controls",
+                    new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" },
+                    voiceChat, textChat } },
+            new Page { Name = "Gameplay", HasDefaults = true, Info = GameplayHint,
                 Rows = new[] { intro, mainMenu, unlock, cpuCostumes, dedication, stageSelect, freeCamera, swimsuits, startFavorite, textureDump, keyboardPort,
                     new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
@@ -907,7 +920,7 @@ class LauncherForm : Form
     bool IsRowVisibleForTitle(Row r)
     {
         if (!Doa1uSelected || r == null) return true;
-        if (r == displayModeRow || r == voiceSetting || r == intro || r == mainMenu || r == unlock || r == cpuCostumes
+        if (r == voiceSetting || r == intro || r == mainMenu || r == unlock || r == cpuCostumes
             || r == dedication || r == stageSelect || r == freeCamera || r == swimsuits || r == startFavorite
             || r == textureDump || r == importRow)
             return false;
@@ -919,11 +932,13 @@ class LauncherForm : Form
         return pages[pageIndex].HasDefaults && pages[pageIndex].Rows.Any(r => IsRowVisibleForTitle(r) && r.Names != null);
     }
 
+    string RowInfo(Row r) { return r.Action == "play" && !Doa1uSelected ? PlayHint : r.Info; }
+
     string PageSubtitle(int pageIndex)
     {
         if (Doa1uSelected)
         {
-            if (pageIndex == AudioPage) return "Surround output";
+            if (pageIndex == AudioPage) return "Surround output and online chat";
             if (pageIndex == GameplayPage) return "Keyboard controls";
         }
         return pages[pageIndex].Info;
@@ -1118,6 +1133,8 @@ class LauncherForm : Form
         merged["classicStageSelect"] = stageSelect.Index == 1;
         merged["textureDump"] = Dumps[textureDump.Index];
         merged["keyboardPort"] = keyboardPort.Index;
+        merged["voiceChat"] = VoiceChats[voiceChat.Index];
+        merged["textChat"] = TextChats[textChat.Index];
         merged["checkUpdates"] = checkAtStart.Index == 1;
         if (!string.IsNullOrEmpty(gameSource)) merged["game_source"] = gameSource;
         merged["hitVoices"] = voiceSetting.Index != 0;
@@ -1425,11 +1442,7 @@ class LauncherForm : Form
 
                     // Bottom-left hero status + compact current config summary.
                     string heroTitle = discMissingDoa1u ? "DOA1U Unavailable" : (built ? "Ready to Fight" : "Build Required");
-                    string configSummary = Doa1uSelected
-                        ? string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
-                            resolution.Names[resolution.Index], screen.Names[screen.Index],
-                            renderer.Names[renderer.Index], surround.Names[surround.Index])
-                        : string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
+                    string configSummary = string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
                             resolution.Names[resolution.Index], displayModeRow.Names[displayModeRow.Index],
                             renderer.Names[renderer.Index], surround.Names[surround.Index]);
                     string heroSub = built ? configSummary
@@ -1670,7 +1683,7 @@ class LauncherForm : Form
             g.DrawLine(hairline, RailW + 1, FooterY, W, FooterY);
 
             int infoRow = hoverRow >= 0 && hoverRow < rows.Length ? hoverRow : row;
-            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? rows[infoRow].Info : PageSubtitle(menu));
+            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? RowInfo(rows[infoRow]) : PageSubtitle(menu));
             string hint = CanCancelTask
                 ? (gamepadMode
                     ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Square Cancel" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  X Cancel")

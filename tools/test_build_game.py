@@ -15,7 +15,7 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-from build_game import (CAPSTONE, STEPS, build, build_fraction, build_lock, build_jobs, drop_owned_extraction, failure_excerpt,
+from build_game import (CAPSTONE, STEPS, build, build_fraction, build_lock, build_jobs, check_free_space, drop_owned_extraction, failure_excerpt,
                         available_memory, drop_moved_cache, drop_stale_cache, import_disc, linux_compilers,
                         lifter_revision, main, merge_functions, precompile_shaders, program_manifest,
                         reusable_program, runner_path, select_xbe, selected_xbe, use_windows_newlines, write_functions)
@@ -24,6 +24,26 @@ from lift_parallel import _chunks_of
 
 
 class BuildTests(unittest.TestCase):
+    def test_a_first_build_needs_free_disk_space_and_more_without_hard_links(self):
+        def free(gigabytes):
+            return patch("build_game.shutil.disk_usage",
+                         return_value=types.SimpleNamespace(free=int(gigabytes * 1024**3)))
+
+        with tempfile.TemporaryDirectory() as folder, patch("build_game.ROOT", Path(folder)):
+            with free(6.5):
+                check_free_space()
+                with patch("build_game.os.link", side_effect=OSError), \
+                        self.assertRaisesRegex(ValueError, "6.5 GB free and about 10 GB.*FAT32"):
+                    check_free_space()
+            with free(2), patch("build_game.import_disc") as imported:
+                with self.assertRaisesRegex(ValueError, "2.0 GB free and about 6 GB.*Free up space"):
+                    check_free_space()
+                imported_disc = Path(folder) / "private/imported-disc"
+                (imported_disc / "disc").mkdir(parents=True)
+                (imported_disc / "receipt.json").write_text("{}")
+                check_free_space()  # already extracted
+                imported.assert_not_called()
+
     def test_linux_build_stops_before_import_in_a_folder_the_shell_misreads(self):
         with patch("build_game.sys.platform", "linux"), patch("build_game.import_disc") as imported:
             for root in ("Downloads/DOA2U-0.1 (1).8-Alpha", "Downloads/DOA2U\nAlpha"):
