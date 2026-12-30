@@ -423,7 +423,7 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
     if (l->target_bone >= MC_BONE_COUNT || l->node_count == 0u || l->node_count > MC_MAX_NODES_PER_LAYER ||
         l->pin_count > l->node_count || l->edge_count > MC_MAX_ITEMS_PER_ARRAY ||
         l->thread_link_count > MC_MAX_ITEMS_PER_ARRAY || l->tri_count > MC_MAX_ITEMS_PER_ARRAY ||
-        l->write_count > MC_MAX_ITEMS_PER_ARRAY || l->collider_count > 128u) {
+        l->write_count > MC_MAX_ITEMS_PER_ARRAY || l->collider_count > MC_MAX_LAYER_COLLIDERS) {
         return false;
     }
 

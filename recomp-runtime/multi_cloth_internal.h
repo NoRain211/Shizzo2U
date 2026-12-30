@@ -12,6 +12,7 @@ enum {
     MC_COLLIDER_ELLIPSOID = 4u,
     MC_COLLIDER_OBB = 8u,
     MC_MAX_NODES_PER_LAYER = 4096u,
+    MC_MAX_LAYER_COLLIDERS = 128u,
     MC_MAX_ITEMS_PER_ARRAY = 65536u,
     MC_MAX_SLOT_COLLIDER_WORK = 250000u, /* sum(free_nodes * colliders) across layers */
     MC_MAX_SLOT_EDGES = 65536u, /* sum(edges + thread_links + cohesions + layer_links) across layers */
@@ -131,5 +132,7 @@ extern bool mc_any_loaded;
 
 void mc_clear_slot(unsigned slot);
 bool mc_load_mcl_file(unsigned slot, const char *path);
+/* Runs every collider test, as the reference the culled solver must match bit for bit. */
+void mc_disable_culling_for_test(bool disable);
 
 #endif

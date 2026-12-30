@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "multi_cloth.h"
+#include "multi_cloth_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -169,6 +169,102 @@ static size_t build_test_mcl(uint8_t *buf, uint8_t col_type, const float p0[3], 
         w += 44;
     }
     return (size_t)(w - buf);
+}
+
+static uint32_t scene_seed;
+static float scene_random(void) /* -1..1 */
+{
+    scene_seed = scene_seed * 1664525u + 1013904223u;
+    return (float)(scene_seed >> 8) / 8388608.0f - 1.0f;
+}
+
+/* Turns and moves bones 0-7 around the cloth; the inverse is exact but for rounding. */
+static void pose_bones(float nan_bone)
+{
+    for (unsigned b = 0u; b < 8u; ++b) {
+        const float yaw = scene_random() * 3.0f, pitch = scene_random();
+        const float c = cosf(yaw), s = sinf(yaw), d = cosf(pitch), e = sinf(pitch);
+        const float t[3] = { scene_random() * 0.2f, 1.0f + scene_random() * 0.2f, scene_random() * 0.2f };
+        float fwd[16] = { c, 0, -s, 0, s * e, d, c * e, 0, s * d, -e, c * d, 0, t[0], t[1], t[2], 1 };
+        float inv[16] = { 0 };
+        for (unsigned i = 0u; i < 3u; ++i) {
+            for (unsigned k = 0u; k < 3u; ++k) inv[i * 4u + k] = fwd[k * 4u + i];
+        }
+        for (unsigned k = 0u; k < 3u; ++k) {
+            inv[12u + k] = -(t[0] * inv[k] + t[1] * inv[4u + k] + t[2] * inv[8u + k]);
+        }
+        inv[15] = 1.0f;
+        /* A bone that also scales, and one that is broken: neither may be culled wrongly. */
+        for (unsigned i = 0u; b == 5u && i < 15u; ++i) {
+            if (i < 12u) fwd[i] *= 2.0f;
+            inv[i] *= 0.5f;
+        }
+        if (b == 6u) inv[13] += nan_bone;
+        memcpy(recomp_memory(0x00875c20u + b * 64u, sizeof fwd), fwd, sizeof fwd);
+        memcpy(recomp_memory(0x0087afa0u + b * 64u, sizeof inv), inv, sizeof inv);
+    }
+}
+
+/* A sheet of 12x12 nodes among 40 colliders of every type, on bones that
+   change and come back in file order. */
+static size_t build_scene(uint8_t *buf, uint8_t target_bone)
+{
+    enum { SIDE = 12u, NODES = SIDE * SIDE, EDGES = 2u * SIDE * (SIDE - 1u), COLS = 40u };
+    static const uint8_t types[4] = { MC_COLLIDER_CAPSULE, MC_COLLIDER_SPHERE, MC_COLLIDER_ELLIPSOID, MC_COLLIDER_OBB };
+    uint8_t *w = buf;
+    put_u32(w, RECOMP_MULTI_CLOTH_MAGIC); put_u32(w + 4, RECOMP_MULTI_CLOTH_VERSION);
+    put_u32(w + 8, 1u); put_u32(w + 12, 0u); w += 16;
+    memset(w, 0, 56u);
+    w[0] = target_bone;
+    put_u32(w + 4, NODES); put_u32(w + 12, EDGES); put_u32(w + 28, COLS);
+    put_f32(w + 32, -0.004f); put_f32(w + 36, 0.88f);
+    put_f32(w + 40, 0.9f); put_f32(w + 44, 0.5f); put_f32(w + 48, 0.2f);
+    w += 56;
+    for (unsigned i = 0u; i < NODES; ++i, w += 16) {
+        put_f32(w, ((float)(i % SIDE) - 5.5f) * 0.04f); put_f32(w + 4, -(float)(i / SIDE) * 0.04f);
+        put_f32(w + 8, 0.1f); put_u32(w + 12, i >= SIDE);
+    }
+    for (unsigned i = 0u; i < NODES; ++i) {
+        const unsigned to[2] = { i % SIDE + 1u < SIDE ? i + 1u : 0u, i + SIDE < NODES ? i + SIDE : 0u };
+        for (unsigned k = 0u; k < 2u; ++k) {
+            if (to[k] == 0u) continue;
+            put_u16(w, (uint16_t)i); put_u16(w + 2, (uint16_t)to[k]); put_u32(w + 4, 1u);
+            put_f32(w + 8, 0.04f); w += 12;
+        }
+    }
+    for (unsigned i = 0u; i < COLS; ++i, w += 44) {
+        w[0] = types[i % 4u]; w[1] = (uint8_t)((i / 3u) % 8u); w[2] = w[3] = 0u;
+        const bool capsule = types[i % 4u] == MC_COLLIDER_CAPSULE;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            put_f32(w + 4 + k * 4, scene_random() * 0.15f);
+            put_f32(w + 16 + k * 4, capsule ? scene_random() * 0.2f : 0.06f + scene_random() * 0.04f);
+            put_f32(w + 28 + k * 4, 0.06f + scene_random() * 0.04f);
+        }
+        put_f32(w + 40, 0.06f + scene_random() * 0.03f);
+    }
+    return (size_t)(w - buf);
+}
+
+/* Culled and full collision must give the same bits, frame after frame. */
+static bool culling_is_exact(void)
+{
+    static uint8_t scene[16384];
+    static float culled[60][432], full[60][432];
+    for (unsigned variant = 0u; variant < 6u; ++variant) {
+        for (unsigned pass = 0u; pass < 2u; ++pass) {
+            scene_seed = 7u + variant;
+            if (!recomp_multi_cloth_load_bytes(0u, scene, build_scene(scene, (uint8_t)(variant % 3u)))) return false;
+            mc_disable_culling_for_test(pass == 1u);
+            for (unsigned f = 0u; f < 60u; ++f) {
+                if (f % 3u == 0u) pose_bones(variant == 1u && f >= 30u ? NAN : 0.0f);
+                recomp_multi_cloth_step_slot(0u, 0u, f == 0u);
+                memcpy(pass == 0u ? culled[f] : full[f], mc_slots[0].layers[0].pos, sizeof culled[f]);
+            }
+        }
+        mc_disable_culling_for_test(false);
+        if (memcmp(culled, full, sizeof culled) != 0) return false;
+    }
+    return true;
 }
 
 int main(void)
@@ -843,6 +939,9 @@ int main(void)
         recomp_multi_cloth_step_slot(0u, 0u, true);
         ok &= check(fabsf(valid_out[1] - 0.5f) < 1e-4f, "packed OBJ still receives cloth writes");
     }
+
+    /* 13. Collision culling changes no bit. */
+    ok &= check(culling_is_exact(), "culled collision matches the full tests bit for bit");
 
     recomp_multi_cloth_reset();
     if (!ok) return 1;

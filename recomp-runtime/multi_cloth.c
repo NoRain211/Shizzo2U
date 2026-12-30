@@ -205,16 +205,32 @@ static bool project_out_of_sphere_biased(float p[3], const float center[3], floa
 }
 
 typedef struct McColPrep {
+    const McCollider *col;
     float r;
     float rx, ry, rz;
     float inv_rx, inv_ry, inv_rz;
     float a2, inv_a2, a_len;
-    bool valid;
     bool use_pref;
 } McColPrep;
 
-static bool collide_point_local(const McCollider *c, const McColPrep *prep, float p[3], const float *pref)
+/* Consecutive colliders on one bone, tested in its space, and the world box
+   around them all. */
+typedef struct McColRun {
+    unsigned bone;
+    uint32_t first, end;
+    float lo[3], hi[3];
+} McColRun;
+
+/* A layer's usable colliders for one step, in file order. */
+typedef struct McColPlan {
+    uint32_t run_count;
+    McColRun runs[MC_MAX_LAYER_COLLIDERS];
+    McColPrep prep[MC_MAX_LAYER_COLLIDERS];
+} McColPlan;
+
+static bool collide_point_local(const McColPrep *prep, float p[3], const float *pref)
 {
+    const McCollider *c = prep->col;
     if (c->type == MC_COLLIDER_SPHERE) {
         return project_out_of_sphere_biased(p, c->p0, prep->r, pref, 1u, 1.0f);
     }
@@ -496,102 +512,141 @@ static void solve_layer_links(McSlot *slot, const bool layer_mask[RECOMP_MULTI_C
     }
 }
 
-static void solve_layer_colliders(McLayer *l, const float bone_fwd[MC_BONE_COUNT][16],
+static bool g_no_culling;
+
+void mc_disable_culling_for_test(bool disable) { g_no_culling = disable; }
+
+/* Whether the matrix only turns and moves points, so distances in bone space
+   are world distances. NaN fails. */
+static bool is_rigid(const float m[16])
+{
+    for (unsigned a = 0u; a < 3u; ++a) {
+        for (unsigned b = a; b < 3u; ++b) {
+            const float *u = &m[a * 4u], *v = &m[b * 4u];
+            const float dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+            if (!(fabsf(dot - (a == b ? 1.0f : 0.0f)) < 1e-3f)) return false;
+        }
+    }
+    return true;
+}
+
+/* Grows the run's world box by a ball of radius r around a bone-space point.
+   The colliders are tested through bone_inv, so the point must survive the
+   round trip; if it does not, the box is everything. The padding (1% + 2 mm)
+   covers what is_rigid and this check let through, plus rounding. */
+static void grow_run(McColRun *run, const float fwd[16], const float inv[16], const float p[3], float r)
+{
+    float w[3], back[3];
+    xform_point(fwd, p, w);
+    xform_point(inv, w, back);
+    const float reach = r * 1.01f + 0.002f;
+    const bool ok = fabsf(back[0] - p[0]) < 5e-4f && fabsf(back[1] - p[1]) < 5e-4f && fabsf(back[2] - p[2]) < 5e-4f;
+    for (unsigned k = 0u; k < 3u; ++k) {
+        run->lo[k] = fminf(run->lo[k], ok ? w[k] - reach : -INFINITY);
+        run->hi[k] = fmaxf(run->hi[k], ok ? w[k] + reach : INFINITY);
+    }
+}
+
+static void plan_layer_colliders(McColPlan *plan, const McLayer *l, const float bone_fwd[MC_BONE_COUNT][16],
+    const float bone_inv[MC_BONE_COUNT][16])
+{
+    const bool is_skirt = (l->target_bone == 2u);
+    const uint32_t col_count = l->free_node_count > 0u ? l->collider_count : 0u;
+    uint32_t count = 0u;
+    McColRun *run = NULL;
+    bool rigid = false;
+    plan->run_count = 0u;
+    for (uint32_t c = 0u; c < col_count; ++c) {
+        const McCollider *col = &l->colliders[c];
+        McColPrep prep = { .col = col, .use_pref = is_skirt && is_lower_body_bone(col->bone) };
+        const float margin = !is_skirt ? 0.0f : (col->bone == 2u ? 0.018f : 0.012f);
+        float reach;
+        if (col->type == MC_COLLIDER_SPHERE) {
+            reach = prep.r = col->radius + margin;
+        } else if (col->type == MC_COLLIDER_CAPSULE) {
+            reach = prep.r = col->radius + margin;
+            prep.a2 = col->p1[0] * col->p1[0] + col->p1[1] * col->p1[1] + col->p1[2] * col->p1[2];
+            if (prep.a2 > 1e-12f) {
+                prep.inv_a2 = 1.0f / prep.a2;
+                prep.a_len = sqrtf(prep.a2);
+            }
+        } else if (col->type == MC_COLLIDER_ELLIPSOID || col->type == MC_COLLIDER_OBB) {
+            const float *half = col->type == MC_COLLIDER_ELLIPSOID ? col->p1 : col->p2;
+            if (!(half[0] > 1e-6f && half[1] > 1e-6f && half[2] > 1e-6f)) continue;
+            prep.rx = half[0] + margin;
+            prep.ry = half[1] + margin;
+            prep.rz = half[2] + margin;
+            prep.inv_rx = 1.0f / prep.rx;
+            prep.inv_ry = 1.0f / prep.ry;
+            prep.inv_rz = 1.0f / prep.rz;
+            reach = col->type == MC_COLLIDER_ELLIPSOID ? fmaxf(prep.rx, fmaxf(prep.ry, prep.rz))
+                : sqrtf(prep.rx * prep.rx + prep.ry * prep.ry + prep.rz * prep.rz);
+        } else {
+            continue;
+        }
+        const float *fwd = bone_fwd[col->bone], *inv = bone_inv[col->bone];
+        if (run == NULL || run->bone != col->bone) {
+            run = &plan->runs[plan->run_count++];
+            *run = (McColRun){ .bone = col->bone, .first = count,
+                .lo = { INFINITY, INFINITY, INFINITY }, .hi = { -INFINITY, -INFINITY, -INFINITY } };
+            rigid = !g_no_culling && is_rigid(inv);
+        }
+        if (!rigid) reach = INFINITY;
+        grow_run(run, fwd, inv, col->p0, reach);
+        if (col->type == MC_COLLIDER_CAPSULE) {
+            const float tip[3] = { col->p0[0] + col->p1[0], col->p0[1] + col->p1[1], col->p0[2] + col->p1[2] };
+            grow_run(run, fwd, inv, tip, reach);
+        }
+        plan->prep[count++] = prep;
+        run->end = count;
+    }
+}
+
+static void solve_layer_colliders(McLayer *l, const McColPlan *plan, const float bone_fwd[MC_BONE_COUNT][16],
     const float bone_inv[MC_BONE_COUNT][16], float floor_y, bool is_reset, bool last_iter)
 {
     const bool is_skirt = (l->target_bone == 2u);
-    const uint32_t col_count = l->collider_count <= 128u ? l->collider_count : 128u;
-    if (col_count > 0u && l->free_node_count > 0u) {
-        McColPrep prep[128];
-        bool any_valid = false;
-        for (uint32_t c = 0u; c < col_count; ++c) {
-            const McCollider *col = &l->colliders[c];
-            McColPrep *cp = &prep[c];
-            memset(cp, 0, sizeof *cp);
-            cp->use_pref = is_skirt && is_lower_body_bone(col->bone);
-            const float margin = !is_skirt ? 0.0f : (col->bone == 2u ? 0.018f : 0.012f);
-            if (col->type == MC_COLLIDER_SPHERE) {
-                cp->r = col->radius + margin;
-                cp->valid = true;
-            } else if (col->type == MC_COLLIDER_CAPSULE) {
-                cp->r = col->radius + margin;
-                cp->a2 = col->p1[0] * col->p1[0] + col->p1[1] * col->p1[1] + col->p1[2] * col->p1[2];
-                if (cp->a2 > 1e-12f) {
-                    cp->inv_a2 = 1.0f / cp->a2;
-                    cp->a_len = sqrtf(cp->a2);
-                }
-                cp->valid = true;
-            } else if (col->type == MC_COLLIDER_ELLIPSOID) {
-                if (col->p1[0] > 1e-6f && col->p1[1] > 1e-6f && col->p1[2] > 1e-6f) {
-                    cp->rx = col->p1[0] + margin;
-                    cp->ry = col->p1[1] + margin;
-                    cp->rz = col->p1[2] + margin;
-                    cp->inv_rx = 1.0f / cp->rx;
-                    cp->inv_ry = 1.0f / cp->ry;
-                    cp->inv_rz = 1.0f / cp->rz;
-                    cp->valid = true;
-                }
-            } else if (col->type == MC_COLLIDER_OBB) {
-                if (col->p2[0] > 1e-6f && col->p2[1] > 1e-6f && col->p2[2] > 1e-6f) {
-                    cp->rx = col->p2[0] + margin;
-                    cp->ry = col->p2[1] + margin;
-                    cp->rz = col->p2[2] + margin;
-                    cp->inv_rx = 1.0f / cp->rx;
-                    cp->inv_rz = 1.0f / cp->rz;
-                    cp->valid = true;
-                }
+    if (plan->run_count > 0u) {
+        const float *pref_base = l->root_stiff + (size_t)l->node_count;
+        for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
+            const uint32_t i = l->free_nodes[fi];
+            float *dst_wp = &l->pos[i * 3u];
+            float wp[3] = { dst_wp[0], dst_wp[1], dst_wp[2] };
+            const float ox = wp[0], oy = wp[1], oz = wp[2];
+            const float *pref_ptr = NULL;
+            if (is_skirt) {
+                const float *node_pref = &pref_base[i * 3u];
+                if (node_pref[0] != 0.0f || node_pref[2] != 0.0f) pref_ptr = node_pref;
             }
-            if (cp->valid) any_valid = true;
-        }
-        if (any_valid) {
-            const float *pref_base = l->root_stiff + (size_t)l->node_count;
-            for (uint32_t fi = 0u; fi < l->free_node_count; ++fi) {
-                const uint32_t i = l->free_nodes[fi];
-                float *dst_wp = &l->pos[i * 3u];
-                float wp[3] = { dst_wp[0], dst_wp[1], dst_wp[2] };
-                const float ox = wp[0], oy = wp[1], oz = wp[2];
-                const float *pref_ptr = NULL;
-                if (is_skirt) {
-                    const float *node_pref = &pref_base[i * 3u];
-                    if (node_pref[0] != 0.0f || node_pref[2] != 0.0f) pref_ptr = node_pref;
+            unsigned hit_count = 0u;
+            for (uint32_t r = 0u; r < plan->run_count; ++r) {
+                const McColRun *run = &plan->runs[r];
+                /* Outside the box no test could hit; NaN goes on to them. */
+                if (wp[0] < run->lo[0] || wp[0] > run->hi[0] || wp[1] < run->lo[1] ||
+                    wp[1] > run->hi[1] || wp[2] < run->lo[2] || wp[2] > run->hi[2]) continue;
+                float lp[3];
+                const unsigned hits_before = hit_count;
+                xform_point(bone_inv[run->bone], wp, lp);
+                for (uint32_t c = run->first; c < run->end; ++c) {
+                    const McColPrep *cp = &plan->prep[c];
+                    if (collide_point_local(cp, lp, cp->use_pref ? pref_ptr : NULL)) ++hit_count;
                 }
-                int last_bone = -1;
-                bool lp_dirty = false;
-                unsigned hit_count = 0u;
-                float lp[3] = { 0.0f, 0.0f, 0.0f };
-                for (uint32_t c = 0u; c < col_count; ++c) {
-                    const McColPrep *cp = &prep[c];
-                    if (!cp->valid) continue;
-                    const McCollider *col = &l->colliders[c];
-                    if ((int)col->bone != last_bone) {
-                        if (lp_dirty) {
-                            xform_point(bone_fwd[last_bone], lp, wp);
-                            lp_dirty = false;
-                        }
-                        last_bone = (int)col->bone;
-                        xform_point(bone_inv[last_bone], wp, lp);
-                    }
-                    if (collide_point_local(col, cp, lp, cp->use_pref ? pref_ptr : NULL)) {
-                        lp_dirty = true;
-                        ++hit_count;
-                    }
-                }
-                if (lp_dirty) xform_point(bone_fwd[last_bone], lp, wp);
-                if (hit_count == 0u) continue;
-                dst_wp[0] = wp[0];
-                dst_wp[1] = wp[1];
-                dst_wp[2] = wp[2];
-                if (!is_reset) {
-                    float *pr = &l->prev[i * 3u];
-                    pr[0] += wp[0] - ox;
-                    pr[1] += wp[1] - oy;
-                    pr[2] += wp[2] - oz;
-                    if (last_iter) {
-                        for (unsigned h = 0u; h < hit_count; ++h) {
-                            pr[0] += (wp[0] - pr[0]) * 0.18f;
-                            pr[1] += (wp[1] - pr[1]) * 0.18f;
-                            pr[2] += (wp[2] - pr[2]) * 0.18f;
-                        }
+                if (hit_count != hits_before) xform_point(bone_fwd[run->bone], lp, wp);
+            }
+            if (hit_count == 0u) continue;
+            dst_wp[0] = wp[0];
+            dst_wp[1] = wp[1];
+            dst_wp[2] = wp[2];
+            if (!is_reset) {
+                float *pr = &l->prev[i * 3u];
+                pr[0] += wp[0] - ox;
+                pr[1] += wp[1] - oy;
+                pr[2] += wp[2] - oz;
+                if (last_iter) {
+                    for (unsigned h = 0u; h < hit_count; ++h) {
+                        pr[0] += (wp[0] - pr[0]) * 0.18f;
+                        pr[1] += (wp[1] - pr[1]) * 0.18f;
+                        pr[2] += (wp[2] - pr[2]) * 0.18f;
                     }
                 }
             }
@@ -739,11 +794,13 @@ void recomp_multi_cloth_step_slot(unsigned bone_slot, unsigned phys_slot, bool f
     bool layer_active[RECOMP_MULTI_CLOTH_MAX_LAYERS] = { false };
     bool layer_step[RECOMP_MULTI_CLOTH_MAX_LAYERS] = { false };
     bool any_reset = false, any_step = false;
+    static McColPlan plans[RECOMP_MULTI_CLOTH_MAX_LAYERS]; /* the bones hold still through a step */
     for (uint32_t i = 0u; i < slot->layer_count; ++i) {
         layer_active[i] = prepare_layer(&slot->layers[i], bone_fwd, force_reset, paused, &layer_reset[i]);
         layer_step[i] = layer_active[i] && !layer_reset[i];
         if (layer_reset[i]) any_reset = true;
         if (layer_step[i]) any_step = true;
+        if (layer_active[i]) plan_layer_colliders(&plans[i], &slot->layers[i], bone_fwd, bone_inv);
     }
 
     if (any_reset) {
@@ -763,7 +820,7 @@ void recomp_multi_cloth_step_slot(unsigned bone_slot, unsigned phys_slot, bool f
             }
             solve_layer_links(slot, layer_reset);
             for (uint32_t i = 0u; i < slot->layer_count; ++i) {
-                if (layer_reset[i]) solve_layer_colliders(&slot->layers[i], bone_fwd, bone_inv, floor_y, true, false);
+                if (layer_reset[i]) solve_layer_colliders(&slot->layers[i], &plans[i], bone_fwd, bone_inv, floor_y, true, false);
             }
         }
     }
@@ -776,7 +833,7 @@ void recomp_multi_cloth_step_slot(unsigned bone_slot, unsigned phys_slot, bool f
             }
             solve_layer_links(slot, layer_step);
             for (uint32_t i = 0u; i < slot->layer_count; ++i) {
-                if (layer_step[i]) solve_layer_colliders(&slot->layers[i], bone_fwd, bone_inv, floor_y, false, last_iter);
+                if (layer_step[i]) solve_layer_colliders(&slot->layers[i], &plans[i], bone_fwd, bone_inv, floor_y, false, last_iter);
             }
         }
     }
