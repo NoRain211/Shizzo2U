@@ -8,6 +8,7 @@
 #include "dsound_api_adapter.h"
 #include "dsound_buffer_adapter.h"
 #include "dsound_stream_adapter.h"
+#include "host_notice.h"
 #include "host_time.h"
 #include "input_keyboard_win32.h"
 #include "live_client.h"
@@ -724,6 +725,7 @@ static void applyOnlineSwitch()
     const bool online = onlineRequested.load(std::memory_order_relaxed);
     if (online == onlineApplied) return;
     setOnlineMode(online);
+    if (online) recomp_host_notice_online(recomp_host_monotonic_ms_u64());
     std::fprintf(stderr, "recomp runner: %s\n",
         online ? "logged on to DOA ONLINE: online mode on" : "left DOA ONLINE: online mode off");
 }
@@ -759,6 +761,7 @@ static void onSwap(std::uint32_t frame)
     recomp_live_voice_pump(voice_now);
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
+    recomp_host_notice_frame(voice_now);
     recomp_stage_variant_hud_on_frame();
     recomp_overlay_stage_select_on_frame();
     updateButtonPrompts(true);

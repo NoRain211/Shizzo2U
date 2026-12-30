@@ -82,6 +82,10 @@ CHAT, CHAT_MSG = 46, 47  # session text chat request and broadcast to members an
 MAX_CHAT = 180  # max UTF-8/ASCII bytes of one chat message
 CHAT_PER_WINDOW = 5  # max chat messages per account in CHAT_WINDOW_SECONDS
 CHAT_WINDOW_SECONDS = 5.0
+# A line for the player's screen: the request it is about (0 for none), a code and, for the latest
+# release, its version. Older clients ignore the kind. 48 to 57 are DOA TV's (matchmaker_tv.py).
+NOTICE = 58
+NOTICE_BUILD_MISMATCH, NOTICE_LATEST_VERSION = 1, 2
 MAX_PACKET = 1200  # every Live packet, both ways, except a LIVE_RELAY's larger body
 XUID_TYPE = 0x0009  # the XUID's type field; the rest is the first six bytes of the proof's hash
 LIVE_SECONDS = 20.0  # LOGON is the heartbeat every 5 s; this long silent is offline
@@ -206,6 +210,7 @@ FRIEND_BODY = struct.Struct(">IBBQ16sII8s")  # request, index, total, XUID, game
 FRIENDS_BODY = struct.Struct(">I")  # request
 FRIEND_OP_BODY = struct.Struct(">IBQB8s")  # request, op, XUID, answer, kid
 DONE_BODY = struct.Struct(">II")  # request, hresult
+NOTICE_BODY = struct.Struct(">IB16s")  # request, code, zero-padded version
 PUSH_BODY = struct.Struct(">BQ8s")  # type, XUID, kid
 MUTELIST_BODY = struct.Struct(">IIB")  # request, hresult, count
 MUTES_BODY = struct.Struct(">I")  # request
@@ -248,6 +253,21 @@ PUSH_HEAD, MUTELIST_HEAD, STATROW_HEAD = header(PUSH), header(MUTELIST), header(
 SEARCH_QOS_HEAD = header(SEARCH_QOS)
 LPEER6_HEAD = header(LPEER6)
 ED_NONCE_HEAD = header(ED_NONCE)
+NOTICE_HEAD = header(NOTICE)
+
+
+def latest_version():
+    """The newest release's number from MATCHMAKER_LATEST_VERSION, else the VERSION file beside this
+    script; None without one. Clients compare it with their own."""
+    text = os.environ.get("MATCHMAKER_LATEST_VERSION")
+    if text is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION"), encoding="utf-8") as file:
+                text = file.read()
+        except (OSError, ValueError):
+            return None
+    found = re.search(r"\d+(\.\d+)+", text)
+    return found.group() if found and len(found.group()) < 16 else None
 
 
 def pair_key(first, second):
@@ -838,13 +858,14 @@ class LivePair:
 class Matchmaker:
     def __init__(self, relay_only=False, store=None, random_bytes=os.urandom, secret=None,
                  clock=time.monotonic, wall=time.time, inline_save=True, server_key=None,
-                 log=None, log_level="info"):
+                 log=None, log_level="info", latest_version=None):
         if log_level not in LOG_LEVELS:
             raise ValueError(f"unknown log_level: {log_level!r}")
         self.relay_counts = {}  # RELAYs per address since the last sweep
         self.relay_bulk_counts = {}  # voice and spectator RELAYs per address since the last sweep
         self.account_days, self.day = {}, None  # accounts each address registered today
         self.answer_bytes = {}  # Live answer bytes per address since the last sweep
+        self.latest_version = latest_version  # each fresh logon is told it; None says nothing
         self.relay_only = relay_only  # players never learn each other's address
         self.secret = secret if secret is not None else os.urandom(32)  # cookie key; a test fixes it
         # The Ed25519 seed ED_NONCE answers are signed with, which clients pin: --store keeps it,
@@ -1712,6 +1733,8 @@ class Matchmaker:
         elif old_endpoint is not None and (old_nonce != nonce or old_digest != digest):
             # Another process or build at this account cannot reuse an earlier DOA TV watch.
             pushes.extend(self.tv.unwatch(account.xuid, now))
+        if self.latest_version and (not was_online or old_nonce != nonce):  # a logon, not a heartbeat
+            pushes.append(self.notice(0, NOTICE_LATEST_VERSION, nonce, sender, self.latest_version))
         self.keep_pair(account, now)
         if now > issued_at and key not in self.challenge_resent:  # NONCE out to this LOGON in: one round trip, timed by the server alone
             account.rtt_samples = account.rtt_samples[1 - RTT_SAMPLES:] + [max(1, min(1000, int((now - issued_at) * 1000)))]
@@ -1935,6 +1958,9 @@ class Matchmaker:
         session = self.sessions.get(first.kid)
         return session is not None and {first.xuid, second.xuid} <= session.members
 
+    def notice(self, req, code, nonce, sender, version=""):
+        return NOTICE_HEAD + nonce + NOTICE_BODY.pack(req, code, version.encode("ascii")), sender
+
     def live_connect(self, body, nonce, sender, now):
         req, ina = CONNECT_BODY.unpack(body)
         target_ina = struct.pack(">I", ina)
@@ -1954,7 +1980,9 @@ class Matchmaker:
             return []
         if other.digest != me.digest:
             self.emit(LOG_INFO, f"connect refused {self.label(me)} -> {self.label(other)} reason=build-mismatch")
-            return []
+            if over(self.connect_counts, source(sender), CONNECTS_PER_SECOND):
+                return []
+            return [self.notice(req, NOTICE_BUILD_MISMATCH, nonce, sender)]
         if over(self.connect_counts, source(sender), CONNECTS_PER_SECOND):
             self.log_cap("connect", me)
             return []
@@ -2148,7 +2176,10 @@ class Matchmaker:
             self.invites[(me.xuid, xuid)] = Invite(kid, None, now)
             self.dirty = True
             self.emit(LOG_INFO, f"invite {self.label(me)} -> {self.label(other)} kid={kid.hex()}")
-            pushes = self.push(xuid, 2, me.xuid, kid, now) if other.digest == session.digest else []
+            if other.digest == session.digest:
+                pushes = self.push(xuid, 2, me.xuid, kid, now)
+            elif online(other, now):  # they never hear of it, so tell the host why
+                pushes = [self.notice(req, NOTICE_BUILD_MISMATCH, nonce, sender)]
         elif op == 5:  # revoke an invite
             invite = self.invites.get((me.xuid, xuid))
             if invite is None or invite.answer is not None:
@@ -2604,7 +2635,8 @@ async def serve(address, port, relay_only, status_seconds, store=None, log_level
     "0.0.0.0" on a host without a dual-stack socket."""
     loop = asyncio.get_running_loop()
     log = (lambda line: print(line, flush=True)) if log_level != "none" else None
-    matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False, log=log, log_level=log_level)
+    matchmaker = Matchmaker(relay_only=relay_only, store=store, inline_save=False, log=log, log_level=log_level,
+                            latest_version=latest_version())
     if matchmaker.store_unreadable:
         raise RuntimeError(f"refusing to overwrite unreadable store {store}")
     if store and not matchmaker.save(loop.time()):  # write a new server key before opening the socket

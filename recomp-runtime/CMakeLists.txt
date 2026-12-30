@@ -1074,12 +1074,15 @@ set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlays, chat and save screenshots.
-add_library(recomp_live_chat STATIC live_chat.c netplay_names.c)
+add_library(recomp_live_chat STATIC live_chat.c host_notice.c netplay_names.c)
 target_include_directories(recomp_live_chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(recomp_live_chat PUBLIC recomp_keyboard)
 add_executable(recomp_live_chat_test live_chat_test.c)
 target_link_libraries(recomp_live_chat_test PRIVATE recomp_live_chat)
 add_test(NAME recomp-runtime-live-chat COMMAND recomp_live_chat_test)
+add_executable(recomp_host_notice_test host_notice_test.c)
+target_link_libraries(recomp_host_notice_test PRIVATE recomp_live_chat)
+add_test(NAME recomp-runtime-host-notice COMMAND recomp_host_notice_test)
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp
     overlay_hud_draw.cpp overlay_hud_frame_data.cpp overlay_hud_netplay.cpp
     overlay_stage_select.c overlay_stage_select_draw.cpp

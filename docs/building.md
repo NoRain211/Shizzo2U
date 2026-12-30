@@ -225,7 +225,11 @@ that shortcut.
 ## Updating
 
 Release ZIP installs update from the launcher's **Updates** page and rebuild
-automatically on the next launch.
+automatically on the next launch. A game started without the launcher
+(`DOA2U.exe`, `run_game.sh`) also asks GitHub for a newer release in the
+background, and shows a notice at the start and on entering DOA ONLINE. The
+launcher's **Check at Startup** row (`checkUpdates` in `private/launcher.json`)
+or `RECOMP_UPDATE_CHECK=0` turns that off.
 
 For a source checkout, pull into the same clone and rebuild with `--update`;
 the build reuses the disc in `private/play-disc`, keeps Capstone pinned,

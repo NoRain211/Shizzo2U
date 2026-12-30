@@ -65,6 +65,8 @@ enum {
     LIVE_DONE_BYTES = 4u + 4u,
     LIVE_PUSH_BYTES = 1u + 8u + 8u,
     LIVE_CHAT_MSG_BYTES = 8u + 8u + 16u + 1u, /* kid, xuid, gamertag, length, then text */
+    LIVE_NOTICE_VERSION = 4u + 1u, /* after the request and code: the version, 16 bytes ending in a zero */
+    LIVE_NOTICE_BYTES = LIVE_NOTICE_VERSION + 16u,
     LIVE_MUTELIST_BYTES = 4u + 4u + 1u,
     LIVE_STATROW_BYTES = 4u + 4u + 1u + 1u + 4u + 8u + 16u + 4u + 1u,
     LIVE_STAT_BYTES = 11u, /* a stat in an answer: id, type, value */
@@ -227,6 +229,7 @@ typedef struct LiveClient {
 /* One player per process: Live runs with the game, not beside it. */
 static LiveClient live;
 static RecompLiveChatHandler live_chat_handler;
+static RecompLiveNoticeHandler live_notice_handler;
 static RecompLiveNameReader live_name_reader;
 
 /* A gamertag field: the ASCII before its first zero, at most max and 15 bytes. */
@@ -1354,6 +1357,18 @@ static void handle_chat_msg(const uint8_t *body, size_t size)
     live_chat_handler(kid, xuid, gamertag, text);
 }
 
+static void handle_notice(const uint8_t *body, size_t size)
+{
+    if (size < LIVE_NOTICE_BYTES || body[LIVE_NOTICE_BYTES - 1u] != 0u) return;
+    /* A refused CONNECT gets the same answer each second: stop asking. */
+    for (uint32_t i = 0u; i < LIVE_CONNECT_SLOTS; ++i) {
+        LiveConnect *ask = &live.connects[i];
+        if (ask->repeating && body[4] == RECOMP_LIVE_NOTICE_BUILD_MISMATCH &&
+            memcmp(ask->packet + MATCH_ASKED, body, 4u) == 0) ask->repeating = false;
+    }
+    if (live_notice_handler != NULL) live_notice_handler(body[4], (const char *)body + LIVE_NOTICE_VERSION);
+}
+
 static void handle_tv_row(LiveRequestState *slot, const uint8_t *body, size_t size)
 {
     if (slot->kind != LIVE_TV_LIST) return;
@@ -1417,6 +1432,10 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     }
     if (kind == LIVE_CHAT_MSG) {
         handle_chat_msg(body, size);
+        return;
+    }
+    if (kind == LIVE_NOTICE) {
+        handle_notice(body, size);
         return;
     }
     if (kind == LIVE_TV_STATE) {
@@ -1972,6 +1991,11 @@ void recomp_live_client_set_chat_handler(RecompLiveChatHandler handler)
     live_chat_handler = handler;
 }
 
+void recomp_live_client_set_notice_handler(RecompLiveNoticeHandler handler)
+{
+    live_notice_handler = handler;
+}
+
 void recomp_live_client_set_name_reader(RecompLiveNameReader reader)
 {
     live_name_reader = reader;
@@ -2099,6 +2123,7 @@ void recomp_live_client_detach(void)
     }
     recomp_live_transport_set_server_handler(NULL);
     live_chat_handler = NULL;
+    live_notice_handler = NULL;
     live_name_reader = NULL;
     memset(&live, 0, sizeof live);
 }

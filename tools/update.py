@@ -31,7 +31,7 @@ def installed():
     return version.read_text(encoding="utf-8").strip() if version.is_file() else None
 
 
-def fetch(url, start=None, end=None):
+def fetch(url, start=None, end=None, timeout=30):
     """Open url, or only bytes start..end-1 of it."""
     try:
         import truststore  # the Windows release bundles it so Windows verifies certificates; elsewhere Python's CA store is used
@@ -41,7 +41,7 @@ def fetch(url, start=None, end=None):
     headers = {"User-Agent": "DOA2U-launcher"}
     if start is not None:
         headers["Range"] = f"bytes={start}-{end - 1}"  # urllib keeps it across GitHub's redirect to its CDN
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
+    return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout)
 
 
 class Ranges:
@@ -89,9 +89,9 @@ def pick_asset(assets):
     raise ValueError("The release has no ZIP for this platform")
 
 
-def newer(current):
+def newer(current, timeout=30):
     """The release (tag_name, assets) when it is newer than the installed version, else None."""
-    with fetch(LATEST) as response:
+    with fetch(LATEST, timeout=timeout) as response:
         release = json.load(response)
     return release if number(release["tag_name"]) > number(current) else None
 

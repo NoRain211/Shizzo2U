@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "host_notice.h"
+#include "host_time.h"
 #include "live_chat.h"
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
@@ -154,6 +156,28 @@ int main()
     }
     expect("TV chat renders above the watching bar", chat_bottom > 0.0f && chat_bottom < 60.0f + 412.0f * 0.75f);
     recomp_live_chat_reset();
+
+    expect("no notice, no overlay", !recomp_overlay_imgui_has_content(&empty_text));
+    recomp_host_notice_show("Update v9.9.9 is available. Open the Launcher to update; online play needs the same version.",
+        recomp_host_monotonic_ms_u64());
+    expect("a notice alone needs the overlay", recomp_overlay_imgui_has_content(&empty_text));
+    ImDrawData *notice = nullptr;
+    for (int frame = 0; frame < 3; ++frame)
+        notice = recomp_overlay_imgui_render(state, 640u, 480u, 16.0f / 9.0f, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+    float left = 640.0f, right = 0.0f, top = 480.0f, bottom = 0.0f;
+    if (notice != nullptr) {
+        for (const auto *list : notice->CmdLists)
+            for (const auto &v : list->VtxBuffer) {
+                left = std::min(left, v.pos.x);
+                right = std::max(right, v.pos.x);
+                top = std::min(top, v.pos.y);
+                bottom = std::max(bottom, v.pos.y);
+            }
+    }
+    expect("the notice is centered below the life bars and wraps", left > 60.0f && right < 580.0f &&
+        std::abs(left + right - 640.0f) < 4.0f && top > 80.0f && bottom > top + 20.0f && bottom < 240.0f);
+    recomp_host_notice_show("", 0u);
 
     /* Worst-case strings across all 3 pages + top Frame Meter */
     RecompOverlayFrameData fd{};

@@ -103,6 +103,7 @@
     "tools/matchmaker_tv.py",
     "tools/matchmaker.service",
     "tools/test_matchmaker.py",
+    "tools/test_matchmaker_notices.py",
     "tools/test_matchmaker_titles.py",
     "tools/test_matchmaker_relay.py",
     "tools/live_vectors.json",

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "overlay_imgui_panel.h"
+#include "host_notice.h"
 #include "host_time.h"
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
@@ -1077,6 +1078,25 @@ void buildChatPanel(float width, float height, float display_aspect)
     ImGui::PopStyleColor();
 }
 
+/* The host notice, centered below the life bars. */
+void buildNotice(float width, float height)
+{
+    char text[RECOMP_HOST_NOTICE_TEXT];
+    float alpha = 0.0f;
+    if (!recomp_host_notice_current(text, sizeof text, &alpha, recomp_host_monotonic_ms_u64())) return;
+    const float wrap_w = std::min(ImGui::CalcTextSize(text).x, width * 0.6f);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.18f), 0, ImVec2(0.5f, 0.0f));
+    ImGui::Begin("recomp-host-notice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_w + 1.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 }  // namespace
 
 bool recomp_overlay_imgui_has_content(const RecompOverlayText *text)
@@ -1085,7 +1105,8 @@ bool recomp_overlay_imgui_has_content(const RecompOverlayText *text)
     return recomp_overlay_hud_take_messages(&messages) || (text != nullptr && !recomp_overlay_empty(text)) ||
         recomp_overlay_hud_any_visible() ||
         recomp_overlay_stage_select_visible() ||
-        recomp_live_chat_should_draw(recomp_host_monotonic_ms_u64());
+        recomp_live_chat_should_draw(recomp_host_monotonic_ms_u64()) ||
+        recomp_host_notice_current(nullptr, 0u, nullptr, recomp_host_monotonic_ms_u64());
 }
 
 bool recomp_overlay_imgui_start(RecompOverlayImgui &state, uint32_t height,
@@ -1179,6 +1200,7 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         drawNotice(ImGui::GetForegroundDrawList(), state, messages.notice, layout);
         drawToast(ImGui::GetForegroundDrawList(), state, messages.toast, layout);
     }
+    buildNotice(io.DisplaySize.x, io.DisplaySize.y);
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     return draw_data != nullptr && draw_data->CmdListsCount > 0 ? draw_data : nullptr;

@@ -18,8 +18,9 @@
    35..36 are the challenge every LOGON answers, 37..38 are reports nothing
    answers, 39 carries a search's QoS probes, 40 is LPEER6 for IPv6 peers,
    41..43 are the Ed25519 logon, 44 is its heartbeat, 45 upgrades an existing
-   HMAC account to Ed25519 in place, 46..47 are session text chat, and 48..56
-   are the DOA TV spectating kinds (tools/matchmaker_tv.py). The version is the
+   HMAC account to Ed25519 in place, 46..47 are session text chat, 48..57
+   are the DOA TV spectating kinds (tools/matchmaker_tv.py), and 58 is a notice
+   for the player's screen. The version is the
    room matchmaker's too, so a new Live kind does not change it: an older server
    gives an unknown kind no answer. */
 static const uint8_t MATCH_MAGIC[4] = {'D', '2', 'M', 'M'};
@@ -41,6 +42,7 @@ enum {
     LIVE_TV_LIST = 48u, LIVE_TV_ROW, LIVE_TV_WATCH, LIVE_TV_STATUS, LIVE_TV_LOBBY_STATE,
     LIVE_TV_STATE, LIVE_TV_PUBLISH, LIVE_TV_FRAME, LIVE_TV_NOTIFY,
     LIVE_TV_SCORE = 57u, /* a host's scoreboard, added to its lobby's TV rows */
+    LIVE_NOTICE = 58u,   /* the server's word to the player: another build, or the latest release */
     MATCH_HEADER = 6u,
     MATCH_BODY = MATCH_HEADER + RECOMP_NETPLAY_TOKEN_BYTES, /* after the nonce */
     MATCH_ASKED = MATCH_BODY + RECOMP_NETPLAY_TOKEN_BYTES,  /* after the cookie */

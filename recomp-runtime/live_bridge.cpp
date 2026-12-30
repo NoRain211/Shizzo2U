@@ -4,6 +4,7 @@
    live_client.c stays plain C, which its test links without the runner. */
 #include "live_client.h"
 
+#include "host_notice.h"
 #include "host_time.h"
 #include "input_keyboard_win32.h"
 #include "live_chat.h"
@@ -145,6 +146,16 @@ static void onLiveChatMessage(const uint8_t kid[8], uint64_t xuid, const char *g
     recomp_live_chat_receive(kid, xuid, gamertag, text, recomp_host_monotonic_ms_u64());
 }
 
+static void onLiveNotice(uint8_t code, const char *version)
+{
+    const uint64_t now = recomp_host_monotonic_ms_u64();
+    if (code == RECOMP_LIVE_NOTICE_BUILD_MISMATCH)
+        recomp_host_notice_show("The other player has a different game version or mods, so you can't play together. "
+            "Update both games from the Launcher.", now);
+    else if (code == RECOMP_LIVE_NOTICE_LATEST_VERSION)
+        recomp_host_notice_update(version, now);
+}
+
 /* std::string and std::filesystem can throw; that must not unwind into C callers. */
 const RecompLiveBackend *recomp_live_client_start(const char *storage, const char *digest)
 {
@@ -156,6 +167,7 @@ const RecompLiveBackend *recomp_live_client_start(const char *storage, const cha
             recomp_live_chat_reset();
             recomp_live_chat_set_sender(recomp_live_client_send_chat);
             recomp_live_client_set_chat_handler(onLiveChatMessage);
+            recomp_live_client_set_notice_handler(onLiveNotice);
         }
         return backend;
     } catch (...) {
@@ -167,6 +179,7 @@ const RecompLiveBackend *recomp_live_client_start(const char *storage, const cha
 void recomp_live_client_stop(void)
 {
     recomp_live_client_set_chat_handler(nullptr);
+    recomp_live_client_set_notice_handler(nullptr);
     recomp_live_client_set_name_reader(nullptr);
     recomp_live_chat_reset();
     recomp_live_client_detach();

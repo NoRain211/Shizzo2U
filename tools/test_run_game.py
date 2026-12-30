@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
 from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
-                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
+                      seed_hdd_cache, settings_env, start_update_check, suit_pack, swimsuit_env, swimsuits_enabled,
                       sync_pending_doa3_costumes, sync_pending_doa4_extras)
 
 
@@ -1151,6 +1151,64 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("game_process.christie_install_lock", signalled_lock), \
                     patch("run_game.subprocess.Popen", side_effect=lambda *_a, **_k: runner(0)) as popen:
                 yield root, attempts, popen
+
+    def test_play_checks_for_an_update_without_waiting_for_the_answer(self):
+        import update
+        asked, answer = threading.Event(), threading.Event()
+
+        def newer(version, timeout):
+            self.assertEqual(version, "0.9.2")
+            self.assertLessEqual(timeout, 5)
+            asked.set()
+            answer.wait(30)
+            return {"tag_name": "v0.9.3", "assets": [{"name": f"DOA2U-0.9.3{update.SUFFIX}.zip"}]}
+
+        with self.play_root() as (root, _, popen), patch("update.newer", newer), patch.dict(os.environ):
+            os.environ.pop("RECOMP_UPDATE_CHECK", None)
+            (root / "VERSION").write_text("0.9.2\n")
+            receipt = root / "private/program/receipt.json"
+            receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), version="0.9.2")))
+            notice = root / "private/update-notice.txt"
+            notice.write_text("v0.9.1")  # a stale one
+            before = set(threading.enumerate())
+            try:
+                self.assertEqual(run(None), 0)  # the game starts and ends with the answer still out
+                self.assertTrue(asked.wait(30))
+                self.assertFalse(notice.exists())
+                env = popen.call_args.kwargs["env"]
+                self.assertEqual((env["RECOMP_VERSION"], env["RECOMP_UPDATE_NOTICE"]), ("0.9.2", str(notice)))
+            finally:
+                answer.set()
+                checks = set(threading.enumerate()) - before
+                for thread in checks:
+                    thread.join(30)
+            self.assertTrue(all(thread.daemon for thread in checks))
+            self.assertEqual(notice.read_text(), "v0.9.3")
+
+    def test_update_check_is_silent_offline_and_can_be_turned_off(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            root = Path(folder)
+            (root / "private").mkdir()
+            notice, saved = root / "private/update-notice.txt", root / "private/launcher.json"
+            with patch("update.newer", side_effect=OSError("offline")) as newer:
+                self.assertIsNone(start_update_check({}))  # a source checkout has no VERSION
+                (root / "VERSION").write_text("0.9.2")
+                off = {"RECOMP_UPDATE_CHECK": "0"}
+                self.assertIsNone(start_update_check(off))
+                self.assertEqual(off, {"RECOMP_UPDATE_CHECK": "0"})
+                saved.write_text('{"checkUpdates": false}')
+                self.assertIsNone(start_update_check({}))
+                newer.assert_not_called()
+                saved.write_text('{"checkUpdates": true}')
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(errors):
+                    start_update_check({}).join(30)
+                newer.assert_called_once()
+                self.assertEqual(errors.getvalue(), "")
+            for release in (None, {"tag_name": "v1.0", "assets": []}):  # current, or no ZIP for this platform
+                with patch("update.newer", return_value=release):
+                    start_update_check({}).join(30)
+            self.assertFalse(notice.exists())
 
     def test_run_waits_for_christie_install_lock_before_spawning_runner(self):
         from game_process import christie_install_lock

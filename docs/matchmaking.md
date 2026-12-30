@@ -52,6 +52,11 @@ changes, pair expiry, and refusals that a sender without a logon can cause
 (LOGON with no live challenge or bad arguments, requests from an offline
 socket) or that repeat per packet (pair cap).
 
+`MATCHMAKER_LATEST_VERSION` (such as `0.9.2`), or without it a `VERSION` file
+beside `matchmaker.py`, names the newest release. The server reads it once at
+start and tells it to each player who logs on, and the runner shows an update
+notice when its own version is older. With neither, it says nothing.
+
 The runner's built-in server is a deployed one; [Deploying](#deploying) says
 how it is set up. The relay costs bandwidth: a Live session sends about 60
 packets of about 100 bytes a second each way, which is about 45 MB an hour
@@ -94,6 +99,8 @@ These steps set up one like it.
    reinstall `matchmaker.py`, `matchmaker_store.py`, `matchmaker_tv.py`,
    `ed25519.py` and `matchmaker.service` with the first two commands, then run
    `sudo systemctl daemon-reload` and `sudo systemctl restart doa2u-matchmaker`.
+   For the update notice, also install the release ZIP's `VERSION` file into
+   `/opt/doa2u-matchmaker` after each release, before the restart.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
    friends, stats and the server's Ed25519 key outlive a restart.
@@ -213,7 +220,7 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 16 SESSION_DEL | host | request, session id; zero logs off | 25 DONE |
 | 17 SEARCH | anyone | request, procedure (1), filter length and bytes | 18 RESULT, one per session |
 | 19 FIND | anyone | request, session id | 18 RESULT |
-| 20 CONNECT | either player | request, the other player's virtual address | 21 LPEER to both |
+| 20 CONNECT | either player | request, the other player's virtual address | 21 LPEER to both, or 58 NOTICE to the sender when the builds differ |
 | 21 LPEER | server | the other's virtual address, public endpoint, LAN endpoint, the pair's 8-byte token, relay flag | — |
 | 22 FRIENDS | anyone | request | 23 FRIEND, one per entry |
 | 24 FRIEND_OP | anyone | request, op, XUID, answer, session id | 25 DONE |
@@ -243,6 +250,13 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 54 TV_PUBLISH | session host or member (active fighter) while spectators > 0 | session id, stream kind (0 header, 1 frame, 2 end), payload (no request id) | 55 TV_FRAME fanned out to that session's spectators (first frame marked for mid-round sync) |
 | 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra (for event 1: 1 viewer joined, 2 count/publisher sync), XUID, optional 16-byte zero-padded joining viewer gamertag | — |
 | 57 TV_SCORE | session host, once a second while its game shows the fight | request, session id, round timer, then per side: character, life, max life | — (the 11 scoreboard bytes follow that session's TV_ROW attributes while it is fighting and the last one is at most 5 s old) |
+| 58 NOTICE | server | request it is about (0 for none), code (1 the other player has another build, 2 the latest release), then 16 bytes: that release's version, zero-padded, empty for code 1 | — |
+
+NOTICE carries a code, not text, and the runner words it (`live_bridge.cpp`).
+Code 1 answers a CONNECT to a player on another build and follows the DONE of
+a game invite to an online one; it also ends the runner's CONNECT repeats.
+Code 2 follows the LOGGED of a fresh logon, not of a heartbeat. A runner from
+before the kind ignores it, and an older server never sends it.
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

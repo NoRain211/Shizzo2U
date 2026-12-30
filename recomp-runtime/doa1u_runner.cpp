@@ -12,6 +12,7 @@
 #include "fiber_adapter.h"
 #include "game_state.h"
 #include "guest_snapshot.h"
+#include "host_notice.h"
 #include "host_time.h"
 #include "input_adapter.h"
 #include "input_host_win32.h"
@@ -169,6 +170,7 @@ static void applyOnlineSwitch()
     const bool online = onlineRequested.load(std::memory_order_relaxed);
     if (online == onlineApplied) return;
     setOnlineMode(online);
+    if (online) recomp_host_notice_online(recomp_host_monotonic_ms_u64());
     std::fprintf(stderr, "recomp runner: %s\n",
         online ? "logged on to DOA ONLINE: online mode on" : "left DOA ONLINE: online mode off");
 }
@@ -212,6 +214,7 @@ static void onSwap(std::uint32_t presentCount)
     recomp_live_voice_pump(voiceNow);
     recomp_xvoice_poll_mute_key(recomp_input_keyboard_poll_key(0x76u), recomp_input_keyboard_text_wanted());
     recomp_live_chat_frame();
+    recomp_host_notice_frame(voiceNow);
     if (recomp_netplay_session_live() && !scriptedChats.empty()) {
         const std::uint64_t chatNow = recomp_host_monotonic_ms_u64();
         for (ScriptedChat &chat : scriptedChats) {

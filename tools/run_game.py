@@ -341,6 +341,37 @@ def rebuild_after_update(receipt_path):
                              " Report the build's warning")
 
 
+def start_update_check(env):
+    """Asks GitHub for a newer release on a daemon thread, so neither the game's start nor its exit waits for
+    the network, and returns the thread. The runner reads the version from the file and shows it
+    (recomp-runtime/host_notice.c). None in a source checkout or with the check turned off."""
+    version = installed_version(ROOT)
+    if version is None or env.get("RECOMP_UPDATE_CHECK") == "0" or _launcher_json().get("checkUpdates") is False:
+        return None
+    notice = ROOT / "private/update-notice.txt"
+
+    def check():
+        try:
+            import update
+            release = update.newer(version, timeout=5)
+            if release is not None:
+                update.pick_asset(release["assets"])  # raises when the launcher has nothing to install here
+                partial = notice.with_suffix(".tmp")
+                partial.write_text(release["tag_name"], encoding="utf-8")
+                partial.replace(notice)
+        except Exception:  # offline, rate limited or an odd answer: the next start asks again
+            pass
+
+    try:
+        notice.unlink(missing_ok=True)  # the last run's
+    except OSError:
+        return None
+    env.update(RECOMP_VERSION=version, RECOMP_UPDATE_NOTICE=str(notice))
+    thread = threading.Thread(target=check, daemon=True)
+    thread.start()
+    return thread
+
+
 def _can_write_pending_mods(label):
     try:
         import game_process
@@ -566,6 +597,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     log_path = logs / (uuid.uuid4().hex[:8] + ".log")
     if seconds is None:
         print(f"Play session log={log_path}", flush=True)
+        if not isolated:
+            start_update_check(env)
     with log_path.open("x", buffering=1, encoding="utf-8", errors="surrogateescape") as log:
         log.write(f"runner_sha256={sha256(runner)}\nprogram_manifest={receipt['manifest_sha256']}\n")
         log.flush()
