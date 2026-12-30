@@ -980,12 +980,18 @@ static void pump_playing_locked(uint64_t now, uint64_t wall, bool background)
     }
 }
 
+static void start_pump(void);
+
 void recomp_dsound_buffers_pump(void)
 {
     recomp_dsound_output_lock();
+    /* The game thread owns the output, so a lost device reopens from here even
+       when only another thread (the Jukebox) is playing. */
+    recomp_audio_output_initialize();
     if (pump_failure) recomp_stop(2, "%s", pump_failure);
     if (mask_any(active_mask)) {
         if (!recomp_audio_output_ready()) recomp_stop(2, "dsound:audio-output-failed");
+        start_pump(); /* the buffers may be older than a device that was missing */
         const uint64_t now = now_ms(), wall = frame_clock ? wall_ms() : 0u;
         game_pump_ms = now;
         pump_playing_locked(now, wall, false);

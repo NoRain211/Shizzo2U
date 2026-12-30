@@ -121,6 +121,18 @@ int main()
             if (passed) passed = checkReverbCapture(recording, 2, true);
         }
     }
+    if (passed) {
+        /* A reported loss reopens the real endpoint with its reverb. Nothing plays. */
+        callback.OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED);
+        recomp_audio_output_initialize();
+        passed = check("lost device", !engine && recomp_audio_output_ready() && !recomp_audio_output_enabled());
+        const ULONGLONG deadline = GetTickCount64() + kRetryMs + 1000;
+        while (!recomp_audio_output_enabled() && GetTickCount64() < deadline) {
+            recomp_audio_output_initialize();
+            Sleep(5);
+        }
+        passed &= check("reopened device", recomp_audio_output_enabled() && reverb_voice);
+    }
     recomp_audio_output_shutdown();
     if (recording) recording->Release();
     recomp_audio_output_shutdown();

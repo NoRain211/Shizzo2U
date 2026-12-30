@@ -23,7 +23,7 @@ static int fail_after = -1;
 static struct Allocation { uint32_t base, size; int live; } allocations[1024];
 static uint64_t now, wall;
 static int ready = 1, muted;
-static uint32_t output_calls, resets, last_reset, route_calls;
+static uint32_t initialize_calls, output_calls, resets, last_reset, route_calls;
 static int32_t slot_volumes[256];
 static uint32_t slot_submits[256];
 static float listener[6], route_dry[18], route_wet[6];
@@ -67,6 +67,7 @@ void recomp_dsound_require_device(uint32_t handle) { CHECK(handle == device && d
 void recomp_dsound_device_add_owner(void) { ++owners; }
 void recomp_dsound_device_release_owner(void) { CHECK(owners); if (!--owners) device = 0; }
 int recomp_audio_output_ready(void) { return ready; }
+void recomp_audio_output_initialize(void) { ++initialize_calls; }
 uint32_t recomp_audio_output_speakers(void) { return speakers; }
 int recomp_audio_output_enabled(void) { return ready && !muted; }
 void recomp_audio_output_reset_voice(uint32_t slot) { CHECK(slot < 256); ++resets; last_reset = slot; }
@@ -195,7 +196,9 @@ static void test_pcm_and_headroom(void)
     write16(DATA, 3000); CHECK(((int16_t *)(void *)output.pcm)[0] == 0);
     CHECK(CALL(0x3647ae, handle, (uint32_t)-2000) == 0);
     CHECK((int32_t)read32(settings + 0x1c) == -2600);
+    const uint32_t opens = initialize_calls;
     now = 20; recomp_dsound_buffers_pump(); CHECK(output.volume == -2600);
+    CHECK(initialize_calls == opens + 1u); /* DoWork retries a lost device */
     CHECK(CALL(0x3647ca, handle, 0) == 0 && (int32_t)read32(settings + 0x1c) == -2000);
     CHECK(CALL(0x3647ca, handle, 500) == 0 && (int32_t)read32(settings + 0x1c) == -2500);
     now = 30; recomp_dsound_buffers_pump(); CHECK(output.volume == -2500);

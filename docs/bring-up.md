@@ -281,8 +281,13 @@ the command line and can stop before an ending scene.
 public interior handle. Native caller/buffer ownership replaces the SDK's
 internal hardware voices while preserving visible reference results. The
 shared XAudio2 backend owns copied PCM storage. Explicit mute keeps timing
-available; host/device failures cannot report native readiness. Shutdown
-requires the COM initialization owner thread.
+available, and so does a device that is missing or lost: output goes silent
+while the guest's cursors, movies and netplay run on, and the owner thread
+tries to open it again every 2 seconds from DoWork, then restores the reverb
+and each voice's routing. Only a misused XAudio2 call, an invalid gain or
+shutdown ends readiness and stops the game. On macOS and Linux SDL3 also moves
+an open device to the new default by itself. Shutdown requires the COM
+initialization owner thread.
 
 The buffer adapter binds the 5849 descriptor and public handle layout to
 the independent cursor model, PCM/Xbox ADPCM decoding and native output.

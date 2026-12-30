@@ -2,6 +2,8 @@
 #include "audio_matrix_ramp.h"
 #include "audio_output.h"
 
+#include <SDL3/SDL.h>
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +15,8 @@
 #include <vector>
 
 extern "C" void recomp_audio_output_test_reset(void);
+extern "C" void recomp_audio_output_test_lose_device(void);
+extern "C" void recomp_audio_output_test_retry_now(void);
 extern "C" void recomp_audio_output_test_reverb_postmix(int channels, int freq, float *buffer, int bytes);
 
 static void check_fail(const char *expr, const char *file, int line)
@@ -217,6 +221,63 @@ int main()
     ramp.advance(240u);  // halfway: 0.75
     ramp.retarget(quiet, 480u);
     CHECK(std::fabs(ramp.atFrame(0u, 0u) - (0.75f - 0.25f / 480.0f)) < 1e-6f);
+
+    // No audio driver at start: the game stays ready and silent, and one retry
+    // per period opens the device once there is one.
+    recomp_audio_output_test_reset();
+    CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "missing", SDL_HINT_OVERRIDE));
+    const float wet_send[] = {0.5f, 0.0f, 0.0f, 0.5f};
+    const uint32_t stereo_bytes = static_cast<uint32_t>(pcm_stereo_16.size() * sizeof(int16_t));
+    const auto play = [&](uint32_t slot) {
+        recomp_audio_output_submit(slot, reinterpret_cast<const uint8_t *>(pcm_stereo_16.data()),
+            stereo_bytes, 48000, 2, 16, 0);
+    };
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    CHECK(!recomp_audio_output_set_voice_routing(4, 2, stereo_dry, wet_send));  // no reverb set yet
+    CHECK(recomp_audio_output_set_reverb(&hall));
+    CHECK(recomp_audio_output_set_voice_routing(4, 2, stereo_dry, wet_send));
+    for (int i = 0; i < 3; ++i) {
+        recomp_audio_output_test_retry_now();
+        play(4);
+        CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    }
+    CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    play(4);
+    CHECK(!recomp_audio_output_enabled());  // throttled
+    recomp_audio_output_test_retry_now();
+    std::thread([&] { play(4); }).join();
+    CHECK(!recomp_audio_output_enabled());  // only the owner thread opens
+    play(4);
+    CHECK(recomp_audio_output_enabled());
+    const auto reverb_sounds = [&] {
+        std::vector<float> block(480 * 2, 0.0f);
+        block[0] = block[1] = 1.0f;
+        bool sounds = false;
+        for (int i = 0; i < 20; ++i) {
+            recomp_audio_output_test_reverb_postmix(2, 48000, block.data(),
+                static_cast<int>(block.size() * sizeof(float)));
+            for (float &sample : block) { sounds |= sample != 0.0f; sample = 0.0f; }
+        }
+        return sounds;
+    };
+    CHECK(reverb_sounds());
+
+    // The device dies under open voices: calls succeed silently until it reopens.
+    recomp_audio_output_test_lose_device();
+    play(5);  // a new voice cannot bind to it
+    CHECK(recomp_audio_output_ready());
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    CHECK(recomp_audio_output_set_voice_routing(4, 2, wet_send, wet_send));
+    CHECK(recomp_audio_output_set_reverb(&hall));
+    play(4);
+    CHECK(!recomp_audio_output_enabled() && !reverb_sounds());
+    recomp_audio_output_test_retry_now();
+    play(4);
+    CHECK(recomp_audio_output_enabled() && reverb_sounds());
+    recomp_audio_output_shutdown();
+    CHECK(!recomp_audio_output_ready());
 
     // Reset attempted flag for muted lifecycle test
     recomp_audio_output_test_reset();

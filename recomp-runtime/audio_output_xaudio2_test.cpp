@@ -35,6 +35,7 @@ struct FakeSendDescriptor { UINT32 Flags; void *pOutputVoice; };
 struct FakeVoiceSends { UINT32 SendCount; FakeSendDescriptor *pSends; };
 static bool reverb_unavailable, submix_unavailable, parameters_unavailable;
 static bool sends_unavailable, matrix_unavailable;
+static HRESULT submit_error = S_OK, matrix_error = XAUDIO2_E_INVALID_CALL;
 static unsigned effect_create_calls, effect_balance, effect_parameter_calls;
 
 struct FakeEffect : IUnknown {
@@ -102,13 +103,14 @@ struct FakeSource {
     {
         ++matrix_calls;
         check(channels == format.nChannels && (outputs == 2 || outputs == 6) && destination);
-        if (matrix_unavailable) return XAUDIO2_E_INVALID_CALL;
+        if (matrix_unavailable) return matrix_error;
         matrices[destination] = std::vector<float>(values, values + channels * outputs);
         return S_OK;
     }
     HRESULT SubmitSourceBuffer(const XAUDIO2_BUFFER *buffer)
     {
         check(started && !destroyed);
+        if (FAILED(submit_error)) return submit_error;
         queued.push_back(*buffer);
         return S_OK;
     }
@@ -137,6 +139,7 @@ static bool reaped(const FakeSource *source)
 }
 
 static unsigned com_balance, create_calls, release_calls;
+static ULONGLONG fake_tick = 1000;
 static bool create_unavailable, master_unavailable;
 static const char *fake_gain, *fake_surround;
 static unsigned gain_reads, surround_reads;
@@ -267,6 +270,7 @@ static HRESULT fakeComInitialize(void *, DWORD flags)
     return S_OK;
 }
 
+static ULONGLONG fakeTick() { return fake_tick; }
 static void fakeComUninitialize() { check(com_balance == 1); --com_balance; }
 
 /* Track frees separately from XAudio2 so a premature release fails even when
@@ -333,6 +337,7 @@ void free(void *data)
 #define XAudio2CreateReverb fakeCreateReverb
 #define CoInitializeEx fakeComInitialize
 #define CoUninitialize fakeComUninitialize
+#define GetTickCount64 fakeTick
 #define std test_std
 #define recomp_audio_capture_attach fakeCaptureAttach
 #define recomp_audio_capture_save fakeCaptureSave
@@ -340,6 +345,7 @@ void free(void *data)
 #undef recomp_audio_capture_save
 #undef recomp_audio_capture_attach
 #undef std
+#undef GetTickCount64
 #undef CoUninitialize
 #undef CoInitializeEx
 #undef XAudio2Create
@@ -405,7 +411,9 @@ int main()
     const unsigned fail_surround_before = surround_reads;
     recomp_audio_output_initialize();
     recomp_audio_output_submit(0, pcm, sizeof pcm, 8000, 1, 16, 0);
-    check(!engine && create_calls == 1 && com_balance == 0 && !recomp_audio_output_ready());
+    /* A missing device no longer fails the game: it stays ready and silent. */
+    check(!engine && create_calls == 1 && com_balance == 0 && recomp_audio_output_ready() &&
+        !recomp_audio_output_enabled());
     check(recomp_audio_output_speakers() == 2 && surround_reads == fail_surround_before + 1);
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
@@ -420,7 +428,7 @@ int main()
     check(!engine && !master && !fake_engine.callback && !callback_registered &&
         create_calls == 2 && release_calls == 1 && com_balance == 0 &&
         fake_sources.empty() && allocations.empty() && submitted_buffers == 0 &&
-        !recomp_audio_output_ready());
+        recomp_audio_output_ready());
     recomp_audio_output_shutdown();
     recomp_audio_output_shutdown();
     check(release_calls == 1);
@@ -568,13 +576,14 @@ int main()
         source->queued.size() == kQueueSize && nonzero_buffers == nonzero_before + 1);
 
     fake_engine.callback->OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED);
+    /* Losing the device used to end readiness, which stopped the game. */
     check(engine && !allocations.empty() && !recomp_audio_output_enabled() &&
-        !recomp_audio_output_ready());
+        recomp_audio_output_ready());
     /* Another thread stops submitting but leaves COM teardown to the owner. */
     std::thread([&] { recomp_audio_output_submit(1, pcm, sizeof pcm, 8000, 1, 8, 0); }).join();
     check(engine && release_calls == 2 && com_balance == 1 &&
         submitted_buffers == submitted && !recomp_audio_output_enabled() &&
-        !recomp_audio_output_ready());
+        recomp_audio_output_ready());
     recomp_audio_output_submit(1, pcm, sizeof pcm, 8000, 1, 8, 0);
     check(!engine && allocations.empty() && submitted_buffers == submitted &&
         release_calls == 3 && com_balance == 0);
@@ -723,6 +732,88 @@ int main()
         recomp_audio_output_shutdown();
         *failure = false;
     }
+
+    /* Device loss: teardown, silence, throttled retries, then full recovery. */
+    attempted = summary_printed = false;
+    check(recomp_audio_output_set_reverb(&reverb_parameters) &&
+        recomp_audio_output_set_voice_routing(40, 1, mono_dry, mono_wet));
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    source = voices[40].source;
+    const auto lost_submitted = submitted_buffers;
+    const unsigned lost_creates = create_calls, lost_releases = release_calls;
+    fake_engine.callback->OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED);
+    RecompAudioReverb changed = reverb_parameters;
+    changed.decay_time = 2.5f;
+    check(recomp_audio_output_set_reverb(&changed) &&
+        recomp_audio_output_set_voice_routing(40, 1, silent, mono_wet) &&
+        recomp_audio_output_set_voice_routing(41, 2, stereo_dry, stereo_wet));
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    recomp_audio_output_reset_voice(41);
+    check(source->destroyed && !engine && !master && !reverb_voice && effect_balance == 0 &&
+        com_balance == 0 && allocations.empty() && release_calls == lost_releases + 1 &&
+        submitted_buffers == lost_submitted && recomp_audio_output_ready() &&
+        !recomp_audio_output_enabled());
+    check(!recomp_audio_output_set_reverb(&invalid) && !recomp_audio_output_set_reverb(nullptr) &&
+        !recomp_audio_output_set_voice_routing(40, 1, invalid_matrix, mono_wet));
+    fake_tick += kRetryMs - 1;
+    recomp_audio_output_initialize();
+    check(create_calls == lost_creates);
+    /* Each failing stage retries once per period and leaves nothing behind. */
+    bool *stages[] = {&create_unavailable, &master_unavailable, &reverb_unavailable,
+        &submix_unavailable, &parameters_unavailable};
+    unsigned attempts = 0;
+    fake_tick += 1;
+    for (bool *stage : stages) {
+        *stage = true;
+        for (int round = 0; round < 3; ++round) {
+            for (int frame = 0; frame < 10; ++frame)
+                recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+            check(create_calls == lost_creates + ++attempts && !engine && !reverb_voice &&
+                effect_balance == 0 && com_balance == 0 && allocations.empty() &&
+                recomp_audio_output_ready() && !recomp_audio_output_enabled());
+            fake_tick += kRetryMs;
+        }
+        *stage = false;
+    }
+    /* COM belongs to the owner thread, so no other thread reopens. */
+    std::thread([&] { recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0); }).join();
+    check(create_calls == lost_creates + attempts && !engine);
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    source = voices[40].source;
+    check(create_calls == lost_creates + attempts + 1 && recomp_audio_output_enabled() && com_balance == 1 &&
+        fake_engine.master.volume == 1.0f && submitted_buffers == lost_submitted + 1 &&
+        source && source->started && source->queued.size() == 2 &&
+        reverb_voice && fake_engine.submix.parameters.DecayTime == 2.5f &&
+        source->matrices[master] == std::vector<float>({0.0f, 0.0f}) &&
+        source->matrices[reverb_voice] == std::vector<float>({0.25f, 0.5f}));
+
+    /* A call that reports the loss before OnCriticalError does recovers too. */
+    submit_error = XAUDIO2_E_DEVICE_INVALIDATED;
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    submit_error = S_OK;
+    check(!engine && allocations.empty() && recomp_audio_output_ready());
+    fake_tick += kRetryMs;
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    check(recomp_audio_output_enabled() && voices[40].source);
+    matrix_unavailable = true;
+    matrix_error = XAUDIO2_E_DEVICE_INVALIDATED;
+    check(recomp_audio_output_set_voice_routing(40, 1, mono_dry, mono_wet) && !engine &&
+        recomp_audio_output_ready());
+    matrix_unavailable = false;
+    fake_tick += kRetryMs;
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    check(voices[40].source->matrices[master] == std::vector<float>({1.0f, 0.0f}));
+
+    /* Misuse of a healthy device still ends the output for good. */
+    submit_error = XAUDIO2_E_INVALID_CALL;
+    recomp_audio_output_submit(40, pcm, sizeof pcm, 8000, 1, 16, 0);
+    submit_error = S_OK;
+    const unsigned misuse_creates = create_calls;
+    fake_tick += kRetryMs;
+    recomp_audio_output_initialize();
+    check(!engine && !recomp_audio_output_ready() && create_calls == misuse_creates);
+    recomp_audio_output_shutdown();
+    check(com_balance == 0 && effect_balance == 0 && allocations.empty());
 
     /* Five point one: the master grows to six channels, source dry matrices
        and the stereo reverb return are explicit, and unrouted voices stay on
