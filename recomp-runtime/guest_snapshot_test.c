@@ -333,6 +333,37 @@ static int reset(void)
     return 0;
 }
 
+/* The shadow must equal RAM after every init and reset, though write watch lets
+   them copy only listed pages. */
+static int tracked_reset(void)
+{
+    bool write_watch = false;
+    uint8_t *ram = recomp_guest_ram_allocate(RAM_SIZE, &write_watch);
+    RecompGuestSnapshots s, other;
+    int result = 0;
+    if (ram == NULL) return fail("tracked reset", "allocate");
+    fill(ram, 1u, 1u);
+    if (!recomp_snapshots_init(&s, ram, RAM_SIZE, write_watch, 2u)) return fail("tracked reset", "init");
+    if (memcmp(s.shadow, ram, RAM_SIZE) != 0) result = fail("tracked reset", "shadow after init");
+    fill(ram, 2u, 2u);
+    if (!recomp_snapshots_save(&s)) result = fail("tracked reset", "save");
+    recomp_snapshots_pause(&s);
+    fill(ram, 2u, 3u); /* listed already */
+    fill(ram, 5u, 4u); /* first written between sessions */
+    recomp_snapshots_reset(&s);
+    if (memcmp(s.shadow, ram, RAM_SIZE) != 0) result = fail("tracked reset", "shadow after a reset");
+    /* Another snapshot restarts the block's tracking, so its list misses page 6. */
+    recomp_snapshots_pause(&s);
+    fill(ram, 6u, 5u);
+    if (!recomp_snapshots_init(&other, ram, RAM_SIZE, write_watch, 1u)) return fail("tracked reset", "other init");
+    recomp_snapshots_free(&other);
+    recomp_snapshots_reset(&s);
+    if (memcmp(s.shadow, ram, RAM_SIZE) != 0) result = fail("tracked reset", "shadow after another's tracking");
+    recomp_snapshots_free(&s);
+    recomp_guest_ram_free(ram);
+    return result;
+}
+
 /* Allocate, snapshot, undo and free twice over: a freed block's tracking must
    not leak into the next, and a failed or absent tracker only costs speed. */
 static int allocated(void)
@@ -751,6 +782,8 @@ int main(void)
 #ifndef _WIN32
     if (test_mprotect_chain() != 0) return 1;
 #endif
+    /* First: only a block whose write watch never restarted has all its writes listed. */
+    if (tracked_reset() != 0) return 1;
     if (hash_ranges() != 0 || reset() != 0 || allocated() != 0) return 1;
 #ifdef _WIN32
     if (failed_save_hash() != 0) return 1;

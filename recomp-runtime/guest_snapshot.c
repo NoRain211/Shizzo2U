@@ -453,10 +453,20 @@ void recomp_guest_ram_free(uint8_t *ram)
 #endif
 }
 
+#ifdef _WIN32
+/* The snapshots that last restarted write watch, NULL before the first restart.
+   The list belongs to the RAM block, so another's restart may have dropped
+   writes these never saw. */
+static const RecompGuestSnapshots *watch_owner;
+#endif
+
 static void reset_tracking(RecompGuestSnapshots *s)
 {
 #ifdef _WIN32
-    if (s->write_watch) ResetWriteWatch(s->ram, s->size);
+    if (s->write_watch) {
+        ResetWriteWatch(s->ram, s->size);
+        watch_owner = s;
+    }
 #else
     if (!s->write_watch) return;
     if (s->mprotect_watch) {
@@ -591,6 +601,27 @@ static void hash_stale(RecompGuestSnapshots *s, size_t page)
     if (s->hash_stale != NULL) s->hash_stale[page / 8u] |= (uint8_t)(1u << (page % 8u));
 }
 
+/* Makes the shadow equal RAM and starts tracking. When `owner` was the last to
+   restart write watch, only the pages it lists can differ: from the shadow a
+   finished session left, or, with NULL, from the zeroes a RAM block starts as.
+   Elsewhere tracking may have paused, so all of RAM is copied. */
+static void take_shadow(RecompGuestSnapshots *s, const RecompGuestSnapshots *owner)
+{
+    bool watched = false;
+    size_t written = 0u;
+#ifdef _WIN32
+    if (watch_owner == owner) written = candidates(s, &watched);
+#endif
+    /* Reset before copying: a write in between is only reported, never lost.
+       An init that armed mprotect has just reset. */
+    if (owner != NULL || !s->mprotect_armed) reset_tracking(s);
+    if (!watched) memcpy(s->shadow, s->ram, s->size);
+    for (size_t i = 0u; watched && i < written; ++i) {
+        const size_t offset = candidate_page(s, watched, i) * PAGE;
+        memcpy(s->shadow + offset, s->ram + offset, PAGE);
+    }
+}
+
 bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
     bool write_watch, size_t slot_count)
 {
@@ -625,7 +656,7 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
 #endif
     s->slot_count = slot_count;
     s->newest = slot_count - 1u;
-    s->shadow = malloc(size);
+    s->shadow = calloc(1u, size); /* zero, as RAM is where it was never written */
     s->records = calloc(slot_count, sizeof *s->records);
     s->restored = malloc((page_count + 7u) / 8u);
 #ifndef _WIN32
@@ -671,9 +702,7 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
         unlock_slots();
     }
 #endif
-    /* Reset before copying: a write in between is only reported, never lost. */
-    if (!s->mprotect_armed) reset_tracking(s);
-    memcpy(s->shadow, ram, size);
+    take_shadow(s, NULL);
     return true;
 }
 
@@ -916,9 +945,7 @@ void recomp_snapshots_reset(RecompGuestSnapshots *s)
     for (size_t i = 0u; i < s->slot_count; ++i) s->records[i].count = 0u;
     s->newest = s->slot_count - 1u;
     s->depth = 0u;
-    /* Reset before copying: a write in between is only reported, never lost. */
-    reset_tracking(s);
-    memcpy(s->shadow, s->ram, s->size);
+    take_shadow(s, s);
     /* The page hashes belong to the old shadow. */
     free(s->page_hashes);
     free(s->hash_stale);

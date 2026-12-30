@@ -41,7 +41,9 @@ The loader fills a scratch image that the runner then copies into the guest
 block. On Windows that block is allocated with `MEM_WRITE_WATCH`, which
 cannot be added later, so rollback snapshots (`guest_snapshot.c`,
 `docs/rollback-netcode.md`) can copy only the pages written since the last
-save.
+save. A boot's first session and each later one also take their first save
+point from that list instead of copying all of guest RAM; hosts without write
+watch copy it whole.
 
 Memory statistics report the arena's available pages and reusable allocation
 capacity, with image, pool, stack and virtual reservations accounted for.
