@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace {
 
@@ -95,6 +96,19 @@ unsigned long long dropped_buffers, underruns;
 unsigned long long reverb_updates, routing_updates;
 unsigned engine_glitches;
 
+/* DestroyVoice waits for the audio thread, for milliseconds at times, so a
+   reaper thread calls it with neither output_mutex nor the DirectSound lock
+   held. reap_mutex guards the list and is never held across an XAudio2 call. */
+struct RetiredVoice {
+    OutputVoice voice;
+    RetiredVoice *next;
+};
+SRWLOCK reap_mutex = SRWLOCK_INIT;
+CONDITION_VARIABLE reap_wake = CONDITION_VARIABLE_INIT;
+RetiredVoice *retired_voices;
+bool reaper_stopping;
+HANDLE reaper; /* under output_mutex */
+
 void destroyVoice(OutputVoice &voice)
 {
     /* DestroyVoice waits until XAudio2 no longer reads these buffers. */
@@ -103,9 +117,64 @@ void destroyVoice(OutputVoice &voice)
     voice = {};
 }
 
+DWORD WINAPI reapVoices(LPVOID)
+{
+    for (;;) {
+        AcquireSRWLockExclusive(&reap_mutex);
+        while (!retired_voices && !reaper_stopping)
+            SleepConditionVariableSRW(&reap_wake, &reap_mutex, INFINITE, 0);
+        RetiredVoice *list = retired_voices;
+        retired_voices = nullptr;
+        ReleaseSRWLockExclusive(&reap_mutex);
+        if (!list) return 0; /* stopping, and the list is drained */
+        while (list) {
+            RetiredVoice *next = list->next;
+            destroyVoice(list->voice);
+            delete list;
+            list = next;
+        }
+    }
+}
+
+/* Silences the voice now and leaves its destruction to the reaper. */
+void retireVoice(OutputVoice &voice)
+{
+    if (!voice.source) return;
+    RetiredVoice *retired = reaper ? new (std::nothrow) RetiredVoice{voice, nullptr} : nullptr;
+    if (!retired) {
+        destroyVoice(voice);
+        return;
+    }
+    voice.source->Stop(0);
+    voice = {};
+    {
+        ScopedSrwLock lock(reap_mutex);
+        retired->next = retired_voices;
+        retired_voices = retired;
+    }
+    WakeConditionVariable(&reap_wake);
+}
+
+/* Retired voices still send to the reverb and master voices, so this runs
+   before either is destroyed. */
+void joinReaper()
+{
+    if (!reaper) return;
+    {
+        ScopedSrwLock lock(reap_mutex);
+        reaper_stopping = true;
+    }
+    WakeConditionVariable(&reap_wake);
+    WaitForSingleObject(reaper, INFINITE);
+    CloseHandle(reaper);
+    reaper = nullptr;
+    reaper_stopping = false;
+}
+
 void releaseOutput()
 {
     engine_open.store(false, std::memory_order_release);
+    joinReaper();
     for (auto &voice : voices) destroyVoice(voice);
     if (reverb_voice) reverb_voice->DestroyVoice();
     reverb_voice = nullptr;
@@ -295,6 +364,11 @@ void initializeLocked()
         disableOutput("MasterSetVolume", error);
         return;
     }
+    /* Without the thread, voices are destroyed on the calling thread. */
+    reaper = CreateThread(nullptr, 0, reapVoices, nullptr, 0, nullptr);
+    /* As the pump thread: preempted inside DestroyVoice, it could hold up a
+       caller that needs the same XAudio2 lock. */
+    if (reaper) SetThreadPriority(reaper, THREAD_PRIORITY_HIGHEST);
     engine_open.store(true, std::memory_order_release);
     recomp_audio_capture_attach(master);
     std::fprintf(stderr,
@@ -364,7 +438,7 @@ extern "C" void recomp_audio_output_reset_voice(uint32_t slot)
     ScopedSrwLock lock(output_mutex);
     checkCriticalError();
     if (slot < kVoiceCount) {
-        destroyVoice(voices[slot]);
+        retireVoice(voices[slot]);
         routing[slot] = {};
         routing_reported[slot] = false;
         reported_nonzero[slot] = false;
@@ -508,7 +582,7 @@ extern "C" void recomp_audio_output_submit(
     }
     if (voice.source && (voice.sample_rate != sample_rate ||
         voice.channels != channels || voice.bits_per_sample != bits_per_sample)) {
-        destroyVoice(voice);
+        retireVoice(voice);
         reported_nonzero[slot] = false;
     }
     const uint32_t preroll_ms = recomp_audio_is_hit_voice_slot(slot) ? 0u : kPrerollMs;

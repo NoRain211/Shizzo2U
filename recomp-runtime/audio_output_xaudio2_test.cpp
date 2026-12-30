@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -52,9 +54,15 @@ static HRESULT fakeCreateReverb(IUnknown **out)
     return S_OK;
 }
 
+/* While closed, the reaper waits inside DestroyVoice as a busy XAudio2 makes it. */
+static std::atomic<bool> destroy_gate{true};
+static const DWORD main_thread = GetCurrentThreadId();
+
 struct FakeSource {
     WAVEFORMATEX format{};
-    bool destroyed = false;
+    std::atomic<bool> destroyed{false};
+    bool stopped = false;
+    DWORD destroy_thread = 0;
     bool started = false;
     float volume = 1.0f;
     float ratio = 1.0f;
@@ -64,7 +72,15 @@ struct FakeSource {
     std::map<void *, std::vector<float>> matrices;
     unsigned send_calls = 0, matrix_calls = 0, volume_calls = 0, ratio_calls = 0;
 
-    void DestroyVoice() { check(!destroyed); destroyed = true; queued.clear(); }
+    HRESULT Stop(UINT32 flags) { check(flags == 0 && !destroyed); stopped = true; return S_OK; }
+    void DestroyVoice()
+    {
+        check(!destroyed);
+        destroy_thread = GetCurrentThreadId();
+        while (destroy_thread != main_thread && !destroy_gate) Sleep(1);
+        queued.clear();
+        destroyed = true;
+    }
     HRESULT Start() { started = true; return S_OK; }
     void GetState(XAUDIO2_VOICE_STATE *state, UINT32 flags);
     HRESULT SetVolume(float gain) { ++volume_calls; volume = gain; return S_OK; }
@@ -101,6 +117,25 @@ struct FakeSource {
 static std::vector<FakeSource *> fake_sources;
 static FakeSource *current_source;
 static std::map<void *, FakeSource *> allocations;
+static std::mutex allocations_mutex; /* the reaper frees while the test submits */
+
+static bool holdsPcm(const FakeSource *source)
+{
+    std::lock_guard<std::mutex> lock(allocations_mutex);
+    for (const auto &allocation : allocations)
+        if (allocation.second == source) return true;
+    return false;
+}
+
+/* A replaced or reset voice is stopped at once, then destroyed off this thread. */
+static bool reaped(const FakeSource *source)
+{
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    while ((!source->destroyed || holdsPcm(source)) && GetTickCount64() < deadline) Sleep(1);
+    return source->destroyed && !holdsPcm(source) && source->stopped &&
+        source->destroy_thread != main_thread;
+}
+
 static unsigned com_balance, create_calls, release_calls;
 static bool create_unavailable, master_unavailable;
 static const char *fake_gain, *fake_surround;
@@ -247,6 +282,7 @@ using std::memset;
 using std::memory_order_acquire;
 using std::memory_order_relaxed;
 using std::memory_order_release;
+using std::nothrow;
 using std::pow;
 using std::strcmp;
 using std::strtod;
@@ -269,6 +305,7 @@ void *realloc(void *old, size_t size)
         check(buffer.pAudioData != old);
     void *data = std::realloc(old, size);
     if (data) {
+        std::lock_guard<std::mutex> lock(allocations_mutex);
         allocations.erase(old);
         allocations[data] = current_source;
     }
@@ -278,6 +315,7 @@ void *realloc(void *old, size_t size)
 void free(void *data)
 {
     if (!data) return;
+    std::lock_guard<std::mutex> lock(allocations_mutex);
     auto allocation = allocations.find(data);
     check(allocation != allocations.end() && allocation->second->destroyed);
     allocations.erase(allocation);
@@ -444,7 +482,7 @@ int main()
     check(underruns == 1 && source->queued.size() == 2 &&
         source->queued[0].AudioBytes == 800 && source->queued[1].AudioBytes == 8);
     recomp_audio_output_reset_voice(0);
-    check(source->destroyed && !voices[0].source && allocations.empty());
+    check(reaped(source) && !voices[0].source && allocations.empty());
 
     /* The pitch trim slows a short queue and speeds up a long one. */
     recomp_audio_output_submit(2, pcm, sizeof pcm, 8000, 1, 16, 0);
@@ -475,7 +513,7 @@ int main()
     check(nonzero_buffers == 2 && reported_nonzero[1]);
     source = voices[1].source;
     recomp_audio_output_submit(1, pcm, sizeof pcm, 16000, 2, 16, 0);
-    check(source->destroyed && voices[1].sample_rate == 16000 &&
+    check(reaped(source) && voices[1].sample_rate == 16000 &&
         voices[1].channels == 2 && voices[1].bits_per_sample == 16);
 
     auto submitted = submitted_buffers;
@@ -497,7 +535,7 @@ int main()
     const auto bytes_before = submitted_bytes;
     source = voices[1].source;
     recomp_audio_output_submit(1, float_bytes, sizeof float_pcm, 48000, 2, 32, -2000);
-    check(source->destroyed);
+    check(reaped(source));
     source = voices[1].source;
     check(source && source->format.wFormatTag == WAVE_FORMAT_IEEE_FLOAT &&
         source->format.wBitsPerSample == 32 && source->format.nBlockAlign == 8 &&
@@ -604,7 +642,7 @@ int main()
     check(source && source->matrices[master] == std::vector<float>(stereo_dry, stereo_dry + 4) &&
         source->matrices[reverb_voice] == std::vector<float>(stereo_wet, stereo_wet + 4));
     recomp_audio_output_submit(11, pcm, sizeof pcm, 16000, 2, 16, 0);
-    check(source->destroyed && voices[11].source && routing[11].channels == 2 &&
+    check(reaped(source) && voices[11].source && routing[11].channels == 2 &&
         voices[11].source->matrices[reverb_voice] == std::vector<float>(stereo_wet, stereo_wet + 4));
     recomp_audio_output_reset_voice(11);
     check(!routing[11].channels);
@@ -620,7 +658,7 @@ int main()
     check(recomp_audio_output_set_voice_routing(12, 2, stereo_dry, stereo_wet) &&
         source->matrix_calls == stale_matrix_calls);
     recomp_audio_output_submit(12, pcm, sizeof pcm, 48000, 2, 16, 0);
-    check(source->destroyed && voices[12].source->format.nChannels == 2 &&
+    check(reaped(source) && voices[12].source->format.nChannels == 2 &&
         voices[12].source->matrices[reverb_voice] ==
             std::vector<float>(stereo_wet, stereo_wet + 4));
     recomp_audio_output_reset_voice(12);
@@ -632,6 +670,39 @@ int main()
         effect_parameter_calls == 2);
     recomp_audio_output_shutdown();
     check(!reverb_voice && effect_balance == 0 && !engine && allocations.empty());
+
+    /* A slow DestroyVoice holds up neither the resetting thread nor another
+       one submitting, and its PCM stays allocated until it returns. */
+    attempted = summary_printed = false;
+    critical_error = S_OK;
+    check(recomp_audio_output_set_reverb(&reverb_parameters));
+    destroy_gate = false;
+    recomp_audio_output_submit(5, pcm, sizeof pcm, 8000, 1, 16, 0);
+    source = voices[5].source;
+    recomp_audio_output_reset_voice(5);
+    check(source->stopped && !source->destroyed && holdsPcm(source) && !voices[5].source);
+    recomp_audio_output_submit(5, pcm, sizeof pcm, 8000, 1, 16, 0);
+    FakeSource *replaced = voices[5].source;
+    check(replaced && replaced != source && replaced->queued.size() == 2);
+    std::thread([&] { recomp_audio_output_submit(5, pcm, sizeof pcm, 16000, 1, 16, 0); }).join();
+    check(replaced->stopped && !replaced->destroyed && holdsPcm(replaced) &&
+        voices[5].sample_rate == 16000 && recomp_audio_output_ready());
+    /* Shutdown waits for both: the fake reverb and master voices check that
+       every source is destroyed before them. */
+    std::thread opener([] { Sleep(20); destroy_gate = true; });
+    recomp_audio_output_shutdown();
+    opener.join();
+    check(reaped(source) && reaped(replaced) && !engine && !reaper && !retired_voices &&
+        allocations.empty() && effect_balance == 0);
+    for (int cycle = 0; cycle < 50; ++cycle) {
+        attempted = summary_printed = false;
+        check(recomp_audio_output_set_reverb(&reverb_parameters));
+        for (uint32_t slot = 0; slot < 16; ++slot)
+            recomp_audio_output_submit(slot, pcm, sizeof pcm, 8000, 1, 16, 0);
+        for (uint32_t slot = 0; slot < 12; ++slot) recomp_audio_output_reset_voice(slot);
+        recomp_audio_output_shutdown();
+        check(!engine && !reaper && allocations.empty() && effect_balance == 0);
+    }
 
     /* Creation, parameter and routing failures never advertise a healthy host. */
     bool *failures[] = {&reverb_unavailable, &submix_unavailable,

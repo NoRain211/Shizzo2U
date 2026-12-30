@@ -59,6 +59,7 @@ uint8_t *recomp_memory(uint32_t address, size_t size)
     return (uint8_t *)memory + offset;
 }
 uint32_t *recomp_memory_u32_checked(uint32_t address) { return (uint32_t *)(void *)recomp_memory(address, 4); }
+void recomp_test_dsound_set_pump_running(bool running);
 uint64_t recomp_test_dsound_now_ms(void) { return now; }
 uint64_t recomp_test_dsound_wall_ms(void) { return wall; }
 uint32_t recomp_dsound_current_device(void) { return device; }
@@ -1062,12 +1063,78 @@ static void test_state_restore_coverage(void)
     free(saved);
 }
 
+/* Beside a running pump thread, DoWork leaves spans under 10 ms to it. Calls on
+   a buffer stay exact, and so does every call on the frame-locked clock, whose
+   state must not depend on the host's threads. */
+static void test_pump_thread_batching(void)
+{
+    fixture(1, 1, 0);
+    uint32_t h = create();
+    CHECK(CALL(0x365793, h, DATA, 400) == 0 && CALL(0x364802, h, 0, 0, 1) == 0);
+    recomp_test_dsound_set_pump_running(true);
+    now = 9; recomp_dsound_buffers_pump(); CHECK(output_calls == 0u);
+    now = 10; recomp_dsound_buffers_pump(); CHECK(output_calls == 1u && output.bytes == 20u);
+    now = 13; recomp_dsound_buffers_pump(); CHECK(output_calls == 1u);
+    CHECK(CALL(0x364882, h, OUTPUT) == 0 && output_calls == 2u && output.bytes == 6u);
+    recomp_test_dsound_set_pump_running(false);
+    now = 14; recomp_dsound_buffers_pump(); CHECK(output_calls == 3u && output.bytes == 2u);
+
+    const size_t size = recomp_dsound_buffer_state_size();
+    uint8_t *start = malloc(size), *alone = malloc(size), *beside = malloc(size);
+    CHECK(start && alone && beside);
+    recomp_dsound_buffer_set_frame_clock(true);
+    recomp_dsound_buffer_state_save(start);
+    now = 17; recomp_dsound_buffers_pump(); recomp_dsound_buffer_state_save(alone);
+    recomp_dsound_buffer_state_restore(start);
+    recomp_test_dsound_set_pump_running(true);
+    recomp_dsound_buffers_pump(); recomp_dsound_buffer_state_save(beside);
+    CHECK(recomp_dsound_buffer_state_equal(alone, beside, size) &&
+        !recomp_dsound_buffer_state_equal(start, beside, size));
+    recomp_test_dsound_set_pump_running(false);
+    recomp_dsound_buffer_set_frame_clock(false);
+    free(start); free(alone); free(beside);
+    CHECK(CALL(0x363641, h) == 0);
+}
+
+/* A silent 3D voice keeps its guest terms current but reaches the host only at Play. */
+static void test_silent_3d_routing(void)
+{
+    const size_t size = recomp_dsound_buffer_state_size();
+    uint8_t *before = malloc(size), *after = malloc(size);
+    CHECK(before && after);
+    memset(listener, 0, sizeof listener);
+    fixture(1, 1, 0); write32(DESC + 4, 0x40010);
+    CHECK(CALL(0x365fbc, DEVICE, DESC, OUTPUT, 0) == 0);
+    uint32_t h = read32(OUTPUT);
+    CHECK(CALL(0x365793, h, DATA, 400) == 0 && CALL(0x36517d, h, fbits(1), 1) == 0);
+    CHECK(CALL(0x3651a1, h, fbits(1), 0, 0, 0) == 0);
+    recomp_dsound_buffer_state_save(before);
+    uint32_t routes = route_calls;
+    listener[0] = -9; recomp_dsound_buffers_refresh_3d();
+    recomp_dsound_buffer_state_save(after);
+    CHECK(route_calls == routes && !recomp_dsound_buffer_state_equal(before, after, size));
+    CHECK(CALL(0x3651a1, h, fbits(1), 0, 0, 1) == 0);
+    recomp_dsound_buffers_flush_dirty_3d();
+    CHECK(route_calls == routes);
+    /* Ten units away is -20 dB, as in test_3d. */
+    CHECK(CALL(0x364802, h, 0, 0, 0) == 0);
+    CHECK(route_calls == routes + 1u && near(route_dry[0], .2f));
+    listener[0] = 0; recomp_dsound_buffers_refresh_3d();
+    CHECK(route_calls == routes + 2u && near(route_dry[0], 2.f));
+    /* The refresh that plays a one-shot's last span still routes it; later ones do not. */
+    now = 250; recomp_dsound_buffers_refresh_3d(); CHECK(route_calls == routes + 3u);
+    recomp_dsound_buffers_refresh_3d(); CHECK(route_calls == routes + 3u);
+    CHECK(CALL(0x363641, h) == 0);
+    free(before); free(after);
+}
+
 int main(void)
 {
     test_pcm_and_headroom(); test_ownership_and_lock(); test_clock_and_loop();
     test_adpcm(); test_validation_and_guards(); test_capacity_and_owner(); test_3d();
     test_hidden_frames(); test_real_clock_output(); test_rollback_voice_reconcile();
     test_music_mute(); test_state_restore_coverage();
+    test_pump_thread_batching(); test_silent_3d_routing();
     recomp_dsound_buffers_reset(); CHECK(allocated == freed);
     puts("PASS 5849 buffer RAM layout, PCM/ADPCM output, headroom, clocks, locks, aliases, ownership, 3D voices and guards");
     return 0;

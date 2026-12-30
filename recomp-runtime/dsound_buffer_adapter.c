@@ -143,12 +143,17 @@ void recomp_dsound_output_lock(void) { pthread_mutex_lock(&output_lock); output_
 void recomp_dsound_output_unlock(void) { output_held = false; pthread_mutex_unlock(&output_lock); }
 static void pump_wake(void) { if (pump_cond_ready) pthread_cond_broadcast(&pump_cond); }
 #endif
-/* Both are read and written only under the output lock. */
+/* All are read and written only under the output lock. */
 static bool pump_stopping;
 /* A failure seen by the pump thread, raised on the game thread's next DoWork. */
 static const char *pump_failure;
 /* When the game thread last pumped; looping rings play at most 100 ms past it. */
 static uint64_t game_pump_ms;
+/* A failed start retries at the next buffer. */
+static bool pump_started;
+#ifdef RECOMP_DSOUND_TEST_CLOCK
+void recomp_test_dsound_set_pump_running(bool running) { pump_started = running; pump_stopping = false; }
+#endif
 
 /* Rollback copies every buffer, and muting covers a re-simulated frame; both
    take the output lock so the pump thread never sees half a restore. */
@@ -548,6 +553,16 @@ static void apply_routing(Buffer *buffer)
     }
 }
 
+/* A silent 3D voice keeps only its guest terms current, which rollback saves;
+   Play routes it in reset_output. Whether it plays is read first, as update_3d
+   can pump a one-shot's last span, which still needs its route. */
+static void refresh_voice(Buffer *buffer)
+{
+    const bool audible = !buffer->is3d || mask_test(playing_mask, (uint32_t)(buffer - buffers));
+    update_3d(buffer);
+    if (audible) apply_routing(buffer);
+}
+
 static void refresh_routing(bool only_3d)
 {
     recomp_dsound_output_lock();
@@ -560,8 +575,7 @@ static void refresh_routing(bool only_3d)
             Buffer *buffer = &buffers[slot];
             if (only_3d && !buffer->is3d) continue;
             set_dirty_3d(buffer, false);
-            update_3d(buffer);
-            apply_routing(buffer);
+            refresh_voice(buffer);
         }
     }
     recomp_dsound_output_unlock();
@@ -593,8 +607,7 @@ void recomp_dsound_buffers_flush_dirty_3d(void)
                 continue;
             }
             set_dirty_3d(buffer, false);
-            update_3d(buffer);
-            apply_routing(buffer);
+            refresh_voice(buffer);
         }
     }
     recomp_dsound_output_unlock();
@@ -951,14 +964,18 @@ static void update_3d(Buffer *buffer)
 
 static void pump_playing_locked(uint64_t now, uint64_t wall, bool background)
 {
+    /* The pump thread already feeds these voices, so DoWork leaves it spans under
+       10 ms. On the frame-locked clock every call moves the guest's cursor, and
+       heard_span batches output itself. */
+    const bool batch = !background && !frame_clock && pump_started && !pump_stopping;
     for (uint32_t w = 0u; w < 4u; ++w) {
         uint64_t bits = playing_mask[w];
         while (bits) {
             const uint32_t bit = ctz64(bits);
             bits &= bits - 1u;
             const uint32_t i = (w << 6) | bit;
-            if (mask_test(active_mask, i)) pump(&buffers[i], now, wall, background);
-            else mask_clear(playing_mask, i);
+            if (!mask_test(active_mask, i)) mask_clear(playing_mask, i);
+            else if (!batch || now >= buffers[i].model.last_ms + 10u) pump(&buffers[i], now, wall, background);
         }
     }
 }
@@ -977,8 +994,6 @@ void recomp_dsound_buffers_pump(void)
 }
 
 #ifndef RECOMP_DSOUND_TEST_CLOCK
-static bool pump_started; /* under the output lock; a failed start retries at the next buffer */
-
 #ifdef _WIN32
 static DWORD WINAPI pump_thread(LPVOID unused)
 {
