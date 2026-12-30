@@ -433,9 +433,9 @@ int main(int argc, char **argv)
         return 1;
     }
     xbe = &parsed;
-    guestRam = recomp_guest_ram_allocate(RECOMP_XBOX_RAM_SIZE, &guestRamWriteWatch);
+    guestRam = recomp_guest_window_allocate(RECOMP_XBOX_RAM_SIZE, &guestRamWriteWatch);
     if (guestRam == nullptr) {
-        std::cerr << "recomp runner: guest RAM allocation failed\n";
+        std::cerr << "recomp runner: guest RAM allocation at 0x" << std::hex << XBOX_RAM_HOST_BASE << " failed\n";
         return 1;
     }
     if (!loadImage()) return 1;

@@ -26,6 +26,18 @@ overwrite PCR. Heap and contiguous allocations grow toward each other and
 reject overlap. The loader checks sections, source digests, stack/TLS bounds
 and reserved ranges before running code.
 
+The runners place guest RAM at one host address (`XBOX_RAM_HOST_BASE` in
+`xbox_memory_layout.h`), so lifted game code reaches it with a 28-bit mask and
+no call or range check. The mask folds the cached and physical aliases onto
+RAM. An address past stage scratch faults, and `host_diagnostics.cpp` turns
+that into the usual `memory:0x...` stop with its high bits cleared; one whose
+low 28 bits land in RAM, such as `0x10001000`, reads RAM instead of stopping.
+A host that already uses the range cannot start the game. Chunks from the
+first one that names a device register (the SDK sections, which follow the
+game's `.text`) keep every check, because only `recomp_memory()` reaches the
+APU and OHCI models. Configure with `-DRECOMP_CHECKED_MEMORY=ON` to check
+every access, for a bad guest pointer or `RECOMP_WATCH=<hex address>`.
+
 Guest RAM is 128 MB, as on a development kit, but the game sees only the
 retail 64 MB: its allocators stop below `0x04000000` and memory statistics
 report 64 MB in total. The upper 64 MB (`XBOX_MOD_RAM_BASE`) belongs to the
@@ -1235,11 +1247,11 @@ that `tag_stage.c` handles:
   if a fighter falls to a two-slot partner stage (`0/3`, `1/26`, `8/33`,
   `12/13`, `15/16`, `21/30`). For Tag and Team Battle on any stage with a
   partner marker (`0x695978[stage] != 0xff`), `0xc5d40` returns a dedicated
-  6 MiB host region at `XBOX_STAGE_SCRATCH_BASE` (`0x08000000`, registered in
-  `runner.cpp` alongside guest RAM without disabling `recomp_fast_ram` in
-  `runtime.c`). `d3d_texture_model.c`, `d3d8_resource_adapter.c` and
-  `d3d8_draw_adapter.c` preserve and bounds-check textures/palettes in that
-  range so banks 8 and 9 render from it directly.
+  6 MiB host region at `XBOX_STAGE_SCRATCH_BASE` (`0x08000000`, right after
+  guest RAM in the runner's fixed host window and registered in `runner.cpp`
+  without disabling `recomp_fast_ram` in `runtime.c`). `d3d_texture_model.c`,
+  `d3d8_resource_adapter.c` and `d3d8_draw_adapter.c` preserve and bounds-check
+  textures/palettes in that range so banks 8 and 9 render from it directly.
 - **Tag-in entry fallback (`0x10bc40`).** The five retail Tag stages
   (`9`, `51`, `54`, `55`, `56`) keep their authored jump-in points in `0x6ad790`.
   Other stages use the game's nearest wall. If no wall is found or its

@@ -1,4 +1,5 @@
 #include "host_diagnostics.h"
+#include "runtime.h"
 
 #include <chrono>
 #include <cstdio>
@@ -87,6 +88,7 @@ LONG CALLBACK reportUnhandledException(EXCEPTION_POINTERS *info)
         static_cast<unsigned long>(record->ExceptionCode), record->ExceptionAddress,
         name, offset, static_cast<unsigned long>(GetCurrentThreadId()), access);
     std::fflush(stderr);
+    if (access[0] != '\0') recomp_stop_at_window_fault(record->ExceptionInformation[1]);
     /* A pad keeps its last rumble after the process dies. Another thread, with a
        bound, so a lock the crash left held cannot hang the exit. */
     if (HANDLE thread = CreateThread(nullptr, 0u, stopVibration, nullptr, 0u, nullptr)) {
@@ -96,11 +98,21 @@ LONG CALLBACK reportUnhandledException(EXCEPTION_POINTERS *info)
     return EXCEPTION_EXECUTE_HANDLER;
 }
 }
+#else
+#include <csignal>
+
+namespace {
+/* Generated code reaches undeclared guest addresses as faults in the RAM
+   window. Anything else returns to the default action and faults again. */
+void reportFault(int signal, siginfo_t *info, void *)
+{
+    recomp_stop_at_window_fault(reinterpret_cast<std::uintptr_t>(info->si_addr));
+    std::signal(signal, SIG_DFL);
+}
+}
 #endif
 
 #if defined(_MSC_VER) && defined(_DEBUG)
-
-#include "runtime.h"
 
 #include <crtdbg.h>
 #include <dbghelp.h>
@@ -275,6 +287,13 @@ void recomp_install_host_diagnostics(void)
     bufferStderr();
 #ifdef _WIN32
     SetUnhandledExceptionFilter(reportUnhandledException);
+#else
+    struct sigaction action = {};
+    action.sa_sigaction = reportFault;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGSEGV, &action, nullptr);
+    sigaction(SIGBUS, &action, nullptr);
 #endif
 }
 

@@ -533,7 +533,7 @@ static inline uint32_t RC_ROT(uint32_t value, unsigned count, int *cf,
     recomp_packed_store((uint32_t)(address), &(reg).f[2], 8u)
 
 /* Guest RAM inline, as the scalar accessors do; everything else translated. */
-static inline void recomp_packed_load(void *destination, uint32_t source, size_t size)
+static RECOMP_ACCESSOR_INLINE void recomp_packed_load(void *destination, uint32_t source, size_t size)
 {
     const uint8_t *memory = recomp_memory_ram(source, size);
 
@@ -541,7 +541,7 @@ static inline void recomp_packed_load(void *destination, uint32_t source, size_t
     else recomp_guest_load(destination, source, size);
 }
 
-static inline void recomp_packed_store(uint32_t destination, const void *source, size_t size)
+static RECOMP_ACCESSOR_INLINE void recomp_packed_store(uint32_t destination, const void *source, size_t size)
 {
     uint8_t *memory = recomp_memory_ram(destination, size);
 
@@ -549,7 +549,7 @@ static inline void recomp_packed_store(uint32_t destination, const void *source,
     else recomp_guest_store(destination, source, size);
 }
 
-static inline RecompXmm recomp_xmm_mem(uint32_t address)
+static RECOMP_ACCESSOR_INLINE RecompXmm recomp_xmm_mem(uint32_t address)
 {
     RecompXmm value;
 
@@ -1125,7 +1125,7 @@ static inline float recomp_rsqrtss(float x)
 #define mm6 recomp_runtime.mmx[6]
 #define mm7 recomp_runtime.mmx[7]
 
-static inline RecompMmx MMX_MEM(uint32_t address)
+static RECOMP_ACCESSOR_INLINE RecompMmx MMX_MEM(uint32_t address)
 {
     RecompMmx value;
 

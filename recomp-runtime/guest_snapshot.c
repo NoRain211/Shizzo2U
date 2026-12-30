@@ -9,6 +9,7 @@
 #endif
 
 #include "guest_snapshot.h"
+#include "xbox_memory_layout.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,7 @@ enum {
 typedef struct RamSlot {
     uint8_t *base;
     size_t size;
+    size_t reserved;               /* what free unmaps: size, or the whole host window */
     int uffd;                      /* >= 0 for Linux userfaultfd async WP, else -1 */
     bool mprotect_capable;
     size_t host_page;
@@ -362,11 +364,17 @@ static int open_tracking(uint8_t *ram, size_t size)
 #endif
 
 
-uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
+/* `size` bytes anywhere, or at `window` with `reserved` bytes of address space. */
+static uint8_t *allocate(void *window, size_t reserved, size_t size, bool *write_watch)
 {
 #ifdef _WIN32
     *write_watch = true;
-    return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    void *block = VirtualAlloc(window, reserved, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+    if (block != NULL && VirtualAlloc(block, size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
+        VirtualFree(block, 0u, MEM_RELEASE);
+        block = NULL;
+    }
+    return block;
 #else
     *write_watch = false;
     if (size == 0u) return NULL;
@@ -376,7 +384,14 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         if (ram_slots[i].base == NULL) slot = i;
     }
     if (slot >= 0) {
-        void *block = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        /* Without MAP_FIXED the address is a hint, so nothing in use is replaced. */
+        void *block = mmap(window, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (block != MAP_FAILED && ((window != NULL && block != window) ||
+                mmap(block, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) ==
+                    MAP_FAILED)) {
+            munmap(block, reserved);
+            block = MAP_FAILED;
+        }
         if (block == MAP_FAILED) {
             unlock_slots();
             return NULL;
@@ -399,6 +414,7 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         }
         ram_slots[slot].base = block;
         ram_slots[slot].size = size;
+        ram_slots[slot].reserved = reserved;
         ram_slots[slot].uffd = uffd;
         ram_slots[slot].mprotect_capable = mprotect_ok;
         ram_slots[slot].host_page = host_page;
@@ -411,8 +427,18 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         return block;
     }
     unlock_slots();
-    return calloc(size, 1u);
+    return window == NULL ? calloc(size, 1u) : NULL;
 #endif
+}
+
+uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
+{
+    return allocate(NULL, size, size, write_watch);
+}
+
+uint8_t *recomp_guest_window_allocate(size_t size, bool *write_watch)
+{
+    return allocate((void *)(uintptr_t)XBOX_RAM_HOST_BASE, XBOX_RAM_HOST_WINDOW, size, write_watch);
 }
 
 void recomp_guest_ram_free(uint8_t *ram)
@@ -429,7 +455,7 @@ void recomp_guest_ram_free(uint8_t *ram)
         free(ram_slots[slot].page_state);
         free(ram_slots[slot].dirty_pages);
         if (ram_slots[slot].uffd >= 0) close(ram_slots[slot].uffd);
-        const size_t size = ram_slots[slot].size;
+        const size_t reserved = ram_slots[slot].reserved;
         /* Leave slot_base, active_base (already 0) and in_handler untouched: a fault on
            another slot can still finish its slot_base recheck and balance in_handler. */
         ram_slots[slot].base = NULL;
@@ -445,7 +471,7 @@ void recomp_guest_ram_free(uint8_t *ram)
         atomic_store_explicit(&ram_slots[slot].dirty_count, 0u, memory_order_relaxed);
         atomic_store_explicit(&ram_slots[slot].overflow, 0, memory_order_relaxed);
         unlock_slots();
-        munmap(ram, size);
+        munmap(ram, reserved);
         return;
     }
     unlock_slots();

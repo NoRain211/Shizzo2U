@@ -381,6 +381,12 @@ if(NOT MSVC)
         $<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv>)
 endif()
 
+# Generated code normally addresses guest RAM directly (runtime.h).
+option(RECOMP_CHECKED_MEMORY "Check every guest access in generated code; RECOMP_WATCH needs it" OFF)
+if(RECOMP_CHECKED_MEMORY)
+    add_compile_definitions(RECOMP_CHECKED_MEMORY)
+endif()
+
 # Same upstream SMAA revision as DOA3; keep its license with the source. Both
 # presenters compile SMAA.hlsl: D3DCompile on Windows, shaderc elsewhere.
 if(POLICY CMP0135)
@@ -1278,6 +1284,12 @@ endif()
         flag_macro_test.c sse_semantics_test.c)
     target_link_libraries(recomp_kernel_test PRIVATE recomp_kernel)
     add_test(NAME recomp-runtime-kernel COMMAND recomp_kernel_test)
+    if(NOT RECOMP_CHECKED_MEMORY)
+        add_executable(recomp_fixed_ram_test fixed_ram_test.c host_diagnostics.cpp)
+        target_compile_definitions(recomp_fixed_ram_test PRIVATE RECOMP_FIXED_RAM)
+        target_link_libraries(recomp_fixed_ram_test PRIVATE recomp_kernel)
+        add_test(NAME recomp-runtime-fixed-ram COMMAND recomp_fixed_ram_test)
+    endif()
     add_executable(recomp_kernel_scheduler_test kernel_scheduler_test.c d3d_vblank.cpp)
     add_executable(recomp_fiber_adapter_test fiber_adapter_test.c)
     target_link_libraries(recomp_fiber_adapter_test PRIVATE recomp_kernel)
@@ -1371,6 +1383,7 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     endif()
     set(_program_sources)
     set(_references)
+    set(_first_device_chunk "")
     foreach(_name IN LISTS _program_names)
         set(_path "${_program_dir}/${_name}")
         # A hard link keeps a second copy of the program out of the install and carries its
@@ -1406,6 +1419,11 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
             if(_source_text MATCHES "\n[ \t]+uint32_t ebp;[ \r]*\n")
                 message(FATAL_ERROR "Authenticated program has an uninitialized EBP prologue")
             endif()
+            # NV2A, APU, AC97, OHCI and NVNET registers as addresses, not AND masks or flag tags.
+            if(NOT _first_device_chunk AND
+                    _source_text MATCHES "(\\(|[^k] = )0xF(D[0-8]|E8[0-7]|EC0|ED0|EF0)[0-9A-F]+u")
+                set(_first_device_chunk "${_name}")
+            endif()
             string(REGEX MATCHALL "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)[ \t\r\n]*\\{" _matches "${_source_text}")
             foreach(_match IN LISTS _matches)
                 string(REGEX MATCH "sub_[0-9A-Fa-f]+" _symbol "${_match}")
@@ -1418,7 +1436,8 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     endforeach()
     if(_scan)
         list(REMOVE_DUPLICATES _references)
-        file(WRITE "${_missing_source}" "#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
+        file(WRITE "${_missing_source}"
+            "/* checked from ${_first_device_chunk} */\n#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
         set(_missing_count 0)
         foreach(_symbol IN LISTS _references)
             if(NOT DEFINED _def_${_symbol})
@@ -1433,6 +1452,18 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     else()
         message(STATUS "Reused the fail-loud stubs for ${_arg_target}")
     endif()
+    # Chunks follow guest addresses and the SDK sections follow the game's .text, so every
+    # chunk from the first with a device register on is SDK code that may reach the device models.
+    file(STRINGS "${_missing_source}" _first_device_chunk REGEX "^/\\* checked from " LIMIT_COUNT 1)
+    string(REGEX REPLACE "^/\\* checked from (.*) \\*/$" "\\1" _first_device_chunk "${_first_device_chunk}")
+    # The precompiled header holds the direct accessors, so checked chunks go without it.
+    foreach(_src IN LISTS _program_sources)
+        get_filename_component(_name "${_src}" NAME)
+        if(_first_device_chunk AND NOT _name STRLESS _first_device_chunk)
+            set_source_files_properties("${_src}" PROPERTIES
+                SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS RECOMP_CHECKED_MEMORY)
+        endif()
+    endforeach()
     # Schedule the largest generated chunks first so Ninja doesn't leave a single heavy
     # chunk as a tail straggler on 8-core (Steam Deck) or 16-core builds.
     set(_sized_program_sources)
@@ -1471,7 +1502,8 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     target_precompile_headers(${_arg_target} PRIVATE "${_program_pch}")
     set_source_files_properties("${_missing_source}" "${_derived_dir}/recomp_dispatch.c"
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    target_compile_definitions(${_arg_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
+    target_compile_definitions(${_arg_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH
+        RECOMP_FIXED_RAM)
     if(MSVC)
         # /MP compiles the large generated chunks side by side inside one project.
         target_compile_options(${_arg_target} PRIVATE /we4013 /MP)
