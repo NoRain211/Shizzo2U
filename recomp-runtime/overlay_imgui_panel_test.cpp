@@ -125,6 +125,10 @@ int main()
         state.font_panel != nullptr && state.font_body != nullptr &&
         state.font_header != nullptr && state.font_small != nullptr);
 
+#ifdef RECOMP_HAS_ROBOTO_FONT
+    expect("the font has a glyph for a dash", state.font_panel->FindGlyphNoFallback(0x2014) != nullptr);
+#endif
+
     RecompOverlayText empty_text{};
     recomp_overlay_clear(&empty_text);
     recomp_overlay_hud_set_hidden(false);
@@ -394,6 +398,25 @@ int main()
     ImDrawData *dd_hidden = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("photo mode hide draws nothing", dd_hidden == nullptr);
+    /* The screenshot toast and the netplay notice still show there. */
+    const auto drawnVertices = [&](const RecompOverlayText &text) {
+        const ImDrawData *dd = recomp_overlay_imgui_render(state, 1280u, 720u, 4.0f / 3.0f, &text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        for (int i = 0; dd != nullptr && i < dd->CmdListsCount; ++i)
+            for (const ImDrawVert &v : dd->CmdLists[i]->VtxBuffer)
+                expect("messages stay inside the picture", v.pos.x >= 160.0f && v.pos.x <= 1120.0f &&
+                    v.pos.y >= 0.0f && v.pos.y <= 720.0f);
+        return dd != nullptr ? dd->TotalVtxCount : 0;
+    };
+    expect("no overlay content without a message", !recomp_overlay_imgui_has_content(&empty_text));
+    recomp_overlay_hud_show_toast("Screenshot saved");
+    expect("a toast is overlay content", recomp_overlay_imgui_has_content(&empty_text));
+    const int toast_vertices = drawnVertices(empty_text);
+    expect("the toast draws in photo mode", toast_vertices > 0);
+    recomp_overlay_hud_publish_notice("WAITING FOR OPPONENT", "ENDING THE SESSION IN 14 S");
+    expect("the netplay notice draws", drawnVertices(empty_text) > toast_vertices);
+    recomp_overlay_hud_publish_notice(nullptr, nullptr);
+    recomp_overlay_hud_show_toast_at("", -1e9); /* over long ago */
     recomp_overlay_hud_set_hidden(false);
 
     /* Free camera modal text suppresses fight HUDs so hint never overlaps Skill Info.

@@ -149,5 +149,30 @@ int main(void)
     recomp_overlay_hud_publish_stage_variant(NULL);
     expect("clearing stage variant hides overlay", !recomp_overlay_hud_any_visible());
 
+    /* The netplay notice and the toast show whether or not the HUDs are hidden. */
+    RecompOverlayMessages messages;
+    recomp_overlay_hud_set_hidden(true);
+    expect("no message at first", !recomp_overlay_hud_take_messages_at(&messages, 1000.0));
+    recomp_overlay_hud_publish_notice_at("WAITING FOR OPPONENT", "ENDING THE SESSION IN 9 S", 1000.0);
+    expect("notice round-trips while hidden", recomp_overlay_hud_take_messages_at(&messages, 1100.0) &&
+        messages.notice.visible && !messages.toast.visible &&
+        strcmp(messages.notice.title, "WAITING FOR OPPONENT") == 0 &&
+        strcmp(messages.notice.detail, "ENDING THE SESSION IN 9 S") == 0);
+    expect("a notice not presented again expires",
+        !recomp_overlay_hud_take_messages_at(&messages, 1000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0));
+    recomp_overlay_hud_publish_notice_at(NULL, NULL, 1050.0);
+    expect("clearing the notice hides it at once", !recomp_overlay_hud_take_messages_at(&messages, 1060.0));
+
+    const double fade = 1000.0 + (double)RECOMP_OVERLAY_TOAST_HOLD_MS;
+    const double gone = fade + (double)RECOMP_OVERLAY_TOAST_FADE_MS;
+    recomp_overlay_hud_show_toast_at("Screenshot saved", 1000.0);
+    expect("toast holds while hidden", recomp_overlay_hud_take_messages_at(&messages, fade) &&
+        messages.toast.alpha == 1.0f && strcmp(messages.toast.text, "Screenshot saved") == 0);
+    expect("toast fades", recomp_overlay_hud_take_messages_at(&messages, (fade + gone) / 2.0) &&
+        messages.toast.alpha > 0.4f && messages.toast.alpha < 0.6f);
+    expect("toast ends", !recomp_overlay_hud_take_messages_at(&messages, gone));
+    expect("a clock that went back shows no toast", !recomp_overlay_hud_take_messages_at(&messages, 900.0));
+    recomp_overlay_hud_set_hidden(false);
+
     return failures == 0 ? 0 : 1;
 }

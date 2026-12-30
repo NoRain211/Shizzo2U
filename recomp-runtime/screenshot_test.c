@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "overlay_hud.h"
 #include "screenshot.h"
 
 #include <stdio.h>
@@ -19,6 +20,15 @@ static void check(bool condition, const char *what)
         fprintf(stderr, "screenshot test failed: %s\n", what);
         ++failures;
     }
+}
+
+static void set_folder(const char *folder)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_SCREENSHOT_DIR", folder);
+#else
+    setenv("RECOMP_SCREENSHOT_DIR", folder, 1);
+#endif
 }
 
 static uint32_t get_be32(const uint8_t *p)
@@ -207,8 +217,10 @@ int main(int argc, char **argv)
     }
 
     check(!recomp_screenshot_take_request(), "no request at first");
+    RecompOverlayMessages shown;
     recomp_screenshot_request();
     check(recomp_screenshot_take_request(), "a request is taken");
+    check(!recomp_overlay_hud_take_messages(&shown), "no toast before the frame is captured");
     check(!recomp_screenshot_take_request(), "a request is taken once");
 
     check(!recomp_screenshot_write_png(path, bgra, W, H, W * 3), "a pitch shorter than a row is refused");
@@ -249,6 +261,28 @@ int main(int argc, char **argv)
     _wrmdir(folder);
     _wputenv_s(L"RECOMP_SCREENSHOT_DIR", L"");
 #endif
+
+    /* The toast follows the outcome. A file where the folder should be fails the save. */
+    FILE *blocked = fopen("screenshot_test_file", "wb");
+    if (blocked != NULL) fclose(blocked);
+    set_folder("screenshot_test_file/below");
+    recomp_screenshot_save(bgra, W, H, PITCH);
+    check(recomp_overlay_hud_take_messages(&shown) && strcmp(shown.toast.text, "Screenshot failed") == 0,
+        "a failed save says so");
+    remove("screenshot_test_file");
+    set_folder(".");
+    /* Named by the second, which may pass between the two calls. */
+    bool removed = false;
+    for (int tries = 0; tries < 3 && !removed; ++tries) {
+        char saved[1200] = {0};
+        check(recomp_screenshot_path(saved, sizeof saved), "a path in this folder");
+        recomp_screenshot_save(bgra, W, H, PITCH);
+        removed = remove(saved) == 0;
+    }
+    check(removed, "the shot is in the folder");
+    check(recomp_overlay_hud_take_messages(&shown) && strcmp(shown.toast.text, "Screenshot saved") == 0,
+        "a save says so");
+    set_folder("");
 
     if (failures == 0) printf("screenshot test passed\n");
     return failures == 0 ? 0 : 1;

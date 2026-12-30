@@ -87,7 +87,8 @@ without the panel or anything else the runtime draws over it. Screenshots go
 to `DOA2U` in the user's Pictures folder: on Windows the Pictures known
 folder, which follows a relocated or OneDrive-backed Pictures; elsewhere
 `~/Pictures/DOA2U`. `RECOMP_SCREENSHOT_DIR` chooses another folder.
-`screenshot.c` writes the PNG without an image library. The Direct3D 11
+A short toast says whether the file was saved; it is drawn after the frame is
+captured, so no screenshot shows it. `screenshot.c` writes the PNG without an image library. The Direct3D 11
 presenter saves the window's back buffer, the SDL_GPU presenter the game's
 frame at its rendering size.
 

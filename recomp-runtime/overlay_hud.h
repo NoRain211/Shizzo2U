@@ -25,6 +25,9 @@ enum {
        window (e.g. if a scene stops flushing 2D or the game stops presenting)
        expires. */
     RECOMP_OVERLAY_HUD_STALE_MS = 250,
+    RECOMP_OVERLAY_NOTICE_SIZE = 64,
+    RECOMP_OVERLAY_TOAST_HOLD_MS = 1600,
+    RECOMP_OVERLAY_TOAST_FADE_MS = 400,
 };
 
 typedef enum RecompOverlayFighterStatus {
@@ -178,6 +181,24 @@ typedef struct RecompOverlayHudSnapshot {
     RecompOverlayRandomHint random_hint;
 } RecompOverlayHudSnapshot;
 
+/* The panel over the last frame while a netplay session starts, stalls or ends. */
+typedef struct RecompOverlayNotice {
+    bool visible;
+    char title[RECOMP_OVERLAY_NOTICE_SIZE];
+    char detail[RECOMP_OVERLAY_NOTICE_SIZE];
+} RecompOverlayNotice;
+
+typedef struct RecompOverlayToast {
+    bool visible;
+    float alpha;         /* 1 while held, falling to 0 as it fades */
+    char text[RECOMP_OVERLAY_NOTICE_SIZE];
+} RecompOverlayToast;
+
+typedef struct RecompOverlayMessages {
+    RecompOverlayNotice notice;
+    RecompOverlayToast toast;
+} RecompOverlayMessages;
+
 void recomp_overlay_hud_publish_frame_data(const RecompOverlayFrameData *data);
 /* Explicit-clock variant for deterministic staleness tests. */
 void recomp_overlay_hud_publish_frame_data_at(const RecompOverlayFrameData *data, double now_ms);
@@ -195,6 +216,18 @@ void recomp_overlay_hud_publish_random_hint_at(const RecompOverlayRandomHint *hi
    Returns true when at least one HUD panel is visible. */
 bool recomp_overlay_hud_take_all(RecompOverlayHudSnapshot *out);
 bool recomp_overlay_hud_take_all_at(RecompOverlayHudSnapshot *out, double now_ms);
+
+/* The netplay notice expires like the snapshots above, so a wait publishes it
+   again with each present; a NULL title clears it at once. */
+void recomp_overlay_hud_publish_notice(const char *title, const char *detail);
+void recomp_overlay_hud_publish_notice_at(const char *title, const char *detail, double now_ms);
+/* A short line that holds, then fades by itself. A new one replaces it. */
+void recomp_overlay_hud_show_toast(const char *text);
+void recomp_overlay_hud_show_toast_at(const char *text, double now_ms);
+/* Copies the notice and the toast; true when either shows. Unlike the HUDs
+   they show while those are hidden (photo mode) or a text panel is up. */
+bool recomp_overlay_hud_take_messages(RecompOverlayMessages *out);
+bool recomp_overlay_hud_take_messages_at(RecompOverlayMessages *out, double now_ms);
 
 /* Photo mode / free-camera hide toggle (scene_freeze_adapter.c). */
 void recomp_overlay_hud_set_hidden(bool hidden);

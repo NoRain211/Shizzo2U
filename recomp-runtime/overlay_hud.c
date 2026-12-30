@@ -3,6 +3,7 @@
 #include "host_spinlock.h"
 #include "host_time.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static RecompOverlayFrameData published_frame_data;
@@ -10,12 +11,16 @@ static double published_frame_data_ms;
 static RecompOverlayNetplayStats published_netplay;
 static RecompOverlayStageVariant published_stage_variant;
 static RecompOverlayRandomHint published_random_hint;
+static RecompOverlayNotice published_notice;
+static RecompOverlayToast published_toast;
 static bool hud_hidden;
 static RecompHostSpinlock hud_lock = RECOMP_HOST_SPINLOCK_INIT;
 
 static double published_netplay_ms;
 static double published_stage_variant_ms;
 static double published_random_hint_ms;
+static double published_notice_ms;
+static double published_toast_ms;
 
 static bool snapshot_fresh(bool visible, double published_ms, double now_ms)
 {
@@ -136,6 +141,61 @@ bool recomp_overlay_hud_take_all_at(RecompOverlayHudSnapshot *out, double now_ms
 bool recomp_overlay_hud_take_all(RecompOverlayHudSnapshot *out)
 {
     return recomp_overlay_hud_take_all_at(out, recomp_host_monotonic_ms());
+}
+
+void recomp_overlay_hud_publish_notice_at(const char *title, const char *detail, double now_ms)
+{
+    RecompOverlayNotice notice = {0};
+    if (title != NULL) {
+        notice.visible = true;
+        snprintf(notice.title, sizeof notice.title, "%s", title);
+        snprintf(notice.detail, sizeof notice.detail, "%s", detail != NULL ? detail : "");
+    }
+    recomp_host_spinlock_lock(&hud_lock);
+    published_notice = notice;
+    published_notice_ms = now_ms;
+    recomp_host_spinlock_unlock(&hud_lock);
+}
+
+void recomp_overlay_hud_publish_notice(const char *title, const char *detail)
+{
+    recomp_overlay_hud_publish_notice_at(title, detail, recomp_host_monotonic_ms());
+}
+
+void recomp_overlay_hud_show_toast_at(const char *text, double now_ms)
+{
+    RecompOverlayToast toast = {.visible = true};
+    snprintf(toast.text, sizeof toast.text, "%s", text);
+    recomp_host_spinlock_lock(&hud_lock);
+    published_toast = toast;
+    published_toast_ms = now_ms;
+    recomp_host_spinlock_unlock(&hud_lock);
+}
+
+void recomp_overlay_hud_show_toast(const char *text)
+{
+    recomp_overlay_hud_show_toast_at(text, recomp_host_monotonic_ms());
+}
+
+bool recomp_overlay_hud_take_messages_at(RecompOverlayMessages *out, double now_ms)
+{
+    memset(out, 0, sizeof *out);
+    recomp_host_spinlock_lock(&hud_lock);
+    if (snapshot_fresh(published_notice.visible, published_notice_ms, now_ms)) out->notice = published_notice;
+    const double age = now_ms - published_toast_ms;
+    if (published_toast.visible && age >= 0.0 &&
+        age < (double)(RECOMP_OVERLAY_TOAST_HOLD_MS + RECOMP_OVERLAY_TOAST_FADE_MS)) {
+        out->toast = published_toast;
+        out->toast.alpha = age <= (double)RECOMP_OVERLAY_TOAST_HOLD_MS ? 1.0f
+            : 1.0f - (float)((age - (double)RECOMP_OVERLAY_TOAST_HOLD_MS) / (double)RECOMP_OVERLAY_TOAST_FADE_MS);
+    }
+    recomp_host_spinlock_unlock(&hud_lock);
+    return out->notice.visible || out->toast.visible;
+}
+
+bool recomp_overlay_hud_take_messages(RecompOverlayMessages *out)
+{
+    return recomp_overlay_hud_take_messages_at(out, recomp_host_monotonic_ms());
 }
 
 void recomp_overlay_hud_set_hidden(bool hidden)

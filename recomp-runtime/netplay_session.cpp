@@ -11,7 +11,7 @@
 #include "netplay.h"
 #include "netplay_desync_dump.h"
 #include "netplay_stats.h"
-#include "overlay.h"
+#include "overlay_hud.h"
 #include "rollback.h"
 #include "synctest.h"
 #include "xapi_time_adapter.h"
@@ -41,7 +41,6 @@ extern "C" std::uint64_t netplay_now_ms(void);
 #include <cstring>
 #include <fstream>
 #include <string>
-#include <utility>
 #include <vector>
 
 static_assert(RECOMP_ROLLBACK_STOP_BUTTON == RECOMP_LIVE_STOP_BUTTON,
@@ -252,45 +251,23 @@ static void writeDesyncSpans(RecompLiveEnd why, bool reportOnly = false);
 static bool failSession(RecompLiveEnd end);
 static bool liveOpponentEnded();
 
-// The panel over the last frame while a session starts, stalls or ends.
-static struct {
-    const char *title = nullptr;
-    std::string detail;
-    std::chrono::steady_clock::time_point shown{};
-} notice;
-
-static void drawNotice(const RecompD3dPresenterTarget *target)
-{
-    // opaque, so each redraw looks the same
-    recomp_overlay_rect(120.0f, 194.0f, 400.0f, 92.0f, 0xff181820u);
-    recomp_overlay_rect(120.0f, 194.0f, 400.0f, 4.0f, 0xffd8283cu);
-    recomp_overlay_text(320.0f - recomp_overlay_text_width(notice.title, 3.0f) / 2.0f, 214.0f, 3.0f, 0xffffffffu,
-        notice.title);
-    recomp_overlay_text(320.0f - recomp_overlay_text_width(notice.detail.c_str(), 2.0f) / 2.0f, 252.0f, 2.0f,
-        0xffa8a8b0u, notice.detail.c_str());
-    recomp_overlay_submit(target, recomp_overlay_display_aspect());
-}
-
-static void presentNotice()
-{
-    notice.shown = host.now();
-    recomp_d3d8_present_overlay(drawNotice);
-}
+// When the panel over the last frame was last presented, while a session starts, stalls or ends.
+static std::chrono::steady_clock::time_point noticeShown;
 
 /* A wait presents its panel again every 100 ms. The window answers only then: the SDL
    presenter reads keys and the close button when it presents, and a closed window ends the
    run at the next present. */
 static bool noticeDue()
 {
-    return host.now() - notice.shown >= std::chrono::milliseconds(100);
+    return host.now() - noticeShown >= std::chrono::milliseconds(100);
 }
 
-// Presents the panel now.
-static void showNotice(const char *title, std::string detail)
+// Presents the panel now. The presenter's overlay draws it, so no guest memory changes.
+static void showNotice(const char *title, const std::string &detail)
 {
-    notice.title = title;
-    notice.detail = std::move(detail);
-    presentNotice();
+    noticeShown = host.now();
+    recomp_overlay_hud_publish_notice(title, detail.c_str());
+    recomp_d3d8_present_again();
 }
 
 /* A stalled session shows a notice over its last frame after 1 s, which also
@@ -333,6 +310,7 @@ static void resumed(std::chrono::steady_clock::time_point began)
 {
     if (!rollback.cur.interrupted) return;
     rollback.cur.interrupted = false;
+    recomp_overlay_hud_publish_notice(nullptr, nullptr);
     std::fprintf(stderr, "recomp netplay: the other player is back after %.1f s\n",
         std::chrono::duration<double>(host.now() - began).count());
 }

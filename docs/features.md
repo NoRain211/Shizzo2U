@@ -405,7 +405,7 @@ control list.
   while keeping the game's foreground stage occlusion fades active.
 - **Clean screenshots:** **F12** (works even when free camera is off) or
   **D-pad Right** while flying saves a PNG without runtime overlays to
-  `Pictures/DOA2U` (or `RECOMP_SCREENSHOT_DIR`).
+  `Pictures/DOA2U` (or `RECOMP_SCREENSHOT_DIR`), then says so on screen.
 
 ---
 

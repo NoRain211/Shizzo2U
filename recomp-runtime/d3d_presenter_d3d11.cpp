@@ -11,6 +11,7 @@
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
 #include "d3d_vblank.h"
+#include "d3d_window_events.h"
 #include "input_keyboard_win32.h"
 #include "overlay_d3d11.h"
 #include "screenshot.h"
@@ -334,6 +335,7 @@ struct RecompD3dPresenter {
     unsigned preferred_fullscreen = 1u;
     bool exclusive = false;            // the swap chain is in DXGI exclusive fullscreen
     bool toggle_requested = false;     // F11 or Alt+Enter, applied after the next present
+    RecompCursorIdle cursor;
     unsigned display_mode_applied = 0u;
     bool widescreen = false;
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
@@ -911,6 +913,9 @@ LRESULT CALLBACK presenterWindowProc(
             presenter->display_mode = 1u;
         }
         if (message == WM_DISPLAYCHANGE && presenter != nullptr) presenter->refresh.next_check_ns = 0;
+        if (recompOpensKeyMenu(message, wparam)) return 0;
+        if (message == WM_SETCURSOR && presenter != nullptr &&
+            recompHideCursor(window, lparam, presenter->cursor, presenter->fullscreen)) return TRUE;
         if (message == WM_CLOSE) {
             if (presenter != nullptr) {
                 presenter->close_requested = true;
@@ -1115,6 +1120,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
 
 void releasePresenter(RecompD3dPresenter *presenter, bool keep_device = false)
 {
+    SetThreadExecutionState(ES_CONTINUOUS);
     releaseGraphics(presenter, keep_device, false);
     if (presenter->present_log != nullptr) {
         std::fclose(presenter->present_log);
@@ -4391,44 +4397,7 @@ void recordFrameStatistics(RecompD3dPresenter *presenter,
     presenter->last_stat_refresh = stats.PresentRefreshCount;
 }
 
-// Saves the game's frame before the overlay (source, or the window's back
-// buffer), through a CPU-readable copy. Only a requested screenshot pays for the wait.
-void saveScreenshot(RecompD3dPresenter *presenter, ID3D11Texture2D *source)
-{
-    ID3D11Texture2D *back_buffer = nullptr;
-    if (source != nullptr) {
-        back_buffer = source;
-        back_buffer->AddRef();
-    } else {
-        presenter->swap_chain->GetBuffer(0u, IID_PPV_ARGS(&back_buffer));
-    }
-    bool saved = false;
-    if (back_buffer == nullptr) {
-        std::fprintf(stderr, "recomp screenshot: could not read the back buffer\n");
-        return;
-    }
-    D3D11_TEXTURE2D_DESC desc{};
-    back_buffer->GetDesc(&desc);
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0u;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    desc.MiscFlags = 0u;
-    ID3D11Texture2D *staging = nullptr;
-    if (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM && desc.SampleDesc.Count == 1u &&
-        SUCCEEDED(presenter->device->CreateTexture2D(&desc, nullptr, &staging))) {
-        presenter->context->CopyResource(staging, back_buffer);
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (SUCCEEDED(presenter->context->Map(staging, 0u, D3D11_MAP_READ, 0u, &mapped))) {
-            recomp_screenshot_save(static_cast<const uint8_t *>(mapped.pData),
-                desc.Width, desc.Height, mapped.RowPitch);
-            saved = true;
-            presenter->context->Unmap(staging, 0u);
-        }
-    }
-    if (!saved) std::fprintf(stderr, "recomp screenshot: could not read the back buffer\n");
-    releaseCom(staging);
-    releaseCom(back_buffer);
-}
+#include "d3d_screenshot_d3d11.h"
 
 /* Applies PC Settings' quality between frames, as the Vulkan renderer does.
    SMAA only switches its pass. A new scale or MSAA rebuilds the main target,
@@ -5187,6 +5156,8 @@ RecompD3dPresenterError d3d_backend_create(
         }
     }
     created->owner_thread = GetCurrentThreadId();
+    // Pad input and movies do not count as use, so Windows would turn the display off.
+    SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
     if (!createWindow(created)) {
         releasePresenter(created);
         delete created;
@@ -5571,6 +5542,7 @@ RecompD3dPresenterError d3d_backend_pump(RecompD3dPresenter *presenter)
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    recompRestCursor(presenter->window, presenter->cursor, presenter->fullscreen);
     return presenter->close_requested ? RECOMP_D3D_PRESENTER_CLOSED : RECOMP_D3D_PRESENTER_OK;
 }
 

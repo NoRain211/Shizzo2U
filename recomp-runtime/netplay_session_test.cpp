@@ -23,7 +23,7 @@ extern "C" {
 #include "input_host_win32.h"
 #include "netplay_session.h"
 #include "netplay_stats.h"
-#include "overlay.h"
+#include "overlay_hud.h"
 #include "rollback.h"
 #include "synctest.h"
 #include "xapi_time_adapter.h"
@@ -166,21 +166,20 @@ bool recomp_xapi_frame_clock_enabled(void) { return frameClock; }
 static bool frameLate;
 void recomp_xapi_frame_clock_set_late(bool late) { frameLate = late; }
 
-void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
-{
-    ++overlays;
-    draw(nullptr);
-}
 static std::vector<std::string> overlayTexts;
-void recomp_overlay_rect(float, float, float, float, std::uint32_t) {}
-float recomp_overlay_text(float, float, float, std::uint32_t, const char *text)
+static bool noticeUp;
+void recomp_overlay_hud_publish_notice(const char *title, const char *detail)
 {
-    if (text != nullptr) overlayTexts.emplace_back(text);
-    return 0.0f;
+    noticeUp = title != nullptr;
+    if (!noticeUp) return;
+    overlayTexts.emplace_back(title);
+    overlayTexts.emplace_back(detail);
 }
-float recomp_overlay_text_width(const char *, float) { return 0.0f; }
-void recomp_overlay_submit(const RecompD3dPresenterTarget *, float) {}
-float recomp_overlay_display_aspect(void) { return 4.0f / 3.0f; }
+void recomp_d3d8_present_again(void)
+{
+    CHECK(noticeUp);
+    ++overlays;
+}
 
 struct Vibration {
     std::uint32_t port;
@@ -572,6 +571,7 @@ static void resetWorld()
     inbox.clear();
     outbox.clear();
     overlayTexts.clear();
+    noticeUp = false;
     vibrations.clear();
     playerLeaves.clear();
     hostNotifies.clear();
@@ -2330,7 +2330,7 @@ static void testClosedWindowStallUsesFullGrace()
         if (t.find("ENDING THE SESSION IN 14 S") != std::string::npos ||
             t.find("ENDING THE SESSION IN 13 S") != std::string::npos)
             sawCountdown = true;
-    CHECK(sawCountdown);
+    CHECK(sawCountdown && !noticeUp); // the resumed fight takes the panel down
     peer.goodbye();
     runFrame();
     ends();

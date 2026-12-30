@@ -28,6 +28,16 @@ static int failures;
         } \
     } while (0)
 
+/* Every overlay a test formats: the game's font and the panel draw anything outside ASCII as '?'. */
+static void format_overlay(RecompOverlayText *text)
+{
+    recomp_live_tv_format_overlay(text);
+    const char *fields[RECOMP_OVERLAY_LINES + 2] = {text->title, text->hint};
+    for (unsigned i = 0u; i < RECOMP_OVERLAY_LINES; ++i) fields[i + 2u] = i < text->count ? text->line[i] : "";
+    for (unsigned i = 0u; i < RECOMP_OVERLAY_LINES + 2u; ++i)
+        for (const char *at = fields[i]; *at != '\0'; ++at) CHECK(*at >= ' ' && *at <= '~');
+}
+
 /* --- Fake guest memory and runtime stubs -------------------------------- */
 
 static uint8_t page_table_ram[0x1000]; /* 0x007c0000..0x007c1000 */
@@ -607,8 +617,9 @@ static void test_browser_watch_waitlist_and_close(void)
     CHECK(!recomp_live_tv_chat_kid(chat_kid));
     recomp_live_tv_tick(100u);
     RecompOverlayText ov;
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(ov.count == 2u && strstr(ov.line[0], "KASUMI") != NULL && strstr(ov.line[0], "FULL") != NULL);
+    CHECK(strcmp(ov.title, "DOA TV - Live Public Lobbies") == 0);
 
     /* Press A to watch full lobby A -> enters WATCHING and calls online_session_join locally. */
     press_pad(0u, 0u, 120u);
@@ -629,7 +640,7 @@ static void test_browser_watch_waitlist_and_close(void)
 
     /* Hide overlay with Back, then trigger a 10 s slot offer -> must unhide automatically. */
     press_pad(0x0020u, 255u, 200u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
 
     /* Press A on full lobby -> joins waitlist. */
@@ -644,7 +655,7 @@ static void test_browser_watch_waitlist_and_close(void)
     offer.event = RECOMP_LIVE_TV_EVENT_SLOT_OFFER;
     offer.value = 10u;
     mock.cbs.on_notify(&offer, mock.cbs.user);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(!recomp_overlay_empty(&ov) && strstr(ov.line[0], "SLOT OPEN") != NULL);
     press_pad(0u, 0u, 300u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_JOINING &&
@@ -668,7 +679,7 @@ static void test_browser_watch_waitlist_and_close(void)
     mock.cbs.on_notify(&closed, mock.cbs.user);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_BROWSER);
     CHECK(!recomp_live_tv_chat_kid(chat_kid));
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(ov.count >= 1u && strstr(ov.line[0], "Host closed lobby") != NULL);
 }
 
@@ -821,11 +832,16 @@ static void test_teardown_guard_direct_full_watch_and_backend_sync(void)
     mock.cbs.on_state(&st, mock.cbs.user);
 
     RecompOverlayText ov;
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strstr(ov.hint, "Join Waitlist") != NULL);
     press_pad(0u, 0u, 50u); /* A on full lobby entered via Friends/OptiMatch -> waitlist, NOT direct join */
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_WATCHING &&
         mock.last_watch_action == RECOMP_LIVE_TV_ACTION_WAITLIST_JOIN);
+    st.waitlist_pos = 1u;
+    mock.cbs.on_state(&st, mock.cbs.user);
+    format_overlay(&ov);
+    CHECK(strcmp(ov.line[0], "Waitlist #1 - waiting for an open slot") == 0);
+    st.waitlist_pos = 0u;
 
     /* Now open a slot and join while DOA2U still has shadow players (count == 3). */
     uint8_t join_pkt[0x3c];
@@ -1247,7 +1263,7 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     CHECK(pad.analog_buttons[4] == 255u);
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE && guest_leave_calls == 0u);
     RecompOverlayText ov;
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     memset(&pad, 0, sizeof pad);
     recomp_live_tv_filter_pad(0u, &pad, 216u);
@@ -1293,14 +1309,14 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     recomp_live_tv_tick(100u);
     /* Overlay hint only on the idle session lobby page, and never for the host or mid-match. */
     RecompOverlayText ov_lobby;
-    recomp_live_tv_format_overlay(&ov_lobby);
+    format_overlay(&ov_lobby);
     CHECK(strstr(ov_lobby.hint, "Step back to Spectate") != NULL);
     *recomp_memory_u32(0x00f1c93cu) = 1u; /* host */
-    recomp_live_tv_format_overlay(&ov_lobby);
+    format_overlay(&ov_lobby);
     CHECK(recomp_overlay_empty(&ov_lobby));
     *recomp_memory_u32(0x00f1c93cu) = 0u;
     *recomp_memory_u32(0x00f09a44u) = 2u; /* match role: not idle */
-    recomp_live_tv_format_overlay(&ov_lobby);
+    format_overlay(&ov_lobby);
     CHECK(recomp_overlay_empty(&ov_lobby));
     *recomp_memory_u32(0x00f09a44u) = 0u;
     /* Active rollback blocks both RB step-back and opening the browser directly. */
@@ -1323,7 +1339,7 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     pad.analog_buttons[4] = 255u;
     CHECK(!recomp_live_tv_filter_pad(0u, &pad, 116u));
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     recomp_live_tv_open_browser();
     CHECK(recomp_live_tv_mode() == RECOMP_LIVE_TV_IDLE);
@@ -1377,7 +1393,7 @@ static void test_fight_pad_guard_and_step_back_safety(void)
     vn.xuid = mock.me.xuid;
     recomp_live_tv_tick(126u);
     mock.cbs.on_notify(&vn, mock.cbs.user);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     /* Holding RB through the end of a fight into the first post-fight session_lobby
        frame must NOT trigger a spurious step-back edge until RB is released and pressed
@@ -1503,7 +1519,7 @@ static void test_viewer_join_toast_timeout(void)
     recomp_live_tv_tick(1000u);
 
     RecompOverlayText ov;
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
 
     /* Viewer HAYATE joins -> toast shows for 3000 ms, then clears completely. */
@@ -1518,11 +1534,11 @@ static void test_viewer_join_toast_timeout(void)
     mock.cbs.on_notify(&vn, mock.cbs.user);
 
     recomp_live_tv_tick(3999u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strcmp(ov.hint, "HAYATE has joined DOA TV") == 0);
 
     recomp_live_tv_tick(4000u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     CHECK(recomp_live_tv_viewer_count() == 1u); /* still watched, no constant toast */
 
@@ -1536,7 +1552,7 @@ static void test_viewer_join_toast_timeout(void)
     snprintf(vn.gamertag, sizeof vn.gamertag, "SPOOF");
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_tick(4100u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
 
     /* Legacy server without gamertag (extra == 0, count increases after baseline) falls back cleanly for 3 s. */
@@ -1548,10 +1564,10 @@ static void test_viewer_join_toast_timeout(void)
     vn.xuid = mock.me.xuid;
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_tick(7099u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strcmp(ov.hint, "A viewer has joined DOA TV") == 0);
     recomp_live_tv_tick(7100u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
 
     /* First legacy notify on a fresh lobby sets baseline without firing a false join toast. */
@@ -1567,7 +1583,7 @@ static void test_viewer_join_toast_timeout(void)
     vn.xuid = mock.me.xuid;
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_tick(7200u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     memcpy(recomp_memory(0x00f21cdcu, 8u), kid, 8u);
     recomp_live_tv_tick(7300u);
@@ -1583,20 +1599,20 @@ static void test_viewer_join_toast_timeout(void)
     snprintf(vn.gamertag, sizeof vn.gamertag, "AYANE");
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_tick(15000u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strcmp(ov.hint, "AYANE has joined DOA TV") == 0);
     /* Mid-match (not idle on lobby page), the join toast is suppressed so the netplay HUD stays visible. */
     *recomp_memory_u32(0x00f09a44u) = 2u; /* match role: not idle */
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     *recomp_memory_u32(0x00f09a44u) = 0u;
     recomp_live_tv_tick(18000u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
 
     /* Non-host idle on session_lobby: shows join toast for 3 s, then returns to step-back hint without viewer count. */
     *recomp_memory_u32(0x00f1c93cu) = 0u; /* non-host */
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
     recomp_live_tv_set_now_ms(19000u);
     memset(&vn, 0, sizeof vn);
@@ -1608,14 +1624,14 @@ static void test_viewer_join_toast_timeout(void)
     snprintf(vn.gamertag, sizeof vn.gamertag, "KASUMI");
     mock.cbs.on_notify(&vn, mock.cbs.user);
     recomp_live_tv_tick(19000u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strcmp(ov.hint, "KASUMI has joined DOA TV") == 0);
     *recomp_memory_u32(0x00f09a44u) = 2u; /* mid-match suppresses non-host toast too */
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(recomp_overlay_empty(&ov));
     *recomp_memory_u32(0x00f09a44u) = 0u;
     recomp_live_tv_tick(22000u);
-    recomp_live_tv_format_overlay(&ov);
+    format_overlay(&ov);
     CHECK(strcmp(ov.hint, "RB / Black: Step back to Spectate") == 0);
 }
 
@@ -1877,6 +1893,30 @@ static void test_unwatchable_fight(void)
     for (unsigned i = 0u; i < injected_count; ++i) CHECK(injected_packets[i][2] != 16u);
 }
 
+/* 14. The friend list offers the lobby a spectating friend watches. */
+static uint32_t mock_spectating_friend(void *self, RecompLiveFriend *out, uint32_t capacity)
+{
+    (void)self;
+    if (capacity == 0u) return 0u;
+    memset(out, 0, sizeof *out);
+    snprintf(out->gamertag, sizeof out->gamertag, "KASUMI");
+    out->flags = RECOMP_LIVE_FRIEND_SPECTATING;
+    out->session_kid[0] = 1u;
+    return 1u;
+}
+
+static void test_spectating_friend_hint(void)
+{
+    reset_all();
+    mock_backend.friends = mock_spectating_friend;
+    *recomp_memory(0x00f25208u + 0x9cu, 1u) = 1u;
+    *recomp_memory(0x00f25208u + 0x96u, 1u) = 0u;
+    *recomp_memory_u32(0x00f25208u) = 7u; /* friend_list */
+    RecompOverlayText ov;
+    format_overlay(&ov);
+    CHECK(strcmp(ov.hint, "KASUMI is Spectating - RB / Black: Watch same lobby") == 0);
+}
+
 int main(void)
 {
     test_shadow_datagrams_and_roster();
@@ -1896,6 +1936,7 @@ int main(void)
     test_waitlist_deferred_while_watch_pending();
     test_viewer_join_toast_cleared_on_lobby_exit_preserves_step_back();
     test_unwatchable_fight();
+    test_spectating_friend_hint();
     if (failures != 0) fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

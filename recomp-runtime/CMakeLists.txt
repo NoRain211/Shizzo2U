@@ -1050,6 +1050,11 @@ add_test(NAME recomp-runtime-unpaced COMMAND "${CMAKE_COMMAND}" -E env
     RECOMP_UNPACED=1 "$<TARGET_FILE:recomp_d3d_vblank_test>")
 add_executable(recomp_d3d_capture_test d3d_presenter_capture_test.cpp d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-capture COMMAND recomp_d3d_capture_test)
+add_executable(recomp_d3d_window_events_test d3d_window_events_test.cpp)
+if(WIN32)
+    target_link_libraries(recomp_d3d_window_events_test PRIVATE user32)
+endif()
+add_test(NAME recomp-runtime-d3d-window-events COMMAND recomp_d3d_window_events_test)
 add_executable(recomp_d3d_capture_line_batch_test d3d_capture_line_batch_test.cpp d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-capture-line-batch COMMAND recomp_d3d_capture_line_batch_test)
 add_executable(recomp_d3d_interp_test d3d_interp_test.cpp d3d_interp.cpp d3d_interp_math.cpp
@@ -1192,9 +1197,20 @@ if(WIN32)
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)
+    # Both presenters' real windows: the title-bar menu's message loop and screenshots.
+    add_executable(recomp_d3d_window_test d3d_presenter_window_test.cpp xapi_clock.cpp)
+    target_link_libraries(recomp_d3d_window_test PRIVATE recomp_d3d_presenter)
+    add_test(NAME recomp-runtime-d3d-window COMMAND recomp_d3d_window_test)
+    add_executable(recomp_d3d_window_vulkan_test d3d_presenter_window_test.cpp xapi_clock.cpp)
+    target_link_libraries(recomp_d3d_window_vulkan_test PRIVATE recomp_d3d_presenter_vulkan)
+    recomp_use_sdl3(recomp_d3d_window_vulkan_test)
+    recomp_use_shader_compiler(recomp_d3d_window_vulkan_test)
+    add_test(NAME recomp-runtime-d3d-window-vulkan COMMAND recomp_d3d_window_vulkan_test)
+    set_tests_properties(recomp-runtime-d3d-window recomp-runtime-d3d-window-vulkan
+        PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
     add_executable(recomp_d3d_presenter_queue_test d3d_presenter_queue_test.cpp
         d3d_presenter_thread.cpp d3d_presenter_capture.cpp d3d_draw_model.c d3d_interp.cpp d3d_interp_math.cpp
-        d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c)
+        d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c overlay_hud.c)
     target_include_directories(recomp_d3d_presenter_queue_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(recomp_d3d_presenter_queue_test PRIVATE user32 shell32 ole32 uuid)
     add_test(NAME recomp-runtime-d3d-presenter-queue COMMAND recomp_d3d_presenter_queue_test)
@@ -1232,7 +1248,7 @@ if(TARGET recomp_imgui)
 endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
 add_test(NAME recomp-runtime-scene-freeze COMMAND recomp_scene_freeze_test)
-add_executable(recomp_screenshot_test screenshot.c screenshot_test.c)
+add_executable(recomp_screenshot_test screenshot.c overlay_hud.c screenshot_test.c)
 add_test(NAME recomp-runtime-screenshot COMMAND recomp_screenshot_test)
 if(WIN32)
     # screenshot.c asks the shell for the Pictures folder.

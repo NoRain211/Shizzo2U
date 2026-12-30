@@ -26,6 +26,7 @@
 #include "d3d_shader_compiler.h"
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
+#include "d3d_window_events.h"
 #include "input_keyboard_win32.h"
 #include "overlay_hud.h"
 #include "overlay_imgui_panel.h"
@@ -492,6 +493,7 @@ struct RecompD3dPresenter {
     bool close_requested = false;
     // Display mode shown (d3d_display_mode_sdl.h), F11's fullscreen kind, request applied.
     unsigned display_mode = 0u, preferred_fullscreen = 1u, display_mode_applied = 0u;
+    RecompCursorIdle cursor;
     // The last two presents' GPU work, oldest first. Swap waits for the newer one, so one frame is in flight.
     SDL_GPUFence *present_fences[2] = {};
     bool vrr_requested = false;
@@ -2381,8 +2383,14 @@ void pumpEvents(RecompD3dPresenter *presenter)
         } else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
             (event.window.windowID == 0u || event.window.windowID == SDL_GetWindowID(presenter->window))) {
             presenter->close_requested = true;
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            presenter->cursor.moved(static_cast<int>(event.motion.x), static_cast<int>(event.motion.y), SDL_GetTicks());
         }
     }
+    // SDL hides it over the window's picture only.
+    const bool hide = presenter->cursor.hidden(presenter->display_mode != 0u,
+        (SDL_GetWindowFlags(presenter->window) & SDL_WINDOW_INPUT_FOCUS) != 0, SDL_GetTicks());
+    if (hide == SDL_CursorVisible()) (void)(hide ? SDL_HideCursor() : SDL_ShowCursor());
 }
 
 /* Downloads a whole single-sample BGRA texture into a BMP and waits for it. */
@@ -2449,7 +2457,7 @@ void saveScreenshot(RecompD3dPresenter *presenter, SDL_GPUTexture *frame)
         }
         SDL_ReleaseGPUTransferBuffer(presenter->device, download);
     }
-    if (!saved) std::fprintf(stderr, "recomp screenshot: %s\n", SDL_GetError());
+    if (!saved) recomp_screenshot_failed(SDL_GetError());
 }
 
 const char *frameDumpPath(RecompD3dPresenter *presenter, uint32_t present_count, char (&burst)[1024])

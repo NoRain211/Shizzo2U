@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "screenshot.h"
+#include "overlay_hud.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -325,17 +326,25 @@ bool recomp_screenshot_path(char *path, size_t size)
     return false;
 }
 
+void recomp_screenshot_failed(const char *why)
+{
+    fprintf(stderr, "recomp screenshot: %s\n", why);
+    recomp_overlay_hud_show_toast("Screenshot failed");
+}
+
 void recomp_screenshot_save(const uint8_t *bgra, uint32_t width,
     uint32_t height, uint32_t pitch)
 {
-    char path[1200];
+    char path[1200], why[1232];
     if (!recomp_screenshot_path(path, sizeof path)) {
-        fprintf(stderr, "recomp screenshot: no folder to save in\n");
+        recomp_screenshot_failed("no folder to save in");
         return;
     }
     if (recomp_screenshot_write_png(path, bgra, width, height, pitch)) {
         fprintf(stderr, "recomp screenshot: saved %s (%ux%u)\n", path, width, height);
+        recomp_overlay_hud_show_toast("Screenshot saved");
     } else {
-        fprintf(stderr, "recomp screenshot: could not write %s\n", path);
+        snprintf(why, sizeof why, "could not write %s", path);
+        recomp_screenshot_failed(why);
     }
 }
