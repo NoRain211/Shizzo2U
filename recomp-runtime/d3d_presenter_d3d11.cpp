@@ -5,9 +5,11 @@
 #include "d3d_boot_shaders.h"
 #include "d3d_cas.h"
 #include "d3d_coverage.h"
+#include "d3d_dlaa.h"
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
 #include "d3d_interp.h"
+#include "d3d_matrix.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
 #include "d3d_shadow.h"
@@ -177,6 +179,9 @@ struct DrawPipeline {
     ID3D11GeometryShader *geometry_shader;
     ID3D11PixelShader *pixel_shader;
     ID3D11InputLayout *input_layout;
+    // The vertex shader's code until object motion turns it into the shader that captures its positions.
+    mutable ID3DBlob *vertex_code;
+    mutable ID3D11GeometryShader *capture_shader;
 };
 
 /* Depth-stencil states are few and repeat every frame, so they are cached by
@@ -325,12 +330,59 @@ struct ReplayDraw {
     bool smooth_normals = false;  // the setting its vertices went to the ring with
     ConstantSlots constants;
     float shadow[kRecompD3dDrawShadowFloats]{};  // the forward shadow constants in them
+    float jitter[2]{};                           // and the jitter
 };
 
 // Counted per performance line: draws, replay cache hits and draws biased by slope on a scaled target.
 struct DrawCounts {
     uint64_t draws = 0u, state_hits = 0u, geometry_hits = 0u, constant_hits = 0u;
     uint64_t scaled_bias_draws = 0u, scaled_bias_indices = 0u, ns = 0u;
+};
+
+// One object as a displayed frame drew it (d3d_motion_objects_d3d11.h).
+struct MotionDraw {
+    uint64_t serial = 0u;          // the MotionFrame it belongs to
+    uint64_t pose = 0u;            // with transform, tells two objects under one key apart
+    Float4x4 transform{}, world{};
+    Float4 anchor{};               // its first vertex in the world
+    bool has_anchor = false;
+    bool ambiguous = false;
+    bool posed = false;            // its vertices move within it: the last frame's are needed too
+    bool captured = false;         // what follows is set, and its positions are in the frame's buffer
+    uint32_t first_vertex = 0u, first_index = 0u, index_count = 0u;
+    D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    D3D11_VIEWPORT viewport{};
+    float jitter[2]{};             // host pixels
+    RecompD3dCullMode cull = RECOMP_D3D_CULL_NONE;
+    int32_t depth_bias = 0;
+    float slope_bias = 0.0f;
+};
+
+struct MotionObject {
+    MotionDraw frames[2];  // as MotionFrame
+};
+
+struct MotionFrame {
+    uint64_t serial = 1u;  // 0 is an object not drawn yet
+    std::vector<const MotionObject *> captured;
+    std::vector<uint16_t> indices;
+    ID3D11Buffer *positions = nullptr;  // stream output: a clip position per captured vertex
+    uint32_t capacity = 0u, used = 0u, wanted = 0u;  // vertices
+};
+
+struct MotionCounts {
+    uint32_t objects = 0u, ambiguous = 0u, unmatched = 0u, jumped = 0u;
+};
+
+/* PC Settings' quality, set from the game thread and applied by the
+   presenter after a present (applyQuality). */
+struct QualityRequest {
+    float scale = 1.0f;
+    uint32_t msaa = 1u;
+    bool smaa = false;
+    float sharpen = 0.0f;
+    bool dlaa = false;
+    unsigned generation = 0u;
 };
 
 } // namespace
@@ -358,6 +410,7 @@ struct RecompD3dPresenter {
     uint32_t aspect_w = 16u, aspect_h = 9u; // widescreen shape, from RECOMP_D3D_WIDESCREEN
     float scale = 1.0f;         // RECOMP_D3D_SCALE: main target height multiplier
     uint32_t msaa = 1u;         // RECOMP_D3D_MSAA: main target sample count
+    QualityRequest quality;        // as last applied, with the MSAA and SMAA DLAA replaces
     unsigned quality_applied = 0u; // last PC Settings quality generation applied
     unsigned quality_retry_generation = 0u; // failed rebuild waiting to retry
     std::chrono::steady_clock::time_point quality_retry_at{};
@@ -421,6 +474,30 @@ struct RecompD3dPresenter {
     ID3D11BlendState *motion_blend = nullptr;
     ID3D11DepthStencilState *motion_depth_state = nullptr;
     uint32_t motion_width = 0u, motion_height = 0u, motion_samples = 0u;
+    // Objects that move on their own (d3d_motion_objects_d3d11.h).
+    MotionFrame motion_frames[2];  // motion_write names the frame being drawn, the other is the last displayed
+    unsigned motion_write = 0u;
+    uint64_t motion_serial = 1u;
+    std::unordered_map<uint64_t, MotionObject> motion_objects;  // by motionKey
+    MotionCounts motion_counts;    // within the performance second
+    Float4x4 motion_world_camera{}, motion_world_inverse{};  // the last draw's view projection
+    bool motion_world_valid = false;
+    ID3D11VertexShader *motion_object_vs = nullptr;
+    ID3D11PixelShader *motion_object_ps = nullptr;
+    ID3D11InputLayout *motion_object_layout = nullptr;
+    ID3D11Buffer *motion_object_buffer = nullptr, *motion_index_buffer = nullptr;
+    UINT motion_index_capacity = 0u;
+    uint32_t motion_object_samples = 0u;
+    // RECOMP_D3D_DLAA (d3d_dlaa_d3d11.h).
+    bool dlaa_on = false;
+    bool dlaa_failed = false;   // until it is switched off and on again
+    bool dlaa_restore = false;  // it failed mid-game; applyQuality brings MSAA and SMAA back
+    bool dlaa_history = false;  // the last frame was evaluated, once
+    uint32_t dlaa_evaluations = 0u;  // this frame
+    uint32_t dlaa_counts[2]{};       // evaluations and resets within the performance second
+    ID3D11Texture2D *dlaa_output = nullptr;
+    ID3D11ShaderResourceView *dlaa_view = nullptr;
+    ID3D11BlendState *dlaa_blend = nullptr;
     /* Opt-in dynamic directional shadow map (d3d_shadow.h / d3d_shadow_d3d11.h). */
     RecompShadowScene shadow_scene;
     ID3D11VertexShader *shadow_caster_vs = nullptr;
@@ -603,6 +680,18 @@ static bool release_device;
 /* d3d_motion.h: writes the vectors at the first 2D draw and at PRESENT. */
 bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
+void noteMotionDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const ResolvedDraw &resolved, UINT index_count);
+void drawObjectMotion(RecompD3dPresenter *presenter);
+void endMotionObjects(RecompD3dPresenter *presenter, bool keep);
+void releaseMotionObjects(RecompD3dPresenter *presenter);
+void resetMotionFrame(RecompD3dPresenter *presenter, unsigned index);
+void releaseDlaa(RecompD3dPresenter *presenter);
+void finishDlaa(RecompD3dPresenter *presenter);
+void setDlaa(RecompD3dPresenter *presenter, bool on);
+bool startDlaa(RecompD3dPresenter *presenter);
+void failDlaa(RecompD3dPresenter *presenter);
+void runDlaa(RecompD3dPresenter *presenter);
 void releaseShadow(RecompD3dPresenter *presenter);
 bool runShadow(RecompD3dPresenter *presenter);
 void releaseSsgi(RecompD3dPresenter *presenter);
@@ -668,15 +757,6 @@ HRESULT createCachedShader(
     const D3D_SHADER_MACRO *defines, UINT flags, const char *label,
     Shader **shader, ID3DBlob **out_blob = nullptr);
 
-/* PC Settings' quality, set from the game thread and applied by the
-   presenter after a present (applyQuality). */
-struct QualityRequest {
-    float scale = 1.0f;
-    uint32_t msaa = 1u;
-    bool smaa = false;
-    float sharpen = 0.0f;
-    unsigned generation = 0u;
-};
 static std::mutex quality_lock;
 static QualityRequest quality_request;
 
@@ -1077,6 +1157,8 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseSsgi(presenter);
     releaseRtgi(presenter);
     releaseMotion(presenter);
+    releaseMotionObjects(presenter);
+    releaseDlaa(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
     presenter->last_raster_state = ~0u;
@@ -1093,6 +1175,8 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
         releaseCom(pipeline.pixel_shader);
         releaseCom(pipeline.vertex_shader);
         releaseCom(pipeline.geometry_shader);
+        releaseCom(pipeline.vertex_code);
+        releaseCom(pipeline.capture_shader);
         pipeline.used = false;
     }
     presenter->draw_pipeline_count = 0u;
@@ -1167,6 +1251,8 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
        game's mode with the desktop unpainted. */
     leaveExclusive(presenter);
     releaseCom(presenter->swap_chain);
+    if (presenter->dlaa_on) finishDlaa(presenter);
+    recomp_dlaa_stop();
     /* A window takes a new flip swap chain only once the old one is really gone.
        Final teardown skips this: after many presenters it hung an NVIDIA GPU. */
     if (reuse_window && presenter->context != nullptr) {
@@ -1674,7 +1760,7 @@ void bindMainTarget(RecompD3dPresenter *presenter)
 /* Draws source, filtered, over viewport of target with the output's
    full-screen shader. */
 void blitPicture(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *source,
-    ID3D11RenderTargetView *target, const D3D11_VIEWPORT &viewport)
+    ID3D11RenderTargetView *target, const D3D11_VIEWPORT &viewport, ID3D11BlendState *blend = nullptr)
 {
     auto *context = presenter->context;
     ID3D11ShaderResourceView *none = nullptr;
@@ -1683,7 +1769,7 @@ void blitPicture(RecompD3dPresenter *presenter, ID3D11ShaderResourceView *source
     context->GSSetShader(nullptr, nullptr, 0u);
     context->RSSetState(nullptr);
     context->OMSetDepthStencilState(nullptr, 0u);
-    context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+    context->OMSetBlendState(blend, nullptr, 0xffffffffu);
     context->RSSetViewports(1u, &viewport);
     context->OMSetRenderTargets(1u, &target, nullptr);
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1733,6 +1819,13 @@ HRESULT createGraphics(RecompD3dPresenter *presenter, bool allow_warp = true)
         presenter->driver_name = "warp";
         presenter->create_result = warp_result;
         std::fprintf(stderr, "recomp d3d presenter: using WARP driver\n");
+    }
+    if (presenter->quality.dlaa) {
+        setDlaa(presenter, false);  // a new device starts it over
+        presenter->dlaa_restore = false;
+        setDlaa(presenter, startDlaa(presenter));
+        presenter->smaa = presenter->quality.smaa && !presenter->dlaa_on;
+        presenter->msaa = presenter->dlaa_on ? 1u : presenter->quality.msaa;
     }
     ID3D11Texture2D *back_buffer = nullptr;
     HRESULT result = presenter->swap_chain->GetBuffer(
@@ -2112,6 +2205,7 @@ RecompD3dPresenterError submitClear(
     if (clear.clear_color && !clear.target.offscreen) {
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
+        if (presenter->motion.vectors) resetMotionFrame(presenter, presenter->motion_write);
         recompSceneLightingReset(*presenter, false);
         resetRtgiCapture(presenter, false);
     }
@@ -2514,6 +2608,7 @@ bool createDrawPipeline(
             vertex_blob->GetBufferSize(),
             &pipeline.input_layout);
     }
+    if (SUCCEEDED(result)) pipeline.vertex_code = std::exchange(vertex_blob, nullptr);
     releaseCom(vertex_blob);
     if (FAILED(result)) {
         std::fprintf(
@@ -2661,6 +2756,8 @@ const DrawPipeline *lookupDrawPipeline(
     releaseCached(presenter->bound.vs, pipeline.vertex_shader);
     releaseCached(presenter->bound.ps, pipeline.pixel_shader);
     releaseCached(presenter->bound.gs, pipeline.geometry_shader, &presenter->bound.has_gs);
+    releaseCom(pipeline.vertex_code);
+    releaseCom(pipeline.capture_shader);
     presenter->next_draw_pipeline_slot =
         (slot + 1u) % kDrawPipelineSlots;
     if (presenter->draw_pipeline_count < kDrawPipelineSlots) {
@@ -3875,6 +3972,8 @@ template <typename... Args>
 HRESULT createCachedPixelShader(Args &&...args) { return createCachedShader(std::forward<Args>(args)...); }
 
 #include "d3d_motion_d3d11.h"
+#include "d3d_motion_objects_d3d11.h"
+#include "d3d_dlaa_d3d11.h"
 #include "d3d_shadow_d3d11.h"
 #include "d3d_ssgi_d3d11.h"
 
@@ -4195,7 +4294,8 @@ void recordFrameStatistics(RecompD3dPresenter *presenter,
 #include "d3d_screenshot_d3d11.h"
 
 /* Applies PC Settings' quality between frames, as the Vulkan renderer does.
-   SMAA only switches its pass. A new scale or MSAA rebuilds the main target,
+   SMAA only switches its pass. DLAA replaces MSAA and SMAA, which come back
+   when it is off, cannot start or fails later. A new scale or MSAA rebuilds the main target,
    its depth and output, and every offscreen target sized by them, carrying
    each picture over (rendered pixels have no CPU copy); the back buffer
    copies and SMAA's buffers are made again at the new size when next used,
@@ -4207,19 +4307,29 @@ void applyQuality(RecompD3dPresenter *presenter)
     QualityRequest want;
     {
         std::lock_guard<std::mutex> lock(quality_lock);
-        if (quality_request.generation == presenter->quality_applied) return;
-        want = quality_request;
+        if (quality_request.generation != presenter->quality_applied) want = quality_request;
+        else if (presenter->dlaa_restore) want = presenter->quality;
+        else return;
     }
     const auto now = std::chrono::steady_clock::now();
     if (want.generation == presenter->quality_retry_generation && now < presenter->quality_retry_at) return;
     const bool old_smaa = presenter->smaa;
     const float old_sharpen = presenter->sharpen;
-    presenter->smaa = want.smaa;
+    const bool old_dlaa = presenter->dlaa_on;
+    if (!want.dlaa) presenter->dlaa_failed = false;
+    const bool dlaa = want.dlaa && startDlaa(presenter);
+    presenter->smaa = want.smaa && !dlaa;
     presenter->sharpen = want.sharpen;
     const float scale = std::isfinite(want.scale) ? std::clamp(want.scale, 1.0f, 8.0f) : 1.0f;
-    const UINT msaa = supportedSamples(presenter, std::clamp(want.msaa, 1u, 32u));
-    if (scale == presenter->scale && msaa == presenter->msaa) {
+    const UINT msaa = supportedSamples(presenter, dlaa ? 1u : std::clamp(want.msaa, 1u, 32u));
+    const auto applied = [&] {
+        presenter->quality = want;
         presenter->quality_applied = want.generation;
+        presenter->dlaa_restore = false;
+    };
+    setDlaa(presenter, dlaa);
+    if (scale == presenter->scale && msaa == presenter->msaa) {
+        applied();
         return;
     }
 
@@ -4251,8 +4361,10 @@ void applyQuality(RecompD3dPresenter *presenter)
         presenter->msaa = old_msaa;
         presenter->smaa = old_smaa;
         presenter->sharpen = old_sharpen;
+        setDlaa(presenter, old_dlaa);
         if (presenter->quality_retry_generation == want.generation) {
             presenter->quality_applied = want.generation;
+            presenter->dlaa_restore = false;
         } else {
             presenter->quality_retry_generation = want.generation;
             presenter->quality_retry_at = now + std::chrono::seconds(1);
@@ -4318,8 +4430,14 @@ void applyQuality(RecompD3dPresenter *presenter)
         releaseSsgi(presenter);
         releaseRtgi(presenter);
         releaseMotion(presenter);
+        releaseMotionObjects(presenter);
+        releaseDlaa(presenter);
+        if (old_dlaa && dlaa) {
+            finishDlaa(presenter);
+            recomp_dlaa_release();
+        }
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
-        presenter->quality_applied = want.generation;
+        applied();
     }
     releaseCom(picture);
     context->ClearState();
@@ -4490,13 +4608,7 @@ RecompD3dPresenterError submitPresent(
     resetRtgiCapture(presenter, true);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
-    presenter->motion_scene = presenter->motion_done = false;
-    // This frame's camera is the next one's previous; a frame without one breaks the history.
-    if (!present.pacing.intermediate) {
-        presenter->motion_previous = presenter->motion_camera;
-        if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
-    }
-    presenter->motion_camera = {};
+    endMotionFrame(presenter, !present.pacing.intermediate);
     if (!renderOutput(presenter, drawn ? presenter->vrr_target_view : presenter->present_target_view)) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
@@ -4650,6 +4762,8 @@ RecompD3dPresenterError submitPresent(
             foldReplayCounts(presenter);
             presenter->ssgi_history.report();
             reportRtgiStats(presenter);
+            reportDlaa(presenter);
+            reportMotionObjects(presenter);
             std::fill(std::begin(presenter->refresh_holds), std::end(presenter->refresh_holds), 0u);
             presenter->present_gaps.clear();
             presenter->present_call_max_ms = 0.0;
@@ -4921,6 +5035,8 @@ RecompD3dPresenterError d3d_backend_create(
     created->smaa = recompD3dEnvFlag("RECOMP_D3D_SMAA", false);
     created->native_depth_bias = recompD3dEnvFlag("RECOMP_D3D_NATIVE_DEPTH_BIAS");
     created->sharpen = recomp_cas_env_sharpness();
+    created->quality = {created->scale, created->msaa, created->smaa, created->sharpen,
+        recompD3dEnvFlag("RECOMP_D3D_DLAA", false)};
     created->motion = recomp_motion_env();
     if (created->motion.jitter) recomp_motion_jitter(0u, created->motion_jitter);
     if (created->motion.vectors) {
@@ -5200,6 +5316,11 @@ uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *presenter)
     return presenter->upscaler.submitted();
 }
 
+bool d3d_backend_dlaa_active(const RecompD3dPresenter *presenter)
+{
+    return presenter != nullptr && presenter->dlaa_on;
+}
+
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2])
 {
     if (presenter == nullptr || presenter->motion_texture == nullptr ||
@@ -5289,16 +5410,23 @@ void d3d_backend_discard_present(RecompD3dPresenter *p)
     d3d_backend_flush(p);
 }
 
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen)
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool dlaa)
 {
     std::lock_guard<std::mutex> lock(quality_lock);
     quality_request.scale = scale;
     quality_request.msaa = msaa;
     quality_request.smaa = smaa;
     quality_request.sharpen = sharpen;
+    quality_request.dlaa = dlaa;
     ++quality_request.generation;
-    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f\n",
-        scale, msaa, smaa ? 1 : 0, sharpen);
+    std::fprintf(stderr, "recomp d3d presenter: quality requested scale=%.3f msaa=%u smaa=%d sharpen=%.2f dlaa=%d\n",
+        scale, msaa, smaa ? 1 : 0, sharpen, dlaa ? 1 : 0);
+}
+
+bool d3d_backend_offer_dlaa(const char *folder)
+{
+    recomp_dlaa_configure(folder);
+    return true;
 }
 
 bool d3d_backend_quality_live()

@@ -2811,12 +2811,12 @@ static bool testLiveQuality()
         present.data.present = {5,1};
         passed &= expect("red frame", d3d_backend_submit(presenter, &clear));
         passed &= expect("first present", d3d_backend_submit(presenter, &present));
-        d3d_backend_set_quality(2.0f, 1u, false, 0.0f);
+        d3d_backend_set_quality(2.0f, 1u, false, 0.0f, false);
         passed &= expect("present then rebuild", d3d_backend_submit(presenter, &present));
         passed &= expect("carried present", d3d_backend_submit(presenter, &present));
     }
     d3d_backend_destroy(&presenter);
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
+    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
     if (passed) {
         FILE *file = std::fopen(path, "rb");
         int32_t size[2]{};
@@ -3093,7 +3093,7 @@ static bool testScaledMsaaDepthBias(bool live = false)
             passed &= expect("single-sample receiver", d3d_backend_submit(presenter, &command));
             RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
             present.data.present = {5, 1};
-            d3d_backend_set_quality(2.0f, 4u, false, 0.0f);
+            d3d_backend_set_quality(2.0f, 4u, false, 0.0f, false);
             passed &= expect("present then 4x", d3d_backend_submit(presenter, &present));
             passed &= expect("live MSAA bias clear", d3d_backend_submit(presenter, &clear));
         }
@@ -3137,7 +3137,7 @@ static bool testScaledMsaaDepthBias(bool live = false)
         passed &= expect("MSAA bias present", d3d_backend_submit(presenter, &present));
     }
     d3d_backend_destroy(&presenter);
-    if (live) d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
+    if (live) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
     if (passed) {
         FILE *file = std::fopen(path, "rb");
         if (!file) passed = false;
@@ -3611,7 +3611,7 @@ static bool testSharpen(bool ramp, bool live)
         passed &= expect("sharpen gamma", d3d_backend_submit(presenter, &gamma));
     }
     for (unsigned frame = 0u; passed && frame < (live ? 3u : 1u); ++frame) {
-        if (live && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
+        if (live && frame == 1u) d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
         auto clear = clearCommand();
         clear.data.clear.color = 0xff404040u;
         passed &= expect("sharpen clear", d3d_backend_submit(presenter, &clear));
@@ -3746,7 +3746,7 @@ static bool testMotionVectors(bool msaa)
         _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
         _putenv_s("RECOMP_D3D_FRAME_DUMP_AT", at);
         // An earlier test's quality request would otherwise reach this presenter's first present.
-        d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f);
+        d3d_backend_set_quality(1.0f, msaa ? 4u : 1u, false, 0.0f, false);
         RecompD3dPresenter *presenter = nullptr;
         bool ok = expect("create motion", d3d_backend_create(&config, &presenter));
         for (uint32_t frame = 0u; ok && frame < 4u; ++frame) {
@@ -3772,7 +3772,7 @@ static bool testMotionVectors(bool msaa)
     float first[4][2]{}, second[4][2]{};
     bool passed = run(first_path, "1", first) && run(second_path, "2", second);
     if (msaa) _putenv_s("RECOMP_D3D_MSAA", "");
-    d3d_backend_set_quality(1.0f, 1u, false, 0.0f);
+    d3d_backend_set_quality(1.0f, 1u, false, 0.0f, false);
     const auto close = [](const float (&v)[2], float x, float y) {
         return std::fabs(v[0] - x) < 0.05f && std::fabs(v[1] - y) < 0.05f;
     };

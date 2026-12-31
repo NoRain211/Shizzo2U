@@ -253,6 +253,66 @@
     {
       "sha256": "af5bd80569c76220c8521cc23779c31ae23373b35fb9d78b612743508c44f859",
       "reason": "The last four bytes of the PNG file signature (0x0D, 0x0A, 0x1A, 0x0A) from the PNG specification, written and checked by screenshot.c and screenshot_test.c, copied from committed DOA3 public source."
+    },
+    {
+      "sha256": "131391a7b00cb6a273332337f6be7569af44129ae4fd90fdce1c28995e9e6e45",
+      "reason": "The GUID of Streamline's Constants structure in NVIDIA's MIT-licensed sl_consts.h; not retail data."
+    },
+    {
+      "sha256": "dc17e7cd083b05cc05550cee6320b923b02f7c7862dec7076424747ca0431960",
+      "reason": "The GUID of Streamline's ResourceAllocationDesc structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "8f766fc8d584d51d4a6238548a7411a8c1f269c0e431df10b6bf2f6663ce6076",
+      "reason": "The GUID of Streamline's SubresourceRange structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "0a40818f39d3674165db0489c2ffc1bbc21c2abdf747ab68a4635317c8b9905a",
+      "reason": "The GUID of Streamline's Resource structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "8d965e157e70a630b56248ba4a3279b54c73b7ae7ca74eef0005fb935ee68baa",
+      "reason": "The GUID of Streamline's ResourceTag structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "915969502595b8f11de17387fc7a3b76090d4c7a6bec930cef672e754932cc76",
+      "reason": "The GUID of Streamline's PrecisionInfo structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "c2a51bf913414f2e8afb8dbb779779cb80857aa6dec453fd96931b9f53eb822c",
+      "reason": "The GUID of Streamline's Preferences structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "c63e9b88e8371b9ce2a61ecd8184a77d0a8605bce871d9f9a12eaa85ab624091",
+      "reason": "The GUID of Streamline's ViewportHandle structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "b3d3bc674d5b0883f55b6e661dcddadf590aeb17f142152c5b16afd1eed226b0",
+      "reason": "The GUID of Streamline's FeatureRequirements structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "fb8a877b21dc60eb7e46216a68a64e2321cc2f2b3f0ad4c0b15051560fc9d349",
+      "reason": "The GUID of Streamline's FeatureVersion structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "3ad381c9138abb8a38fd035beac4c2a659842c691386fe97e9fabaabfc7e711f",
+      "reason": "The GUID of Streamline's AdapterInfo structure in NVIDIA's MIT-licensed sl_core_types.h; not retail data."
+    },
+    {
+      "sha256": "438ac69c94977bd4f0e5194ef86fe1f8ba44b0573927a3f87ae3c600e98ebf4e",
+      "reason": "The GUID of Streamline's DLSSOptions structure in NVIDIA's MIT-licensed sl_dlss.h; not retail data."
+    },
+    {
+      "sha256": "984fb7f20dd5e8ef8fff860420bbb66ef59eb723270e9adae08841ecd4852df4",
+      "reason": "The GUID of Streamline's DLSSOptimalSettings structure in NVIDIA's MIT-licensed sl_dlss.h; not retail data."
+    },
+    {
+      "sha256": "091d548c405376710c542c3486387cff4a22e2a7ba9a1d54461b099378b6cba2",
+      "reason": "The GUID of Streamline's DLSSState structure in NVIDIA's MIT-licensed sl_dlss.h; not retail data."
+    },
+    {
+      "sha256": "ce8b2304986afbc24085f226dcfe3130f78495a60da4ed687c239b69cecd80e8",
+      "reason": "The RSA public key NVIDIA signs Streamline with, in its MIT-licensed sl_security.h; not retail data."
     }
   ],
   "binary_files": [

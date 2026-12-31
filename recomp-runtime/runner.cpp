@@ -332,12 +332,14 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_RESOLUTION:
     case RECOMP_PC_MSAA:
     case RECOMP_PC_SMAA:
+    case RECOMP_PC_DLAA:
     case RECOMP_PC_SHARPEN: {
         const unsigned height = RECOMP_PC_HEIGHTS[recomp_pc_settings_choice(RECOMP_PC_RESOLUTION)];
         const unsigned samples = RECOMP_PC_SAMPLES[recomp_pc_settings_choice(RECOMP_PC_MSAA)];
         const float sharpen = RECOMP_PC_SHARPNESS[recomp_pc_settings_choice(RECOMP_PC_SHARPEN)];
         recomp_d3d_presenter_set_quality(static_cast<float>(height) / 480.0f, samples,
-            recomp_pc_settings_choice(RECOMP_PC_SMAA) == 1u, sharpen);
+            recomp_pc_settings_choice(RECOMP_PC_SMAA) == 1u, sharpen,
+            recomp_pc_settings_choice(RECOMP_PC_DLAA) == 1u);
         break;
     }
     default: break;
@@ -549,7 +551,7 @@ static void installPcSettings(bool online)
     recomp_button_config_install(&rebind);
     // Both renderers rebuild their targets live (applyQuality in each presenter).
     const bool quality = recomp_d3d_presenter_quality_live();
-    for (unsigned setting : {RECOMP_PC_RESOLUTION, RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN})
+    for (unsigned setting : {RECOMP_PC_RESOLUTION, RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_DLAA})
         recomp_pc_settings_set_live(setting, quality);
     /* Synctest and Loopback compare whole runs against themselves: no
        per-player HUD colour or voices there. */
@@ -1106,6 +1108,9 @@ int main(int argc, char **argv)
     static const std::string netplayDigest = installMods(discRoot);
     recomp_texture_pack_configure(textureFolder());
     recomp_playstation_buttons_configure(textureFolder(), glyphFolder());
+    // NVIDIA's DLLs, which the player downloads: dlss/, beside mods/ and textures/.
+    recomp_pc_settings_offer_dlaa(recomp_d3d_presenter_offer_dlaa(
+        (std::filesystem::u8path(privateFolder()).parent_path() / "dlss").u8string().c_str()));
     recomp_netplay_session_init({discPath, netplayDigest.c_str(), &inputPulses, scriptedInputOnly, guestRam,
         std::filesystem::u8path(privateFolder()) / "play-logs"});
     recomp_netplay_session_start_live();

@@ -131,7 +131,7 @@ def saved_settings():
         options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
         options["dump_textures"] = saved["textureDump"]
-    for key, option in (("smaa", "smaa"), ("widescreen", "widescreen"),
+    for key, option in (("smaa", "smaa"), ("dlaa", "dlaa"), ("widescreen", "widescreen"),
                         ("vrr", "vrr"), ("skipIntro", "skip_intro"),
                         ("surround", "surround"), ("unlockAll", "unlock_all"), ("vulkan", "vulkan"),
                         ("d3d12", "d3d12"), ("freeCamera", "free_camera"), ("randomCpuCostumes", "random_cpu_costumes"),
@@ -268,7 +268,7 @@ def settings_env(env, cli, saved, swimsuits=None):
     options.update((name, value) for name, value in cli.items() if value is not None)
     env = dict(env)
     for name, option in (("RECOMP_D3D_WIDESCREEN", "widescreen"),
-                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"),
+                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"), ("RECOMP_D3D_DLAA", "dlaa"),
                          ("RECOMP_D3D_ANISOTROPY", "aniso"),
                          ("RECOMP_AUDIO_SURROUND", "surround"), ("RECOMP_D3D_VRR", "vrr"),
                          ("RECOMP_FREE_CAMERA", "free_camera"),
@@ -623,7 +623,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
         dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None, aniso=None, shadows=None, gi=None,
         ui_upscale=None, menu_categories=None, game="doa2u", analog_repeats=(), stop_milestone=None,
-        probe=1, input_from_menu=False, gui_errors=False):
+        probe=1, input_from_menu=False, gui_errors=False, dlaa=None):
     """saved: settings left as None take launcher.json's choices (settings_env).
     probe: which isolated play folder to use, so runners on one machine keep separate saves.
     gui_errors: show a failed game in a dialog."""
@@ -648,7 +648,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
     cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, resolution=resolution,
                surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
                dump_textures=dump_textures, lighting=lighting, fps=fps, aniso=aniso, shadows=shadows, gi=gi,
-               ui_upscale=ui_upscale, menu_categories=menu_categories)
+               ui_upscale=ui_upscale, menu_categories=menu_categories, dlaa=dlaa)
     env = os.environ.copy()
     # Direct3D 12 is a choice of SDL_GPU's driver, set for this child only.
     if d3d12 and sys.platform == "win32":
@@ -853,6 +853,9 @@ if __name__ == "__main__":
                         help="MSAA samples (1 disables); falls back to GPU support")
     parser.add_argument("--smaa", action=argparse.BooleanOptionalAction, default=None,
                         help="Apply SMAA Ultra after MSAA resolve")
+    parser.add_argument("--dlaa", action=argparse.BooleanOptionalAction, default=None,
+                        help="Use NVIDIA DLAA instead of MSAA and SMAA (Windows, Direct3D 11, an RTX GPU and "
+                             "NVIDIA's DLLs in dlss/; falls back to them)")
     parser.add_argument("--sharpen", choices=("off", "low", "medium", "high"),
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
     # Shortcuts made for older builds: --ao is ignored and per-pixel lighting is Original, as in saved settings.
@@ -951,7 +954,7 @@ if __name__ == "__main__":
                              ui_upscale=args.ui_upscale, menu_categories=args.menu_categories,
                              game=game,
                              analog_repeats=args.input_analog_pulse_every, stop_milestone=args.stop_on_milestone,
-                             probe=args.probe, input_from_menu=args.input_from_menu, gui_errors=gui_errors))
+                             probe=args.probe, input_from_menu=args.input_from_menu, gui_errors=gui_errors, dlaa=args.dlaa))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"Cannot run game: {error}", file=sys.stderr)
         if gui_errors:

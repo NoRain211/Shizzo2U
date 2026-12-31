@@ -137,7 +137,7 @@ def judge_live(logs):
 def command(scenario, seconds=None, probe=1):
     words = [sys.executable, str(ROOT / "tools/run_game.py"), "--isolated", "--probe", str(probe),
              "--input-from-menu", "--seconds", str(seconds or scenario.seconds), "--skip-intro", "--no-dedication-card",
-             "--no-swimsuits", "--game", "doa2u", "--resolution", "480", "--msaa", "1", "--no-smaa"]
+             "--no-swimsuits", "--game", "doa2u", "--resolution", "480", "--msaa", "1", "--no-smaa", "--no-dlaa"]
     if scenario.stop:
         words += ["--stop-on-milestone", scenario.stop]
     return words + [str(word) for word in scenario.inputs[probe - 1]]

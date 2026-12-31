@@ -41,6 +41,8 @@ uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *presenter);
 /* For tests: reads the motion vector (d3d_motion.h) the last frame wrote at
    host pixel x, y of the main target. False without one. */
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2]);
+/* Direct3D 11 backend only: whether DLAA replaces MSAA and SMAA now. */
+bool d3d_backend_dlaa_active(const RecompD3dPresenter *presenter);
 /* Compiles every boot shader this run may use into RECOMP_SHADER_CACHE, with no
    window and no GPU device: tools/build_game.py runs it after a build so the
    first launch finds them cached. Returns how many compiled. */
@@ -90,8 +92,9 @@ void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dC
    visibility tests) and clears what a PRESENT clears for the next frame. */
 void d3d_backend_discard_present(RecompD3dPresenter *presenter);
 /* recomp_d3d_presenter_set_quality, from any thread. */
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen);
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool dlaa);
 bool d3d_backend_quality_live();
+bool d3d_backend_offer_dlaa(const char *folder);
 /* recomp_d3d_presenter_set_display_mode, from any thread. */
 void d3d_backend_set_display_mode(unsigned mode);
 void d3d_backend_report_draw_textures();

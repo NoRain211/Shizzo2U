@@ -3828,7 +3828,10 @@ RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter)
     return RECOMP_D3D_PRESENTER_OK;
 }
 
-void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen)
+// DLAA is the Direct3D 11 presenter's.
+bool d3d_backend_offer_dlaa(const char *) { return false; }
+
+void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool)
 {
     std::lock_guard<std::mutex> lock(pending_quality_lock);
     if (active_presenter != nullptr) {

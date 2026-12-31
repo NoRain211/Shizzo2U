@@ -76,6 +76,9 @@ so and DOA2 Ultimate still builds.
 - **MSAA:** `Off`, `2x`, `4x` or `8x` (falls back to the GPU's highest
   supported sample count; Apple GPUs cap at `4x`).
 - **SMAA Ultra:** Post-process anti-aliasing applied after MSAA.
+- **DLAA:** NVIDIA's DLSS at native resolution, instead of MSAA and SMAA, on
+  Windows with Direct3D 11 and an RTX GPU. It needs files you download from
+  NVIDIA; see [Setting up DLAA](#setting-up-dlaa).
 - **Sharpening:** AMD FidelityFX CAS (`Off`, `Low`, `Medium`, `High`), applied
   after anti-aliasing.
 - **Texture Filtering** offers 16x anisotropic filtering for sharper textures
@@ -101,6 +104,35 @@ so and DOA2 Ultimate still builds.
 - **Windows HDR (Vulkan):** On a Windows HDR display, Vulkan presents through
   an scRGB swapchain at the window's SDR white level so it composes like
   Direct3D 11 and 12. Set `RECOMP_D3D_HDR=0` to disable.
+
+### Setting up DLAA
+
+DLAA needs Windows, the Direct3D 11 renderer, an NVIDIA RTX GPU and driver
+512.15 or newer. NVIDIA's licence does not allow its DLLs in this GPL project,
+so neither the repository nor a release holds them:
+
+1. Download `streamline-sdk-v2.14.16.zip` from NVIDIA's
+   [Streamline releases](https://github.com/NVIDIA-RTX/Streamline/releases).
+2. Make a folder named `dlss` beside `Launcher.exe`.
+3. Copy these four files from the ZIP's `bin/x64` folder into it:
+   `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll` and `nvngx_dlss.dll`.
+   Do not take them from `bin/x64/development`: those are unsigned, and the
+   game refuses them.
+4. Choose **Video > DLAA > On** in the launcher, or **PC SETTINGS > Graphics >
+   DLAA** in the game (DOA2 Ultimate; the row shows only on Direct3D 11).
+
+While DLAA runs, MSAA and SMAA are off; their choices are kept. If a file is
+missing, NVIDIA's signature is not valid, the GPU is not RTX or DLAA fails, the
+game uses your MSAA and SMAA choices and writes one line to the log that starts
+with `recomp d3d presenter: DLAA unavailable` and gives the reason.
+
+- DLAA smooths the 3D scene. The HUD and menus are drawn over it unchanged.
+- The motion data covers the camera, fighters with their hair and cloth, and
+  stage objects that move as a whole. Particles, water and see-through effects
+  get the motion of what is behind them, so they can blur or leave a faint trail.
+- The game asks for no updates and sends no data itself, but NVIDIA's
+  `sl.interposer.dll` starts the driver's own update check each time it loads.
+  Streamline has no switch for that.
 
 ### Frame pacing, VRR and high-FPS interpolation
 
@@ -592,7 +624,7 @@ saved `private/launcher.json` settings.
   dropping Disc 2 starts the build, choosing or dropping a DOA3, DOA4, DOAXBV,
   or Dimensions disc imports its soundtrack and supported extras, and choosing
   or dropping a DOAX2 disc imports its swimsuits and accessories), **Video**
-  (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
+  (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, DLAA on Windows, Sharpening,
   Lighting, Texture Filtering, Dynamic Shadows, Global Illumination, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
   Voice Chat, Text Chat), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Added Costumes, Christie,
@@ -639,6 +671,7 @@ profile).
 | | Lighting | Original, Realistic | Immediately |
 | | Shadows | Original, Shadow Map | Immediately |
 | | Global Illum. | Off, SSGI, RTGI (DXR) | Immediately |
+| | DLAA | Off, On (Direct3D 11 only) | Immediately |
 | **Audio** | Audio Output | Stereo, 5.1 Surround | Next launch |
 | | Music / S.E. / Voice Volume | 0–100 (synced with game profile) | Immediately |
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |
@@ -961,6 +994,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Christie (DOA3 import) | Playable with all 5 DOA3 costumes, DOA3 voice/subtitles, Command List / Exercise, DOA4 hit voices, and optional DOA4 slope throws; no Story mode, and special tag throws only with Helena |
 | Story, Watch, Sparring | Played in development runs (including 4K / 60 fps Watch fights on The Burai Zenin); other characters, Versus, Tag, Survival and Time Attack not fully played through |
 | Native 16:9, 16:10, 21:9, 32:9, up to 4K, MSAA (up to 8x), SMAA Ultra | Working; `32:9` tried in attract demo and Story character select on D3D11 and Vulkan |
+| DLAA (Windows, Direct3D 11) | Presenter tests pass against a stand-in DLL; not yet run with NVIDIA's |
 | Direct3D 11 & Vulkan (Windows) | Working (Vulkan not yet tested on AMD) |
 | Direct3D 12 (Windows) | Available in launcher; presenter tests pass on NVIDIA, not yet played through |
 | macOS (Metal) & Linux / Steam Deck (Vulkan) | Boot, menus and attract demo render at 60 fps with MSAA and SMAA ([building](building.md)) |

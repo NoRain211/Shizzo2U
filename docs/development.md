@@ -153,6 +153,18 @@ reflections on the polished floors listed in `floor_reflectance`
 (`d3d8_draw_adapter.c`); `RECOMP_D3D_RTR=0` turns them off. Set `RECOMP_PERF_COUNTER=1`
 to see traced and reprojected frame counts in the log.
 
+**DLAA** (`--dlaa`, `RECOMP_D3D_DLAA=1`) replaces MSAA and SMAA on Direct3D 11
+with an RTX GPU and [NVIDIA's DLLs](features.md#setting-up-dlaa) in `dlss/`
+beside `private/`, and falls back to them otherwise. `RECOMP_D3D_DLAA_LOG=1`
+prints Streamline's own log, and `RECOMP_PERF_COUNTER=1` adds
+`recomp dlaa: evaluated=N reset=N` and
+`recomp motion: objects=N ambiguous=N unmatched=N jumped=N`: draws that got their
+own motion in that second, and those that kept the camera's because another draw
+shares their buffers, the last frame lacks them or they jumped. The
+`recomp-runtime-d3d-dlaa` test runs the presenter against a fake interposer it
+builds, so it needs neither the DLLs nor an RTX GPU.
+`recomp_d3d_motion_objects_test --measure` prints the CPU time object motion adds.
+
 The saved lighting, shadow and GI choices follow `tools/launcher_settings_schema.json`, in PC
 SETTINGS index order; `tools/test_launcher_schema.py` checks the launchers,
 `run_game.py` and `pc_settings_store.cpp` against it. An older numeric

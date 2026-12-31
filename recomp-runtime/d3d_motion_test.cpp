@@ -70,6 +70,36 @@ int main()
     passed &= expect("constants", constants.params[0] == 1.0f && constants.viewport[2] == 640.0f &&
         constants.depth[1] == 1.0f && constants.depth[2] == 0.25f && constants.depth[3] == -0.125f);
 
+    // A camera continues while it moves a little; a cut, or no camera, does not.
+    const float projection[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1.01f, 1, 0, 0, -0.1f, 0};
+    float panned[16], cut[16];
+    std::memcpy(panned, projection, sizeof panned);
+    std::memcpy(cut, projection, sizeof cut);
+    panned[12] = 0.5f;
+    cut[12] = 30.0f;
+    RecompMotionCamera still{}, moved{}, away{};
+    recomp_motion_offer_camera(still, projection, viewport, jitter, 1u, projection);
+    recomp_motion_offer_camera(moved, panned, viewport, jitter, 1u, projection);
+    recomp_motion_offer_camera(away, cut, viewport, jitter, 1u, projection);
+    passed &= expect("continues", recomp_motion_continues(still, still) && recomp_motion_continues(moved, still));
+    passed &= expect("cut", !recomp_motion_continues(away, still) && !recomp_motion_continues(still, none) &&
+        !recomp_motion_continues(none, still) && !recomp_motion_continues(camera, camera));
+
+    // Only depth-tested 3D draws into the main target and its depth are jittered.
+    RecompD3dPresenterDrawCommand draw{};
+    RecompD3dVertexLayout layout{};
+    draw.has_transform = draw.depth.depth_test_enable = true;
+    passed &= expect("scene jitters", recompD3dMotionJitters(true, false, draw, layout) &&
+        !recompD3dMotionJitters(false, false, draw, layout) && !recompD3dMotionJitters(true, true, draw, layout));
+    layout.pretransformed = true;
+    passed &= expect("HUD does not", !recompD3dMotionJitters(true, false, draw, layout));
+    layout.pretransformed = false;
+    draw.target.offscreen = true;
+    passed &= expect("offscreen does not", !recompD3dMotionJitters(true, false, draw, layout));
+    draw.target.offscreen = false;
+    draw.target.custom_depth = true;
+    passed &= expect("another depth does not", !recompD3dMotionJitters(true, false, draw, layout));
+
     passed &= expect("half", recomp_motion_half(0x3c00u) == 1.0f && recomp_motion_half(0xc500u) == -5.0f &&
         recomp_motion_half(0x0000u) == 0.0f && near(recomp_motion_half(0x3555u), 0.333251953f));
     if (passed) std::puts("PASS motion vectors");

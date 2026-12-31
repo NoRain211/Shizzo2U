@@ -514,6 +514,10 @@ int main(int argc, char **argv)
     recomp_live_chat_set_placement(choices[RECOMP_PC_TEXT_CHAT]);
     recomp_netplay_session_set_delay_choice(choices[RECOMP_PC_NETPLAY_DELAY]);
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
+    // DLAA's DLLs are in dlss/ beside private/, as for DOA2U (runner.cpp).
+    if (launcherSettings != nullptr)
+        recomp_d3d_presenter_offer_dlaa((std::filesystem::u8path(launcherSettings).parent_path().parent_path() /
+            "dlss").u8string().c_str());
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_input_adapter_reset();

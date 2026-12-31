@@ -59,6 +59,7 @@ enum RecompPcSetting {
     RECOMP_PC_ANISOTROPY,    /* Off, 16x: 3D anisotropic texture filtering */
     RECOMP_PC_SHADOWS,       /* Original, Shadow Map: dynamic directional shadow map */
     RECOMP_PC_GI,            /* Off, SSGI, RTGI (DXR): global illumination */
+    RECOMP_PC_DLAA,          /* Off, On: NVIDIA DLAA instead of MSAA and SMAA (d3d_dlaa.h) */
     RECOMP_PC_SETTING_COUNT
 };
 
@@ -106,6 +107,8 @@ bool recomp_pc_settings_applies_now(unsigned setting);
 void recomp_pc_settings_set_live(unsigned setting, bool live);
 /* A row that is not live applies when the player leaves DOA ONLINE, not at the next launch. */
 void recomp_pc_settings_set_after_online(unsigned setting, bool on);
+/* Shows the DLAA row; hidden until the renderer says it has DLAA. */
+void recomp_pc_settings_offer_dlaa(bool on);
 
 typedef struct RecompPcSettingsHost {
     /* A choice the player changed; the host applies it if it applies now. */

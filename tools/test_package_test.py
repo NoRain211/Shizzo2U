@@ -114,6 +114,8 @@ class ReleaseSelectionTest(unittest.TestCase):
         # Texture dumps are extracted game art and replacement packs are the player's.
         self.assertFalse(shipped("textures/dumps/title.png", "windows"))
         self.assertFalse(shipped("textures/replacement/title.png", "linux"))
+        # NVIDIA's licence does not mix with the GPL: players download these themselves.
+        self.assertFalse(shipped("dlss/nvngx_dlss.dll", "windows"))
         self.assertTrue(lifter_shipped("tools/recomp/__main__.py"))
         self.assertTrue(lifter_shipped("LICENSES/LGPL-2.1.txt"))
         self.assertTrue(lifter_shipped("templates/runtime/recomp_types.h"))

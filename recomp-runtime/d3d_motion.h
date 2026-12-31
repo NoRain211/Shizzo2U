@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Sub-pixel jitter and camera motion vectors, the inputs a temporal upscaler
+/* Sub-pixel jitter and motion vectors, the inputs a temporal upscaler
    such as DLSS needs. The game supplies neither, so both presenters derive
    them; everything is opt-in:
 
-     RECOMP_D3D_MOTION_VECTORS=1  compute the scene's camera motion each frame
+     RECOMP_D3D_MOTION_VECTORS=1  compute the scene's motion each frame
      RECOMP_D3D_JITTER=1          offset 3D scene draws by a Halton (2, 3)
                                   pattern of 8 phases; implies motion vectors
      RECOMP_D3D_MOTION_DEBUG=1    blend the vectors over the scene: grey is
@@ -27,11 +27,13 @@
    main target's size, in host pixels from the current to the previous position
    (the DLSS convention). A frame without a camera, or the first one, is zero,
    and so is the target after a frame with no scene draw.
-   Objects that move on their own are not captured yet: they get the camera's
-   motion. */
+   Direct3D 11 then draws fighters, and stage objects whose world changed, over
+   it with their own motion (d3d_motion_objects_d3d11.h). SDL_GPU, which DLAA
+   does not run on, gives them the camera's. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_H
 #define DOA2U_RECOMP_D3D_MOTION_H
 
+#include "d3d_matrix.h"
 #include "d3d_scene.h"
 
 #include <cmath>
@@ -77,9 +79,11 @@ inline void recomp_motion_jitter(uint32_t frame, float out[2])
 
 /* One frame's scene camera: row-vector view x projection, the viewport it
    drew with in host pixels (x, y, width, height, min and max depth), the
-   jitter baked into that frame and how many indices the naming draw had. */
+   jitter baked into that frame and how many indices the naming draw had.
+   projection is its projection alone, all zero when not offered. */
 struct RecompMotionCamera {
     float view_projection[16];
+    float projection[16];
     float viewport[6];
     float jitter[2];
     uint32_t indices;
@@ -89,7 +93,7 @@ struct RecompMotionCamera {
 /* Takes the draw's camera when it is the frame's largest fixed-function scene
    draw so far. A zero or non-finite matrix, or an empty viewport, is skipped. */
 inline void recomp_motion_offer_camera(RecompMotionCamera &camera, const float view_projection[16],
-    const float viewport[6], const float jitter[2], uint32_t indices)
+    const float viewport[6], const float jitter[2], uint32_t indices, const float *projection = nullptr)
 {
     if (camera.valid && indices <= camera.indices) return;
     if (!(viewport[2] > 0.0f) || !(viewport[3] > 0.0f) || !(viewport[5] > viewport[4])) return;
@@ -100,6 +104,7 @@ inline void recomp_motion_offer_camera(RecompMotionCamera &camera, const float v
     }
     if (!any) return;
     std::memcpy(camera.view_projection, view_projection, sizeof camera.view_projection);
+    if (projection != nullptr) std::memcpy(camera.projection, projection, sizeof camera.projection);
     std::memcpy(camera.viewport, viewport, sizeof camera.viewport);
     camera.jitter[0] = jitter[0];
     camera.jitter[1] = jitter[1];
@@ -147,6 +152,17 @@ inline bool recomp_motion_invert(const float m[16], float out[16])
     if (!std::isfinite(det) || std::fabs(det) < 1.0e-30) return false;
     for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(inv[i] / det);
     return true;
+}
+
+/* Whether current follows previous closely enough to reuse its picture: false
+   without one of them, or across a camera cut. */
+inline bool recomp_motion_continues(const RecompMotionCamera &current, const RecompMotionCamera &previous)
+{
+    Float4x4 inverse, before;
+    if (!current.valid || !previous.valid || !recomp_scene_projection(current.projection) ||
+        !matrixInverse(current.view_projection, &inverse.m[0][0])) return false;
+    std::memcpy(&before, previous.view_projection, sizeof before);
+    return cameraContinues(inverse * before, current.projection[10], current.projection[14]);
 }
 
 /* The reprojection pass's constants: this frame's clip-to-world, last
@@ -252,7 +268,8 @@ inline void recompD3dMotionDrawBoundary(
     if (!vectors_enabled) return;
     if (recompD3dSceneDraw(draw, layout)) {
         motion_scene = true;
-        if (!draw.has_transform || draw.program_count != 0u) return;
+        // The next frame's vectors start from the camera this one's were written with.
+        if (motion_done || !draw.has_transform || draw.program_count != 0u) return;
         /* The camera's viewport in host pixels of the main target, which may
            not be bound yet, so its scale comes from its size. */
         const float width = static_cast<float>(main_width);
@@ -269,7 +286,7 @@ inline void recompD3dMotionDrawBoundary(
             viewport[5] = draw.viewport[5];
         }
         recomp_motion_offer_camera(motion_camera, draw.view_projection, viewport,
-            motion_jitter, draw.index_count != 0u ? draw.index_count : draw.vertex_count);
+            motion_jitter, draw.index_count != 0u ? draw.index_count : draw.vertex_count, draw.projection);
     } else if (motion_scene && !motion_done && !draw.target.offscreen &&
         layout.pretransformed) {
         run_motion();

@@ -112,6 +112,19 @@
       {"value": true, "label": "On"}
     ]
   },
+  "dlaa": {
+    "page": "Video",
+    "label": "DLAA",
+    "description": "RTX GPUs on D3D 11: replaces MSAA and SMAA; needs NVIDIA's DLSS files in the dlss folder (docs/features.md)",
+    "type": "bool",
+    "default": false,
+    "platforms": ["windows"],
+    "doa1u": true,
+    "choices": [
+      {"value": false, "label": "Off"},
+      {"value": true, "label": "On"}
+    ]
+  },
   "sharpen": {
     "page": "Video",
     "label": "Sharpening",
