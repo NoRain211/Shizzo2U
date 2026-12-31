@@ -356,7 +356,7 @@ DANGER_WALL_TYPE = 0x14
 CAMERA_WALL = 1
 
 # Per-stage clockwise collision polygons and per-edge DOA2U wall types audited against DOA4's
-# S*_DAT.BIN collision chunks (CP, RAY, TS2, NY) and stage meshes (AQU, KYR, POL).
+# S*_DAT.BIN collision chunks (CP, RAY, NY) and stage meshes (AQU, KYR, POL).
 COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
     # AQU (Tatami): open wall-less tatami mat (0 vertical wall tris in stage_AQU.tp).
     "AQU": tuple((pt, PLAIN_STOP_TYPE) for pt in ARENAS["AQU"]),
@@ -396,25 +396,6 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
     # RAY (The Crash Club, SRAY_DAT.BIN chunk[0]): 24-sided circle r=5.70m, all type 0x25 (danger wall).
     "RAY": tuple(((-5.7 * math.cos(i * math.tau / 24), 5.7 * math.sin(i * math.tau / 24)), DANGER_WALL_TYPE)
                  for i in range(24)),
-    # TS2 (Temple Hall, STS2_DAT.BIN chunk[0]): 16-vertex hall perimeter; south center entrance is 0x10 plain stop.
-    "TS2": (
-        ((-2.70, -6.92), WALL_TYPE),
-        ((-3.32, -6.56), WALL_TYPE),
-        ((-4.80, -2.55), WALL_TYPE),
-        ((-6.85, 0.35), WALL_TYPE),
-        ((-5.87, 3.37), WALL_TYPE),
-        ((-3.40, 4.56), WALL_TYPE),
-        ((-2.40, 4.70), WALL_TYPE),
-        ((2.45, 4.70), WALL_TYPE),
-        ((3.35, 4.58), WALL_TYPE),
-        ((5.78, 3.40), WALL_TYPE),
-        ((6.83, 0.45), WALL_TYPE),
-        ((4.75, -2.65), WALL_TYPE),
-        ((3.35, -6.45), WALL_TYPE),
-        ((2.61, -6.93), WALL_TYPE),
-        ((0.88, -6.93), PLAIN_STOP_TYPE),
-        ((-0.86, -6.92), WALL_TYPE),
-    ),
 }
 
 # The Dojo's breakable screens (DOA4 0x834c73f0 shoji[0..23]), by the wall they stand in: (axis, ((obj, x, z), ...)).
@@ -3510,6 +3491,8 @@ def build_manifest(
     meta = DOA4_STAGE_META.get(code, {})
     outline = ARENAS.get(code, ARENAS["AQU"])
     col_outline, col_types = collision_outline_and_types(code)
+    if areas:
+        col_outline = areas[0].get("corners", ())
     movers = movers or {}
     moving = {i for models in movers.values() for i in models}
     if dust_model is not None:
@@ -3549,8 +3532,9 @@ def build_manifest(
         manifest["effects"]["actors"] = {**(actors or {}), **_gulls(code, movers)}
         if actors:
             actors["chickens"]["walls_of"] = areas[0]["wall_count"]
-        for row in areas:
-            row.pop("wall_runs", None)
+    for row in areas or ():
+        for key in ("wall_runs", "corners"):
+            row.pop(key, None)
     if thumbnails is not None:
         if thumbnails[0]:
             manifest["thumbnail_4x3"] = thumbnails[0]

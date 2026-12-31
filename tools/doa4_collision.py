@@ -64,6 +64,8 @@ AREAS: Dict[str, Tuple[Level, ...]] = {
     ),
     # By DOA4's area numbers. Every one but the awning is the beach.
     "MK2": (_BEACH, _BEACH, _BEACH, _AWNING, _BEACH, _BEACH),
+    # Temple Hall (stage 0x1e), bound by 0x826e64b8: its walls go around the pillars.
+    "TS2": (Level(0, 0x12, 0x18, 0x8B, (-20, 20, -18, 18), 1024.0, ((0.0, 0.0),)),),
 }
 # Where a fight can start: x, z, heading, distance (0x82c55770). None starts on the beach.
 STARTS = {"MK": ((-0.67, -0.25, 0x0000, 2.0), (-1.6, -2.97, 0xC000, 2.0), (-0.3, -2.73, 0x4E38, 2.0),
@@ -256,7 +258,7 @@ def _touches(wall: _Wall, play: set, min_x: float, min_z: float) -> bool:
 
 def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tuple[bytes, Dict[str, object]]:
     """One sub-area of collision.bin and the numbers stage.json gives with it, and "wall_runs": where the walls of each of
-    DOA4's ids are, as (first, count)."""
+    DOA4's ids are, as (first, count), and "corners": the places (x, z) that the walls join."""
     chunk, box = _read_chunk(dat, level), level.box
     width, height = (round((box[k + 1] - box[k]) / CELL) + 1 for k in (0, 2))
     floor = _floor(chunk, box, width, height)
@@ -316,7 +318,7 @@ def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tu
     return data + bytes(-len(data) % 16), {
         "grid_w": width, "grid_h": height, "cell_size": CELL, "height_scale": level.height_scale, "base_y": base_y,
         "min_x": min_x, "min_z": min_z, "max_x": min_x + (width - 1) * CELL, "max_z": min_z + (height - 1) * CELL,
-        "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs,
+        "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs, "corners": list(corners),
         **({"bounce_damage": level.bounce_damage} if level.bounce_damage else {}),
     }
 

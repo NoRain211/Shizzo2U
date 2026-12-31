@@ -738,9 +738,11 @@ whose fight is not at its origin.
   `COLLISION_WALLS` have a type for each side: `0x10` stops a fighter, `0x12` is
   a wall to be slammed into, `0x14` a danger wall. DOA2U's danger bounce carries a
   fighter two meters out through the wall and throws them back; in DOA4 they stay
-  at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage. `CP`, `RAY`, `TS2` and `NY`
-  take them from DOA4's collision files (`S*_DAT.BIN`). Those of `AQU`, `POL`
-  and `KYR` belong to other arenas, so their walls are measured. The Dojo's
+  at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage. `CP`, `RAY` and `NY`
+  take them from DOA4's collision files (`S*_DAT.BIN`), and `TS2` is converted from its file whole, as Seaside Market
+  is, so that its walls go around the pillars. `AQU`, `POL` and `KYR` have no collision in DOA4: their bind hook
+  (`+0x3c`) is the common `0x82546ca8`, which sets no triangles and no walls, and their files belong to other arenas.
+  So their walls are measured from what is drawn. The Dojo's
   screens and Seaside Market's stalls break, and the market has ledges to fall from (section 4.1); others
   stay solid. The outer walls of the rooms in `effects.room` use the next type up
   (`0x11`, `0x13`), which does the same to a fighter and holds the camera too.
@@ -984,8 +986,10 @@ event `0x826e6790` (`0x826e6b30`), DOF `0x826eee50`.
   `converted`, see above).
 - Stage-transition breakables (upper-tier drop): the four intact wooden
   upper-balcony panels (`0x82f34740`, `obj 210..213` at `y = 11.1835,
-  z = 4.3344`, yaw `180°`) are placed statically (`converted`); the upper-tier
-  drop transition, shatter frames (`obj 62, 70, 90`, `obj 214..217`), and 42
+  z = 4.3344`, yaw `180°`) are placed statically (`converted`). Nobody fights up there: Temple Hall is the lower
+  half of a pair (`0x82c49ddc`: `0x10` above, `0x1e` below, `-2` = nothing under it), so the panels are
+  the way in for a fall from stage `0x10` (`TS`). `0x826e6960` breaks them once; what sets its flag was not found.
+  Converting that needs `TS` as the `partner` above. The drop, shatter frames (`obj 62, 70, 90`, `obj 214..217`), and 42
   debris pieces (`0x82ba6f48`: `obj 63..68, 71..88, 91..108`) are `not converted`.
 
 **Dojo (`NY`) scripts.** Stage ID `15` (vtable `0x8228c868`): init `0x826515a8`,

@@ -53,7 +53,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 if code == "AQU":
                     self.assertEqual(edge[2], (0xC000, 0, 0x4000, 0x8000)[i])
         # Audited DOA4 collision types: RAY 24-gon danger walls, CP neon danger wall & plain-stop street ends,
-        # TS2 non-convex hall + plain-stop center door, NY open veranda, AQU/POL wall-less plain stops.
+        # NY open veranda, AQU/POL wall-less plain stops.
         ray_out, ray_types = conv.collision_outline_and_types("RAY")
         self.assertEqual(len(ray_out), 24)
         self.assertEqual(set(ray_types), {conv.DANGER_WALL_TYPE})
@@ -62,20 +62,18 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertIn(conv.DANGER_WALL_TYPE, cp_types)
         self.assertIn(conv.PLAIN_STOP_TYPE, cp_types)
         self.assertTrue(conv.build_manifest("CP", None, [])["areas"][0]["danger_walls"])
-        ts2_out, ts2_types = conv.collision_outline_and_types("TS2")
-        self.assertEqual(len(ts2_out), 16)
-        self.assertIn(conv.PLAIN_STOP_TYPE, ts2_types)
-        # Non-convex TS2 check: alcove at (-6.0, 0.35) is inside; pinched column outside (-5.8, -4.5) is out.
-        ts2_data = conv.build_heightmap("TS2")
-        def cell_at(hx: float, hz: float) -> int:
-            ix = round(hx / 0.25) + 41
-            iz = round(hz / 0.25) + 41
-            return struct.unpack_from("<H", ts2_data, 40 + (ix * 83 + iz) * 2)[0]
-        self.assertEqual(cell_at(-6.0, 0.25), 0)
-        self.assertEqual(cell_at(-5.75, -4.5), 0xF000)
         self.assertIn(conv.PLAIN_STOP_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
         self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
         self.assertEqual(set(conv.collision_outline_and_types("POL")[1]), {conv.PLAIN_STOP_TYPE})
+
+    def test_temple_hall_hides_its_walls_past_doa4s_own(self) -> None:
+        self.assertNotIn("TS2", conv.COLLISION_WALLS)
+        area = {"wall_count": 3, "wall_runs": {}, "corners": [(-9.0, 0.0), (0.0, 4.0), (9.0, 0.0)]}
+        shape = {(x, y, z) for x in (-9.5, -9.2) for y in (0, 3) for z in (-0.5, 0.5)}
+        pieces = [conv.build_manifest("TS2", None, [shape], areas=areas)["effects"]["fade"]["pieces"][0]
+                  for areas in ([dict(area)], [{**area, "corners": [(0.0, 0.0)]}])]
+        far, near = (min(x for x, _, _ in piece["vertices"]) for piece in pieces)
+        self.assertLess(far, near - 1)
 
     def test_manifest(self) -> None:
         stage = conv.build_manifest("POL", None, [{(0, 0, 0), (1, 1, 1)}] * 3)

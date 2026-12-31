@@ -61,6 +61,7 @@ class TestDoa4Collision(unittest.TestCase):
         (a, b, yaw, kind, _), = _walls(data, row)
         self.assertEqual(kind, 0x12)
         self.assertEqual(yaw, collision._yaw(_CORNERS[0], _CORNERS[1]))
+        self.assertEqual(set(row["corners"]), set(_CORNERS[:2]))
 
     def test_walls_by_type_and_group(self) -> None:
         walls = [(2, 3, 0x26, 9, 0, 0), (4, 5, collision.STALL_FRONT, 3, 2, 0), (0, 1, 0x10, 4, 3, 3), (0, 1, 5, 7, 0, 0)]
