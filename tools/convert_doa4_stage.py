@@ -1438,6 +1438,14 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     if stage_code == "NY":
         for obj in sea.mirrored:
             movers[_NY_REFLECTED - obj] = [list(cand) for cand in candidates if owners.get(id(cand[3]), (None,))[0] == obj]
+        # What hides together is one model, or there would be too many pieces. An area that leaves out some of it keeps those apart.
+        for objects in _NY_FADES.values():
+            for part in (objects & _NY_OUTSIDE, objects - _NY_OUTSIDE):
+                own = [cand for cand in candidates if owners.get(id(cand[3]), (None,))[0] in part]
+                if len(own) > 1:
+                    joined = _join(own)
+                    owners.update({id(cand[3]): (min(part), cand[3]) for cand in joined})
+                    candidates = [cand for cand in candidates if not any(cand is other for other in own)] + joined
     model_objects = [owners.get(id(cand[3]), (None,))[0] for cand in candidates]
     mover_models = {}
     for obj_idx, own in movers.items():
@@ -2358,7 +2366,7 @@ def _flag_books(code: str, movers: Dict[int, List[int]]) -> List[Dict[str, objec
     return books
 
 
-FADE_VOLUMES_ENTRY = {"MK": 6, "MK2": 3}
+FADE_VOLUMES_ENTRY = {"MK": 6, "MK2": 3, "NY": 3}
 FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
     "MK": (
         _FadeGroup((0,), (84, 124, 342, 347, 348)),
@@ -2832,6 +2840,7 @@ _NY_BLINDS = (
     (131, 132, 133, (-1.6025, 2.425, -0.025), 90.0),
     (134, 135, 136, (-1.6025, 2.425, 1.975), 90.0),
 )
+_NY_BLIND_BEAMS = (224, 222, 223)  # the beam of each three
 _NY_FLAMES_LAMP = (
     # DOA4 0x834c71f0..0x834c72b0: 5 corridor hanging lamp flames (obj 184..188 chains + 189 shade + 190 flame).
     (-3.1967, 1.9578, 8.4984), (-3.1727, 1.9578, 11.7068), (-3.1967, 1.9578, 14.8997),
@@ -2855,7 +2864,20 @@ _NY_MOVING = (
 _NY_OUTSIDE = _ids(
     "2-11,46,58-63,67-70,72,74-77,83,106-108,118,138-148,150-152,154-182,196-199,201-203,205-210,216-217,"
     "225-231,238,240,242-245,247,249-250,252,254-255,257,259-267,269-271,273,275,277,279,286-287")
+# The objects that hide with each of the Dojo's own fade volumes (0x82bbd6b8). Those of the screens (1-8, 12-16) go
+# with _NY_SCREENS, that of the revolving wall (0) with nothing.
+_NY_FADES = {volume: _ids(objects) for volume, objects in {
+    9: "63", 10: "64", 11: "65", 17: "146", 18: "147", 19: "58,61,67,143,156,175,196,228,230-231", 20: "172,243",
+    21: "59,62,83,144,161,171,176,216,226", 22: "173,244", 23: "148,150-151,164", 24: "152,154-155,165",
+    25: "141,157,160,168,178-179", 26: "107,142,158-159,169,177,180", 27: "183", 39: "55,78,211", 40: "79,212", 41: "80,213",
+    42: "81,214", 43: "218", 44: "219", 45: "57,220", 46: "56,221", 47: "222", 48: "223", 49: "224", 50: "108,225",
+    51: "200,246", 52: "247", 53: "60,248", 54: "75,207,233-234,290-291", 55: "76,198,208,232,235-236",
+    56: "46,118,197,240-241,250,273", 57: "68,201,261", 58: "69,202,262", 59: "70,203,263,277",
+    60: "204,251,254,264,271,274,278", 61: "72,199,205-206,242,255,260,265,272,275", 62: "215,239,253,256,276", 63: "217,259",
+    64: "292", 65: "293", 66: "294"}.items()}
 _NY_REFLECTED = -500  # movers[_NY_REFLECTED - obj]: a copy for the pond's mirror image
+_NY_FADE_FLOOR = 0.2  # 0x82177bcc: these never hide whole (0x82bbdc48)
+_NY_FADES_IN_PART = set(range(1, 17)) | {23, 24} | set(range(39, 51))
 # The revolving wall: 0x82ebcf20, drawn by its object 0 inside and 1 outside (0x8265c940). Its turn is 0x82bbe2f0, in
 # degrees at each update: half a turn in a second, quick at first.
 _NY_DOOR = (2.0, 1.495, -8.0)
@@ -3012,7 +3034,7 @@ def _ts2_scripts(movers: Dict[int, List[int]], shapes, pieces, outline) -> Tuple
     return extra_models, books, props
 
 
-def _ny_scripts(movers: Dict[int, List[int]], pieces, outline) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
+def _ny_scripts(movers: Dict[int, List[int]], pieces, outline, beams: Sequence[int] = ()) -> Tuple[List[Dict[str, object]], List[Dict[str, object]], List[Dict[str, object]]]:
     """DOA4 NY mirror room, hanging lanterns/glows, bamboo blinds/tassels, breakable shoji, and corridor lamps/flames."""
     extra_models: List[Dict[str, object]] = []
     books: List[Dict[str, object]] = []
@@ -3048,15 +3070,16 @@ def _ny_scripts(movers: Dict[int, List[int]], pieces, outline) -> Tuple[List[Dic
 
     # 9 bamboo blinds and 18 hanging tassels (tassel cloth attachment points from 0x834c76d0: x=0.475 and 1.4625, y=-0.51).
     for bi, (blind, t0, t1, (bx, by, bz), yaw) in enumerate(_NY_BLINDS):
+        beam = {"fade_model": beams[bi // 3]} if beams else {}  # a blind hides with the beam it hangs from
         for m in movers.get(blind, ()):
-            inst: Dict[str, object] = {"pos": [bx, by, bz], "rot": [0.0, yaw, 0.0], "phase": bi * 23}
+            inst: Dict[str, object] = {"pos": [bx, by, bz], "rot": [0.0, yaw, 0.0], "phase": bi * 23, **beam}
             books.append({"frames": [m], "period": 1, "rot_order": "xyz",
                           "wobble": [1.8, 0.0, 0.0], "wobble_period": [210, 0, 0], "instances": [inst]})
         for ti, (tobj, lx) in enumerate(((t0, 0.475), (t1, 1.4625))):
             rx, ry, rz = _rot_y_vec(lx, -0.51, 0.0, yaw)
             for m in movers.get(tobj, ()):
                 inst = {"pos": [round(bx + rx, 4), round(by + ry, 4), round(bz + rz, 4)],
-                        "rot": [0.0, yaw, 0.0], "phase": bi * 23 + ti * 13}
+                        "rot": [0.0, yaw, 0.0], "phase": bi * 23 + ti * 13, **beam}
                 books.append({"frames": [m], "period": 1, "rot_order": "xyz",
                               "wobble": [4.0, 0.0, 2.5], "wobble_period": [160, 0, 195], "instances": [inst]})
 
@@ -3398,6 +3421,23 @@ def _fade_volumes(dat: bytes, code: str) -> List[Tuple[List[Tuple[float, ...]], 
     return volumes
 
 
+def _fade_piece(model: int, vertices, triangles) -> Dict[str, object]:
+    center = [(min(axis) + max(axis)) / 2 for axis in zip(*vertices)]
+    return {"model_index": model, "sphere": [*center, max(math.dist(center, v) for v in vertices)],
+            "vertices": vertices, "triangles": triangles}
+
+
+def _ny_fades(model_objects: Sequence[Optional[int]], volumes) -> Dict[str, object]:
+    pieces = []
+    for volume, objects in _NY_FADES.items():
+        for model, obj in enumerate(model_objects):
+            if obj in objects:
+                pieces.append(_fade_piece(model, *volumes[volume]))
+                if volume in _NY_FADES_IN_PART:
+                    pieces[-1]["min_alpha"] = _NY_FADE_FLOOR
+    return {"reach": 0.0, "rate": 0.25, "pieces": pieces}  # DOA4: 0.1, for a camera that turns slower
+
+
 def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, object]:
     pieces = []
     # DOA4's volumes of the palms are their trunks. DOA2U's fall camera comes down through the leaves.
@@ -3414,10 +3454,7 @@ def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, 
             vertices += corners
         if not vertices:
             continue
-        center = [(min(axis) + max(axis)) / 2 for axis in zip(*vertices)]
-        for model in models:
-            pieces.append({"model_index": model, "sphere": [*center, max(math.dist(center, v) for v in vertices)],
-                           "vertices": vertices, "triangles": triangles})
+        pieces += [_fade_piece(model, vertices, triangles) for model in models]
     return {"reach": 0.0, "rate": 0.1, "near": 0.5, "pieces": pieces}
 
 
@@ -3666,7 +3703,7 @@ def build_manifest(
     for key in ("partner", "lower", "transitions"):
         if key in meta:
             manifest[key] = meta[key]
-    if fade_volumes is not None:
+    if fade_volumes is not None and code in FADE_GROUPS:
         models += [{"model_index": i} for n, group in enumerate(FADE_GROUPS[code]) if not group.sway
                    for i in movers[_FADE_GROUP_MODELS - n]]
         manifest["effects"] = {"fade": _group_fades(code, movers, fade_volumes),
@@ -3716,8 +3753,10 @@ def build_manifest(
             effects.setdefault("props", []).extend(ts2_props)
     if code == "NY" and movers:
         effects = manifest.setdefault("effects", {})
-        pieces = effects.setdefault("fade", {"reach": 0.0, "rate": 0.25, "pieces": []})["pieces"]
-        extra_models, ny_books, ny_props = _ny_scripts(movers, pieces, col_outline)
+        effects["fade"] = _ny_fades(model_objects, fade_volumes or ())
+        extra_models, ny_books, ny_props = _ny_scripts(
+            movers, effects["fade"]["pieces"], col_outline,
+            [model_objects.index(obj) for obj in _NY_BLIND_BEAMS if obj in model_objects])
         models.extend(extra_models)
         if ny_books:
             effects.setdefault("flipbooks", []).extend(ny_books)
@@ -3773,7 +3812,7 @@ def convert_iso_stage(
             if want_disc_16x9 and "SPSTGW.XPR" in spr_by_name:
                 e = spr_by_name["SPSTGW.XPR"]
                 sp_stg_w = fs.read_at("spr.afs", e.offset, e.size)
-        dat_entry = by_name.get(f"S{code}_DAT.BIN") if code in SPECTATORS or code in doa4_collision.AREAS else None
+        dat_entry = by_name.get(f"S{code}_DAT.BIN") if any(code in table for table in (SPECTATORS, doa4_collision.AREAS, FADE_VOLUMES_ENTRY)) else None
         dat_buf = fs.read_at("stg.afs", dat_entry.offset, dat_entry.size) if dat_entry is not None else b""
         moves: Dict[Tuple[str, str], bytes] = {}
         for archive in ("anm.afs", "mot.afs") if code in doa4_vault.RAILS else ():
@@ -3814,7 +3853,7 @@ def convert_iso_stage(
 
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"),
                               (t4_name, t16_name) if (t4_name or t16_name) else None, areas,
-                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"], vault,
+                              _fade_volumes(dat_buf, code) if code in FADE_VOLUMES_ENTRY else None, stats["actors"], stats["lying"], vault,
                               stats["model_objects"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     # In a file of its own: players must have the same stage.json to meet online, and sounds need ffmpeg.

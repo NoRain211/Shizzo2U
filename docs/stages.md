@@ -743,9 +743,6 @@ whose fight is not at its origin.
   minute. `effects.room` therefore fits the view itself.
   Its `ceiling` is a chosen height, under Kyoto Room's ceiling and under the
   partitions between the Dojo's rooms, which would hide a fight behind them.
-  DOA4 also gives 67 volumes of `SNY_DAT.BIN` an alpha each and ties them to
-  the Dojo's objects (`0x826540b8`). How it uses them was not read, and they
-  are not converted.
 - **Crash Club floor.** The dots under the glass (`obj 171`) are drawn before the
   neon grid (`obj 192`), as in DOA4, so they do not cover it.
 - **Tatami.** `AQU` holds two mats (`obj 2` detailed, `obj 1` flat LOD) and a
@@ -1087,6 +1084,10 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
 - Side gate/shrine `obj 183` (`0x82ebcef0` at `(3.973, 0.1, -5.608)`,
   `0x8265b7f8`): placed statically, turned as DOA4 has it (`0x82ebcf08`) (`converted`; it rocks when it is hit,
   `0x8265b6e0`: `not converted`).
+- Camera: 67 volumes of `SNY_DAT.BIN` tie to the Dojo's objects (`0x826540b8`, `0x82bbd6b8`), as in Seaside
+  Market. What stands between the camera and a fighter fades by them, the lintels, the corridor's posts and the
+  veranda's railing (`0x82bbdc48`) to 0.2 (`0x82177bcc`): `converted` via `effects.fade`. They fade in 4
+  updates, not in DOA4's 10, as DOA2U's camera turns faster.
 - Fighter floor-dust particles (`0x82654de0`/`0x82706050`, scale `0.35`, tint
   `255, 235, 210`): `converted` via `effects.particles`.
 - The veranda (area 1, `g_82fb8fa7 == 1`), a roofed porch above the garden: `converted`. A hard hit into the

@@ -811,7 +811,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         # Models of objects 7 (the garden, always), 222-224 (beams inside), 1 (the wall's outer side), 146 (a pillar), 71 (the pond) and
         # a hill's copy for it.
         objects = [7, 222, 1, 146, 223, 224, 71, conv._NY_REFLECTED - 10]
-        ny = conv.build_manifest("NY", None, [{(0, 0, 0)}] * 8, {1: [2], objects[7]: [7]}, model_objects=objects)
+        volumes = [([(k, 0, 0), (k + 1, 0, 0), (k, 1, 0)], [(0, 1, 2)]) for k in range(67)]
+        ny = conv.build_manifest("NY", None, [{(0, 0, 0)}] * 8, {1: [2], objects[7]: [7]}, fade_volumes=volumes, model_objects=objects)
         room, veranda = ny["areas"]
         self.assertTrue(room["danger_through"] and veranda["danger_through"])
         self.assertEqual((room["next"], veranda["next"]), ([{"to": 1}], [{"to": 0}]))
@@ -833,6 +834,10 @@ class TestConvertDoa4Stage(unittest.TestCase):
             _, _, walls, end = struct.unpack_from("<4I", data, at)
             self.assertEqual((end - walls) // 8, area["wall_count"])
             self.assertIn(conv.DANGER_WALL_TYPE + conv.CAMERA_WALL, [data[at + walls + 8 * i + 6] for i in range(area["wall_count"])])
+        # DOA4's own fade volumes, of which some never hide whole.
+        pieces = {piece["model_index"]: piece for piece in ny["effects"]["fade"]["pieces"]}
+        self.assertEqual({model: (piece["vertices"][0][0], piece.get("min_alpha", 0)) for model, piece in pieces.items()},
+                         {1: (47, 0.2), 3: (17, 0), 4: (48, 0.2), 5: (49, 0.2)})
 
     def test_cross_quad_and_floor_blend_block(self) -> None:
         vb = b"".join(struct.pack("<8f", x, y, 0.321, 0, 0, 1, 0, 0)
