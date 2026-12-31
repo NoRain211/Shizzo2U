@@ -1230,6 +1230,14 @@ void recomp_shadow_prepare_packet(Presenter &p, const Packet &packet, bool final
     }
 }
 
+/* A prepared packet without a map has nothing to run. It has published that already, or
+   in a new area only waits for the final pass, and must not bring the guest's shadow back. */
+template <typename P, typename RunShadow>
+void recomp_shadow_run(P &p, RunShadow &&run_shadow)
+{
+    if (!p.shadow_packet_prepared || p.shadow_map_ready) recomp_d3d_publish_shadow_map(run_shadow());
+}
+
 /* Runs the stage shadow pass and GI where the scene ends, before a draw, and
    records each scene draw's camera and casters. want_gi: the backend's GI is
    on and usable. */
@@ -1248,7 +1256,7 @@ void recompSceneLightingBoundary(P &p, const RecompD3dPresenterDrawCommand &draw
     if (want_shadow && p.shadow_packet_prepared &&
         recomp_shadow_note_lit_draw(p.shadow_scene, draw) &&
         p.shadow_scene.has_stage && !p.shadow_scene.done)
-        recomp_d3d_publish_shadow_map(run_shadow());
+        recomp_shadow_run(p, run_shadow);
     if (scene_draw) {
         if (want_shadow && p.shadow_packet_prepared && draw.directional.enabled &&
             !recomp_shadow_fighters_drawing(p.shadow_scene))
@@ -1258,7 +1266,7 @@ void recompSceneLightingBoundary(P &p, const RecompD3dPresenterDrawCommand &draw
         recomp_shadow_record_draw(p.shadow_scene, draw, layout, main_width, main_height,
             p.config.width, p.config.height, collect_casters, p.motion_jitter);
     } else if (p.shadow_scene.has_scene && !draw.target.offscreen && layout.pretransformed) {
-        if (want_shadow && !p.shadow_scene.done) recomp_d3d_publish_shadow_map(run_shadow());
+        if (want_shadow && !p.shadow_scene.done) recomp_shadow_run(p, run_shadow);
         if (want_gi && !p.ssgi_done) run_gi();
     }
 }
@@ -1269,7 +1277,7 @@ void recompSceneLightingFinish(P &p, bool want_gi, RunShadow &&run_shadow, RunGi
 {
     if (p.shadow_scene.has_scene && !p.shadow_scene.done && !p.shadow_failed &&
         recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP)
-        recomp_d3d_publish_shadow_map(run_shadow());
+        recomp_shadow_run(p, run_shadow);
     if (p.shadow_scene.has_scene && !p.ssgi_done && want_gi) run_gi();
 }
 

@@ -509,6 +509,10 @@ int main()
             recomp_shadow_prepare_packet(elsewhere, moved, false, true,
                 [] { return false; }, [](const RecompShadowConstants &) { return false; });
             if (elsewhere.shadow_map_ready || !elsewhere.shadow_scene.stage_cache.empty()) return 103;
+            // Nor does the guest's own shadow come back until the final one.
+            shadow_available = true;
+            recomp_shadow_run(elsewhere, [] { return false; });
+            if (!shadow_available) return 104;
         }
         unsigned attempts = 0u;
         const auto fail = [&] {
