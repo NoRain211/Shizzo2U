@@ -45,6 +45,11 @@ constexpr uint32_t kRecompShadowMaxIndices = kRecompShadowLitIndices + kRecompSh
 constexpr float kRecompShadowCacheJump = 15.0f;
 // A mesh reappearing this close (metres) to a cached copy is that copy, moved.
 constexpr float kRecompShadowPropStep = 0.5f;
+// A mesh undrawn for this many frames in plain view is gone (recomp_shadow_gone). Debris, small
+// (metres) and drawn for few frames, is given less time.
+constexpr uint32_t kRecompShadowGoneFrames = 120u, kRecompShadowDebrisGoneFrames = 30u;
+constexpr uint32_t kRecompShadowDebrisDrawnFrames = 10u;
+constexpr float kRecompShadowDebrisSize = 1.0f;
 // Shadow frustum half extents; a smaller tier waits this many frames before it shrinks.
 constexpr float kRecompShadowHalfExtTiers[] = {8.0f, 12.0f, 16.0f, 24.0f};
 constexpr uint32_t kRecompShadowShrinkFrames = 30u;
@@ -82,6 +87,7 @@ struct RecompShadowStageEntry {
     float pivot[3]{};
     uint32_t superseded_frame = 0u;
     uint32_t drawn_frames = 1u;  // authentic frames the guest drew this pose in
+    uint32_t missing_frames = 0u;  // frames since then with it wholly in view
     float bmin[3]{}, bmax[3]{};
     std::vector<float> vertices;    // xyz world positions
     std::vector<uint32_t> indices;  // triangle list, 0-based
@@ -454,12 +460,38 @@ inline void recomp_shadow_grow_box(float lo[3], float hi[3], bool &has, const fl
    be another copy (Koku An's pillars) coming into view, and the first must keep
    casting. A prop takes short steps, or shows each pose for a frame or two.
    shortcut: a prop that rests, then moves further than that while off screen
-   leaves its old shadow until the cache clears; tell copies apart by the
-   guest's object if a stage shows one. */
+   leaves its old shadow until its old place is in view (recomp_shadow_gone);
+   tell copies apart by the guest's object if a stage shows one. */
 inline bool recomp_shadow_prop_moved(const RecompShadowStageEntry &entry, const float pivot[3])
 {
     const float dx = pivot[0] - entry.pivot[0], dy = pivot[1] - entry.pivot[1], dz = pivot[2] - entry.pivot[2];
     return entry.drawn_frames <= 2u || dx * dx + dy * dy + dz * dz < kRecompShadowPropStep * kRecompShadowPropStep;
+}
+
+/* Notes a frame that did not draw a cached entry; true once it must be gone (smashed,
+   or debris that has landed), not just off screen. The guest also hides walls, and what
+   hangs on them, between the camera and the fighters; those still cast, so only frames
+   with the entry beyond the fighters count. */
+inline bool recomp_shadow_gone(RecompShadowStageEntry &entry, const float view_projection[16], const float focus[3])
+{
+    const float fighters = focus[0] * view_projection[3] + focus[1] * view_projection[7] +
+        focus[2] * view_projection[11] + view_projection[15];
+    for (uint32_t c = 0u; c < 8u; ++c) {
+        const float x = (c & 1u) ? entry.bmax[0] : entry.bmin[0];
+        const float y = (c & 2u) ? entry.bmax[1] : entry.bmin[1];
+        const float z = (c & 4u) ? entry.bmax[2] : entry.bmin[2];
+        float clip[4];
+        for (int a = 0; a < 4; ++a)
+            clip[a] = x * view_projection[a] + y * view_projection[4 + a] + z * view_projection[8 + a] +
+                view_projection[12 + a];
+        // A little inside the edges, as the guest culls by its own bounds.
+        if (!(std::max(std::fabs(clip[0]), std::fabs(clip[1])) < 0.95f * clip[3] &&
+                clip[2] > 0.0f && clip[2] < clip[3] && clip[3] > fighters)) return false;
+    }
+    const bool debris = entry.drawn_frames <= kRecompShadowDebrisDrawnFrames &&
+        std::max({entry.bmax[0] - entry.bmin[0], entry.bmax[1] - entry.bmin[1],
+            entry.bmax[2] - entry.bmin[2]}) < kRecompShadowDebrisSize;
+    return ++entry.missing_frames >= (debris ? kRecompShadowDebrisGoneFrames : kRecompShadowGoneFrames);
 }
 
 // Appends a cached stage entry's casters when the batch has room.
@@ -570,6 +602,7 @@ inline void recomp_shadow_collect_caster(
                 note_compact(entry.bmin, entry.bmax);
                 if (entry.emitted_frame != scene.caster_frame) {
                     ++entry.drawn_frames;
+                    entry.missing_frames = 0u;
                     recomp_shadow_emit_cached(scene, entry);
                 }
                 return;
@@ -856,8 +889,12 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         return draw.fighter == RECOMP_D3D_FIGHTER_DRAW ||
             (draw.fighter == RECOMP_D3D_FIGHTER_QUEUE && near_fighters(draw.directional.world_transforms[0] + 12));
     };
-    for (size_t i = 0u; i < count; ++i)
-        if (fighter(i)) recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
+    const float *view_projection = nullptr;
+    for (size_t i = 0u; i < count; ++i) {
+        if (!fighter(i)) continue;
+        if (draws[i].draw->has_transform) view_projection = draws[i].draw->view_projection;
+        recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
+    }
     float focus[3];
     float span = 0.0f;
     const bool has_focus = recomp_shadow_focus(scene, focus, span);
@@ -875,6 +912,11 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         const bool translucent = draw.fighter == RECOMP_D3D_FIGHTER_QUEUE && draw.directional.enabled;
         if (!fighter(i) && !translucent)
             recomp_shadow_collect_caster(scene, draw, draws[i].layout, draw.directional.enabled);
+    }
+    if (view_projection != nullptr && has_focus) {
+        for (RecompShadowStageEntry &entry : scene.stage_cache)
+            if (entry.emitted_frame != scene.caster_frame && recomp_shadow_gone(entry, view_projection, focus))
+                entry.superseded_frame = scene.caster_frame;
     }
     const auto stale = [&](const RecompShadowStageEntry &entry) {
         if (entry.superseded_frame != scene.caster_frame || entry.emitted_frame == scene.caster_frame) return false;
