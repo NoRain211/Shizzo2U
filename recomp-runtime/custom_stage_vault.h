@@ -50,6 +50,8 @@ float custom_vault_reach(const CustomVault *v, const float at[3], uint32_t yaw, 
 
 /* bin is the stage's collision.bin, just copied into the slot's buffer. */
 void custom_stage_vault_reset(const CustomVault *v, uint32_t stage_id, uint32_t slot, const uint8_t *bin);
+/* Whether the wall that the side is knocked or thrown at is a rail, and which. */
+bool custom_stage_vault_aimed(const CustomVault *v, uint32_t side, unsigned *rail);
 /* The side was knocked into a wall: whether it is a rail. If so the fighter is on the way over it. */
 bool custom_stage_vault_flips(const CustomVault *v, uint32_t stage_id, uint32_t slot, uint32_t side);
 /* Whether the side is on the way over a rail, so no wall stops it. */

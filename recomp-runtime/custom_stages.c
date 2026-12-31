@@ -100,11 +100,13 @@ extern void sub_000E00D0(void);
 extern void sub_000E4F50(void);
 extern void sub_00100F50(void);
 extern void sub_00101440(void);
+extern void sub_00106050(void);
 extern void sub_00107550(void);
 extern void sub_000E5AD0(void);
 extern void sub_000E5B60(void);
 extern void sub_00101D60(void);
 extern void sub_00107B60(void);
+extern void sub_0010BBA0(void);
 extern void sub_00143B10(void);
 extern void sub_001441B0(void);
 extern void sub_00144660(void);
@@ -620,7 +622,8 @@ static const CustomArea *custom_area(const CustomStage *s, uint32_t area)
    ropes of a ring with an exploding floor. "danger_slam" walls are DOA4's live ones (types 0x25 and 0x27): an
    ordinary slam with the danger wall's extra damage, at any angle and distance (DOA4 0x824e6498). 0x101b10
    answers the same for the retail stages that have such walls. 0x106050 asks this one whether a throw into the
-   wall becomes the throw made for it: DOA4 does that at type 0x27 only (0x824e9920). */
+   wall becomes the throw made for it: DOA4 does that at types 0x22, 0x23, 0x26 and 0x27 (0x824e9920), so not at the
+   Crash Club's 0x25. */
 static void custom_stage_danger_walls(void)
 {
     enum { WALL_THROW_RETURN = 0x0010608eu };
@@ -906,6 +909,22 @@ static void custom_stage_wall_reaction(void)
     kernel_return_caller_cleanup(kernel_call_lifted(sub_00101440, args, 3u));
 }
 
+/* wall_throw_is_special (0x106050, cdecl (side), bool): whether a throw at a wall carries this fighter into it. DOA2U
+   asks only at a danger wall, DOA4 at a rail (type 0x22) too (0x824e9920), where the fighter then goes over (0x824e46a0).
+   shortcut: every throw of DOA2U's table (0x6ac3c8) does so; DOA4's own (anime_cm.bin) keeps some throws on their side,
+   but its throws are others. Give the ones that should stay a list once it is known which they are. */
+static void custom_stage_wall_throw(void)
+{
+    const CustomStage *s = active_stage();
+    const uint32_t side = kernel_arg(1u);
+    unsigned rail;
+    if (s == NULL || !custom_stage_vault_aimed(&s->effects.vault, side, &rail)) {
+        sub_00106050();
+        return;
+    }
+    kernel_return_caller_cleanup((uint8_t)kernel_call_lifted(sub_0010BBA0, &side, 1u) != 0u ? 1u : 0u);
+}
+
 /* 0x100f50 (cdecl (side), bool): whether no wall stops this fighter now. */
 static void custom_stage_no_walls(void)
 {
@@ -919,10 +938,12 @@ static void custom_stage_no_walls(void)
 
 /* stage_boundary_constraint_update (0x107550, cdecl (the side that falls *)): once a battle update. The game's own stage
    12 has walls that a danger hit goes through; it does there what this does in a "danger_through" area after the bounce
-   was started. */
+   was started. It adds a danger wall's extra damage at the slam, which a throw made for the wall has already cost: DOA4
+   leaves it out then (0x824e46a0). */
 static void custom_stage_boundary(void)
 {
     enum { REACTION_THROUGH = 1u }; /* a row of 0x440e88 */
+    enum { HIT_KIND = 0x00df3a90u, DANGER_DAMAGE = 0x00df38c8u, THROWN = 4u };
     const CustomStage *s = active_stage();
     const CustomArea *a = s != NULL ? custom_area(s, guest_byte(STAGE_AREA)) : NULL;
     const bool through = a != NULL && a->danger_through;
@@ -944,6 +965,10 @@ static void custom_stage_boundary(void)
         *recomp_memory(HIT_KEEPS + side, 1u) = 1u;
         *recomp_memory_u32(falls) = side;
     }
+    for (uint32_t side = 0u; side < 2u; ++side)
+        if (guest_byte(HIT_KIND + side) == THROWN &&
+            custom_stage_vault_crossing(&s->effects.vault, s->id, guest_byte(STAGE_SLOT), side))
+            memset(recomp_memory(DANGER_DAMAGE + side * 2u, 2u), 0, 2u);
     custom_stage_vault_update(&s->effects.vault, s->id, guest_byte(STAGE_SLOT));
     kernel_return_caller_cleanup(result);
 }
@@ -1002,6 +1027,7 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
     case 0x000e4f50u: return custom_stage_motion_select;
     case 0x00100f50u: return custom_stage_no_walls;
     case 0x00101440u: return custom_stage_wall_reaction;
+    case 0x00106050u: return custom_stage_wall_throw;
     case 0x00107550u: return custom_stage_boundary;
     case 0x00100e50u: return custom_stage_area_shift;
     case 0x00101d60u: return custom_stage_allows_fall;

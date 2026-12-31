@@ -353,7 +353,7 @@ def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tu
         "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs, "corners": list(corners),
         **({"bounce_damage": level.bounce_damage, "bounce_z": level.bounce_z} if level.bounce_damage else {}),
         **({"lane": lane} if (lane := _lane(chunk, level)) else {}),
-        # A throw into a wall of type 0x27 becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
+        # A throw into the sign becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
         **({"danger_walls": True, "danger_slam": True, "danger_throws": True} if any(WALL_TYPES[wall.kind] == DANGER for wall in kept) else {}),
     }
 

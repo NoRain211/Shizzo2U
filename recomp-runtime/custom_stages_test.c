@@ -62,8 +62,10 @@ static Region regions[] = {
     {0x00df3bc4u, 1u, NULL},      /* which of them falls */
     {0x00df3a38u, 2u, NULL},      /* what throws them: aimed at a wall, */
     {0x00df3a90u, 2u, NULL},      /* how, */
+    {0x00df3bc8u, 0x20u, NULL},   /* where on it, */
     {0x00df3e1cu, 8u, NULL},      /* at which type of wall */
     {0x006a8030u, 0x10u, NULL},   /* what a slam costs */
+    {0x00df38c8u, 4u, NULL},      /* and a danger wall more */
     {0x008a56b0u, 1u, NULL},      /* fog: scene flag */
     {0x00df493cu, 1u, NULL},      /* fog: demo flag */
     {0x00ea64a0u, 0x20u, NULL},   /* g_fog */
@@ -150,6 +152,9 @@ void sub_00101440(void) { ret(0x100u + arg(2u)); }
 void sub_0010CE00(void) { reaction = arg(1u); reaction_side = arg(2u); ret(0u); }
 void sub_0014B010(void) { ++follow_calls; ret(0xb010u); }
 void sub_00101D60(void) { ++retail_calls[5]; ret(0x1d60u); }
+void sub_00106050(void) { ret(0x6050u); }
+static uint32_t made_for_a_wall;
+void sub_0010BBA0(void) { ret(made_for_a_wall); }
 void sub_00100F50(void) { ret(0x0f50u); }
 void sub_000E00D0(void) { ret(0x00d0u); }
 void sub_000E4F50(void) { ret(0x4f50u); }
@@ -380,6 +385,11 @@ static const char VAULT_JSON[] =
     "{\"effects\": {\"vault\": {\"rails\": [[-1, 1, -5, 5]], \"motions\": [[5, 64, 64, 64, 64]]}},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
+/* One rail along z, and motions that a longer collision.bin has room for. */
+static const char ROAD_JSON[] =
+    "{\"effects\": {\"vault\": {\"rails\": [[-1, 1, -5, 5]], \"motions\": [[5, 512, 768, 512, 768]]}},"
+    " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 
 enum { XPR_HEADER = 28u };
 
@@ -441,7 +451,14 @@ static void build_mods(const char *root, char *mods)
             for (unsigned s = 0u; s < 7u; ++s) {
                 char slug[8];
                 snprintf(slug, sizeof slug, "s%u", s);
-                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : s == 2u ? SWAY_JSON : s == 3u ? THROUGH_JSON : BEACH_JSON, true);
+                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : s == 2u ? SWAY_JSON :
+                    s == 3u ? THROUGH_JSON : s == 4u ? ROAD_JSON : BEACH_JSON, s != 4u);
+                if (s != 4u) continue;
+                static uint8_t road[1024];
+                memcpy(road, collision, sizeof collision);
+                memset(road + 768u, 0xff, 16u); /* the script ends */
+                path_join(folder, stages, slug);
+                file_at(folder, "collision.bin", road, sizeof road);
             }
         } else {
             bundle(stages, "hidden", BEACH_JSON, true);
@@ -640,6 +657,7 @@ static void test_transitions(void)
     CHECK(retail_calls[4] == 0u && retail_calls[5] == 2u);
     /* A stage without a vault keeps the game's walls and moves. */
     CHECK(call(0x00101440u, 0u, 0u) == 0x100u && call(0x00100f50u, 0u, 0u) == 0x0f50u);
+    CHECK(call(0x00106050u, 0u, 0u) == 0x6050u);
     CHECK(call(0x000e00d0u, 0u, 0u) == 0x00d0u && call(0x000e4f50u, 0u, 0u) == 0x4f50u);
 }
 
@@ -863,6 +881,39 @@ static void test_failed_load(void)
     CHECK(call(0x00143b10u, 0u, 0u) == 0x3b10u && call(0x00144660u, 0u, 0u) == 0x4660u &&
         call(0x00100e50u, 0x3000u, 0u) == 0x0e50u && call(0x0014c430u, 0u, 0u) == 0u &&
         *u32(0x006548f8u) == 0x1234u);
+}
+
+/* A throw at a rail: one made for a wall goes over it, and a danger wall's extra is not taken twice. */
+static void test_rail(void)
+{
+    uint8_t *load = u8(0x008a3fecu);
+    load[0] = 0u; load[2] = 6u;
+    CHECK(call(0x000d42c0u, 0u, 0u) == 0u && load[0] == 0xffu && *u8(0x0087cfa4u) == 6u);
+    put_f32(0x00df3bd8u, 1.1f);
+    put_f32(0x00df3be0u, 9.0f);
+    made_for_a_wall = 0xabcd01u;
+    CHECK(call(0x00106050u, 1u, 0u) == 0x6050u); /* past the rail's end: the game's own answer */
+    put_f32(0x00df3be0u, 3.0f);
+    CHECK(call(0x00106050u, 1u, 0u) == 1u);
+    made_for_a_wall = 0xabcd00u;
+    CHECK(call(0x00106050u, 1u, 0u) == 0u);
+    uint16_t *extra = (uint16_t *)(void *)recomp_memory(0x00df38c8u, 4u);
+    extra[1] = 4u;
+    *u8(0x00df3a91u) = 4u;
+    CHECK(call(0x00107550u, 0u, 0u) == 0u && extra[1] == 4u); /* not on its way over */
+    *u32(0x100cu) = 1u;
+    call_return = 0x001079b6u;
+    CHECK(call(0x00101440u, 0u, 7u) == 0x10au);
+    call_return = 0x00123456u;
+    CHECK(call(0x00107550u, 0u, 0u) == 0u && extra[1] == 0u);
+    extra[1] = 10u;
+    *u32(0x100cu) = 1u;
+    call_return = 0x001079b6u;
+    CHECK(call(0x00101440u, 0u, 0u) == 0x10au);
+    call_return = 0x00123456u;
+    *u8(0x00df3a91u) = 2u; /* a launch */
+    CHECK(call(0x00107550u, 0u, 0u) == 0u && extra[1] == 10u);
+    *u8(0x0087cfa4u) = 18u;
 }
 
 static void test_glow_taps(void)
@@ -1114,6 +1165,7 @@ int main(void)
     test_area_models();
     test_render();
     test_failed_load();
+    test_rail();
     test_glow_taps();
     test_screen(mods);
     test_partners(root);

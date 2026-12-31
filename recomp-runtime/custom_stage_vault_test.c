@@ -139,8 +139,12 @@ static int test_flip_and_rewind(void)
     float *aimed = (float *)(void *)(guest_ram + 0x00df3bc8u + 16u);
     aimed[0] = 0.24f;
     aimed[2] = 2.0f;
-    CHECK(!custom_stage_vault_flips(&vault, STAGE, 0u, 1u)); /* the crosswalk */
+    unsigned rail = 9u;
+    CHECK(!custom_stage_vault_flips(&vault, STAGE, 0u, 1u) && !custom_stage_vault_aimed(&vault, 1u, &rail)); /* the crosswalk */
     aimed[2] = -3.0f;
+    /* A throw that only starts aimed at the rail does not yet pass it. */
+    CHECK(custom_stage_vault_aimed(&vault, 1u, &rail) && rail == 0u && !custom_stage_vault_aimed(&vault, 2u, &rail));
+    CHECK(!custom_stage_vault_crossing(&vault, STAGE, 0u, 1u));
     CHECK(!custom_stage_vault_flips(&vault, STAGE + 1u, 0u, 1u)); /* another stage's state */
     CHECK(custom_stage_vault_flips(&vault, STAGE, 0u, 1u));
     stand(1u, 0.24f, -3.0f, WEST, 0x277u);

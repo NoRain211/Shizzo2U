@@ -120,22 +120,31 @@ void custom_stage_vault_reset(const CustomVault *v, uint32_t stage_id, uint32_t 
     store(slot, &st);
 }
 
+bool custom_stage_vault_aimed(const CustomVault *v, uint32_t side, unsigned *rail)
+{
+    if (side > 1u) return false;
+    float at[3];
+    memcpy(at, recomp_memory(AIMED_AT + side * 16u, sizeof at), sizeof at);
+    for (*rail = 0u; *rail < v->rail_count; ++*rail) {
+        const float *r = v->rails[*rail];
+        if (at[0] >= r[0] - CLEAR && at[0] <= r[1] + CLEAR && at[2] >= r[2] && at[2] <= r[3]) return true;
+    }
+    return false;
+}
+
 bool custom_stage_vault_flips(const CustomVault *v, uint32_t stage_id, uint32_t slot, uint32_t side)
 {
     CustomVaultState st;
-    if (side > 1u || !load(v, stage_id, slot, &st)) return false;
-    float at[3];
-    memcpy(at, recomp_memory(AIMED_AT + side * 16u, sizeof at), sizeof at);
-    for (unsigned i = 0u; i < v->rail_count; ++i) {
-        const float *r = v->rails[i];
-        if (at[0] < r[0] - CLEAR || at[0] > r[1] + CLEAR || at[2] < r[2] || at[2] > r[3]) continue;
-        st.sides[side].kind = CUSTOM_CROSS_FLIP;
-        st.sides[side].rail = (uint8_t)i;
-        st.sides[side].to = at[0] > (r[0] + r[1]) * 0.5f ? -1.0f : 1.0f;
-        store(slot, &st);
-        return true;
-    }
-    return false;
+    unsigned rail;
+    if (!custom_stage_vault_aimed(v, side, &rail) || !load(v, stage_id, slot, &st)) return false;
+    const float *r = v->rails[rail];
+    float x;
+    memcpy(&x, recomp_memory(AIMED_AT + side * 16u, sizeof x), sizeof x);
+    st.sides[side].kind = CUSTOM_CROSS_FLIP;
+    st.sides[side].rail = (uint8_t)rail;
+    st.sides[side].to = x > (r[0] + r[1]) * 0.5f ? -1.0f : 1.0f;
+    store(slot, &st);
+    return true;
 }
 
 bool custom_stage_vault_crossing(const CustomVault *v, uint32_t stage_id, uint32_t slot, uint32_t side)

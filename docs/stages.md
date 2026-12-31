@@ -758,8 +758,8 @@ whose fight is not at its origin.
   at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage, at any angle and distance
   (DOA4 `0x824e6498`; DOA2U asks `0x00101b10` for that and `0x00101b80` for its bounce). Life (`0x82c54ec4`,
   `0x0069262c`: 240) and the extra damage (`0x82c2a6a8`, `0x006a8020`: 10, for a throw 0.1601 of its damage and 4 more)
-  are the same in both games. `danger_throws` is for walls that change a throw into them, DOA4's type `0x27`
-  (`0x824e9920`): `CP`'s, not `RAY`'s. `RAY` and `NY`
+  are the same in both games. `danger_throws` is for walls that change a throw into them, DOA4's types `0x22`, `0x23`, `0x26`
+  and `0x27` (`0x824e9920`), not `0x25`: `CP`'s, not `RAY`'s. `RAY` and `NY`
   take them from DOA4's collision files (`S*_DAT.BIN`), and `CP` and `TS2` are converted from theirs whole, as Seaside
   Market is, so that the walls go around the median (section 1.3 B) and the pillars. `AQU`, `POL` and `KYR` have no collision in DOA4: their bind hook
   (`+0x3c`) is the common `0x82546ca8`, which sets no triangles and no walls, and their files belong to other arenas.
@@ -887,7 +887,9 @@ Its two railings (type `0x22`) and the neon sign (`0x27`) are the rails of `effe
   (`0x824e46a0`); a glancing hit slides along it. DOA2U has the same row
   (`0x440e88`, moves `0x275..0x278`) but asks for it only at a rail that is a
   stage object. The runtime asks for it here too. The wall's damage is DOA2U's own, and
-  the sign's is that of a danger wall.
+  the sign's is that of a danger wall. A throw goes over if it is one of those made for a danger wall
+  (`0x106050`, table `0x6ac3c8`), at the railings too as in DOA4 (`0x824e9920`). DOA4's table (`anime_cm.bin`)
+  keeps some throws on their side; its throws are others, so here all of them go over.
 - **Vault.** DOA4 `0x824e5408`: a dash (move 3) within 0.7 m or a run (move 5)
   within 1.5 m, at most 60 degrees off straight, while the opponent does not
   vault. The computer's fighters do it by the same rule. DOA2U has no such move, so
