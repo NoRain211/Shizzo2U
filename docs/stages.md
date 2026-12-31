@@ -573,7 +573,7 @@ slot load starts them over. No host clock or host random number is read.
 | Key | Fields | Runtime |
 | --- | --- | --- |
 | `fade` | `reach` (no test while the eye is nearer the origin), `rate` per update, `cut` (an eye or target move this far snaps instead), `near` (added to the near plane's reach), `pieces[]`: `model_index`, `min_alpha`, `sphere` `[x, y, z, r]`, occluder `vertices` and `triangles` in stage space | A placement whose model is a piece fades out while a segment from the eye (`g_view_eye_x/y/z` `0x0087ad6c` / `0x0087ae20` / `0x008783e8`) to either fighter's camera focus point (`g_fighter_camera_focus` `0x008793f0`, stride `0x200`: `camera_mode8_update` `0x00046b90` copies it where DOA3's camera copies `0x00480290`, the point DOA3's fade reads) crosses its occluder, or the eye is within `g_camera_near_plane / g_view_half_cos_x + near` of it, and back in otherwise. It is drawn opaque at 1, faded below, not at 0. |
-| `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `rot` (degrees), `spin` (degrees per update), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]` (up to 64): `pos`, `rot` (degrees, added to `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha), `blend_into` (a model) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + spin * t + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. With `blend_into`, for cloth, the positions and normals of that model are set between those of the frame and the next one, and it is drawn instead; all have the same vertices, 32 bytes each. An instance that fades needs a model of its own, because faded models are drawn at the end of the frame. |
+| `flipbooks[]` (up to 64) | `frames` (models), `period`, `scene` and `mirror` (both default `true`: `scene: false` draws only in the mirror image and enables the mirror pass; `mirror: false` leaves it out of the mirror image), `clear` (meters: an instance is left out while the camera is nearer than that to its `pos`, on the level), `rot` (degrees), `spin` (degrees per update), `rot_order` (the order the rotation matrices multiply after the scale; a placement's `rot` is `xyz`), `wobble` (degrees per axis) and `wobble_period`, `instances[]` (up to 64): `pos`, `rot` (degrees, added to `rot`), `scale`, `phase`, `fade_model` (takes that fade piece's alpha), `blend_into` (a model) | Each instance draws `frames[(phase + t) % period * len(frames) / period]`, rotated by `rot + instance.rot + spin * t + wobble * sin(2π ((phase + t) % wobble_period) / wobble_period)`. With `blend_into`, for cloth, the positions and normals of that model are set between those of the frame and the next one, and it is drawn instead; all have the same vertices, 32 bytes each. An instance that fades needs a model of its own, because faded models are drawn at the end of the frame. |
 | `mirror_y` | the height of the mirror's plane | The mirror pass reflects the camera there. Without it, in the game's own plane. |
 | `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
 | `props[]` (up to 32) | `kind` (`"swing"`, `"break"` or `"shatter"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `walls` (`[first, count, type]`, and the area's `wall_count` on a stage with several areas), `trigger_half`, `fall_drop`, `fade_model`, `mirror`; for `"shatter"` `broken_models[]` (up to 4), `shards` (base64, `custom_stage_props.h`; up to 2,048 in a stage), `shard_life`, `wall_stays`, `sound`, `sound_pos` and `land_sound` (events of `sounds.json`) | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. One with `walls` stands on those segments of the area's wall table (axis `"x"`: along `x`, axis `"z"`: along `z`): a fighter knocked into it within `trigger_half` of its middle breaks it, it falls away from them, and its segments get type `0`, which nothing collides with, until it stands again. `fall_drop` is how much lower the floor lies on the side `fall_angle` turns to. Props with the same first segment break together. A `"shatter"` prop breaks when a fighter is knocked into its `walls` within `trigger_radius`, from any side: `broken_models` take the place of `models`, the `shards` fly up from where they start, bounce off the ground once and lie there flat for `shard_life` updates (1,800), and it rocks by `max_angle`. It stays broken for the match, and its walls open unless `wall_stays`. One that rocks can be hit again: each of the first 6 hits throws down some of what still lies on it, and later ones only rock it. What lies on it fades with it. A shard's model has its origin under its middle and its thinnest side up. |
@@ -587,7 +587,7 @@ slot load starts them over. No host clock or host random number is read.
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`), `water_y`, `ring_models[]` (up to 15), `splash_models[]` (up to 3), `shore` (up to 16 `[x, z, z]`: where the wet sand starts and where the sea does, which lies towards `-z`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). On a stage with a `shore`, the game's own steps (`0x000e5b60`) and falls (`0x000e5ad0`) play the events `sand_step`, `sand_land_soft` and `sand_land_hard` on wet sand, and `water_step`, `water_land_soft`, `water_land_hard` and `water_fall` in the sea. Where the floor is lower than `water_y`, a fighter raises a ring that grows over the surface, one model after another, and drops instead of dust. |
 | `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_direct`, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A vehicle hits a fighter when one of the six bones that DOA4 tests (`0x82bceb08`) is in its box. Nearer the vehicle's middle than `hit_direct` it is a hit from the front, else one from the side. Section 4.1 says what a hit does. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, and steps and hits before anything is drawn, so both online players see the same vehicles and hits. |
 | `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
-| `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside. `camera_constrain_to_stage` (`0x00039390`) holds the eye inside the walls in the camera modes that set the camera object's `+0xa91`; here it does so in every mode (the round's start, throws and replays clear it), and the eye stays at or under `ceiling`. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
+| `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside (`recomp-runtime/custom_stage_room.c`). The game's camera modes (`0x0003c8d0`, `0x0004b4e0`) see no walls there: beside one they change sides up to twice a second. What they ask for is then fitted between the walls and under `ceiling`, in every mode, in place of `camera_constrain_to_stage` (`0x00039390`). A view with less than 3.3 m of room turns smoothly to a side with more, and cuts to a better one at most every 5 seconds. A view brought nearer keeps its tilt and gets a wider angle. Each camera's state is at `+0x3f000` in the slot work buffer. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
 
 ---
@@ -711,13 +711,17 @@ whose fight is not at its origin.
 - **Rooms.** The camera often stands behind a wall, since most arenas reach to
   the walls. DOA4 can have a whole room in one object, so what stands behind each
   side of the arena is cut out and joined into its own objects. A side hides
-  while the camera is behind it (`effects.fade`, section 2.6). Floors stay.
+  while the camera is behind it (`effects.fade`, section 2.6). Floors stay; what lies
+  flat 0.3 m or more up, as the top of a rail does, hides with its side.
 - **Closed rooms.** Nothing is drawn outside `KYR` and `NY`, so a hidden wall
   would show a black void there. DOA4's fight camera (`0x8231f450`) casts a ray from
   its target to its eye, stops the eye at the first wall (`0x82542628`), and picks
   another angle when that brings it too near a fighter. DOA2U's
   `camera_mode8_update` (`0x00046b90`) does the same, but skips walls of
   type `0x12`. So these two stages get walls of type `0x13` and `effects.room`.
+  DOA2U's own hold only shortens a view: a replay 10 m away at 22 degrees looked down
+  at 58 to 73 degrees from 2.6 m, and the fight camera changed sides 17 to 37 times a
+  minute. `effects.room` therefore fits the view itself.
   Its `ceiling` is a chosen height, under Kyoto Room's ceiling and under the
   partitions between the Dojo's rooms, which would hide a fight behind them.
   DOA4 also gives 67 volumes of `SNY_DAT.BIN` an alpha each and ties them to
@@ -841,7 +845,7 @@ for color levels (`0x82577b38`).
 **Casino scripts.** DOA4's stage code draws some objects in turn (tables at
 `0x825b3968` and `0x825a5430`). They become `effects.flipbooks`; the median sign's
 message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
-four kinds on four lanes. Falling rain and mist curtains (`0x151` cylinder and
+four kinds on four lanes, with the writing on their doors (`0x15a`, `0x181`). Falling rain and mist curtains (`0x151` cylinder and
 `0x152` sheet, `0x825b92c8`/`0x825b9508`/`0x825b9b00`) become `effects.rain`
 with flag `64` (`STAGE_MATERIAL_RAIN`).
 
@@ -856,6 +860,7 @@ angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
   spectators (`CP[0..27]`, omitting the 2 distant off-street block walkers
   `CP[28..29]` on `0x82bd0ae0`) into 13 flipbooks (`+108` models, `+6` textures,
   `+774 KB` header, `+6.34 MB` data), excluded from the mirror pass as in DOA4.
+  Those who stand still are left out within 3.5 m of the camera (`clear`): a replay can start right behind one.
 - **`RAY` (The Crash Club):** 53 club-goers across 7 rigs (`Obj 0..104`, 15 bones
   each; groups `0x82ecbfe8`, standing tables `0x82bb81c0..0x82bb8410`, walking
   loops `0x8350e8d0`/`0x8350ec70`/`0x8350f110`, anim lists `0x82ecbfb0`, init
@@ -1039,7 +1044,7 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   DOA4's next areas are at `0x82633148` and `0x82661028`, its walls' types as in
   `tools/doa4_collision.py`.
 - The stairs' floor goes on beside the stairs and past their end, down to where the fall goes on: DOA2U's
-  bodies roll wide of DOA4's.
+  bodies roll wide of DOA4's. Beside the stairs it goes up to the ground that is seen there, up to 1.5 m higher.
 - Five fight starts (`0x82c55770`): `converted` via `starts`.
 - Carts, pennants, flags, palms (a trunk and 18 to 21 fronds each), loungers: placed
   by code in DOA4, baked where they stand (`converted`). Palms sway as `flipbooks` (`_FadeGroup.sway`), each as one
@@ -1054,6 +1059,7 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   places in its crates (`0x83490690`).
 - Six vendors (`0x82bc2580`), and the eight chickens that the baskets let out (`0x826385a0`): `converted`
   via `effects.actors`, with DOA4's skeletons and motions. The vendors react to their stall's breaking.
+  One within 3.5 m of the camera is left out, or their back would fill the picture.
   DOA4 leaves some of both out when characters 6, 10, 19 or 21 wear certain costumes: `0x82630088` sets a level from
   them, and the higher it is, the more the stage does not draw. That looks like a way to spare the Xbox 360 work, so
   it is left out here on purpose.
@@ -1075,6 +1081,8 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   but when the body reaches the beach.
 - Camera: what stands between it and a fighter fades by DOA4's own volumes, an XVP block of
   `S*_DAT.BIN`, one per group of objects (`FADE_GROUPS`): `converted` via `effects.fade`.
+  Those of the palms are their trunks. A box around the leaves of the four by the stairs hides them too, on the
+  street as on the beach, as DOA2U's fall camera comes down through them.
 - The cafe tables behind the fence (walls `0x0c`, `0x21`, `0x22`) break in DOA4's code, but its walls keep every
   fighter from them, there and here.
 - `Not converted`: the dry sand that feet press down (object 23, `0x82647d80`) and the water versions of two
