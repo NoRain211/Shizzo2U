@@ -313,12 +313,12 @@ static const char ARENA_JSON[] =
     "     \"danger_walls\": true, \"danger_slam\": true, \"danger_throws\": true, \"danger_floor\": 3.6},\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 8, \"height_scale\": 32, \"base_y\": -9.5,\n"
     "     \"min_x\": -8, \"min_z\": -6, \"max_x\": 8, \"max_z\": 6, \"subarea_index\": 1, \"wall_count\": 1,\n"
-    "     \"allow_fall\": true}\n"
+    "     \"allow_fall\": true, \"bounce_damage\": 20, \"bounce_z\": -17}\n"
     "  ],\n"
     "  \"transitions\": [\n"
     "    {\"from_area\": 1, \"dx\": 1.5, \"dy\": -2, \"dz\": 0.25, \"yaw\": 16384, \"swap_slot\": 0,\n"
     "     \"mode_override\": 2, \"skip_xform\": 1},\n"
-    "    {\"from_area\": 5, \"land\": [-9, 3, -26, -23]}\n"
+    "    {\"from_area\": 5, \"land\": [-9, 3, -26, -23], \"posts\": [10, 16.5]}\n"
     "  ]\n"
     "}\n";
 static const char BEACH_JSON[] =

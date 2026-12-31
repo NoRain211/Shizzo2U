@@ -266,6 +266,8 @@ typedef struct CustomArea {
     bool danger_throws; /* with danger_slam: a throw into such a wall still becomes the throw made for it */
     float danger_floor; /* metres around the stage's middle where a slam on the floor hurts; 0: nowhere */
     uint32_t bounce_damage; /* of an area that a fall passes through: its floor throws the body up again once */
+    float bounce_z;         /* where on that floor the body comes down; 0: where it falls */
+    float lane[4];          /* a direction x, z and the least and most that a falling body lies along it; none if empty */
 } CustomArea;
 
 typedef struct CustomTransition {
@@ -274,6 +276,8 @@ typedef struct CustomTransition {
     uint32_t yaw;
     int32_t swap_slot, mode_override, skip_xform;
     float land[4]; /* min x, max x, min z, max z: the shift puts the falling fighter inside; none if empty */
+    float posts[4]; /* x of what stands in that strip: a body off a bouncing floor lands a meter beside it */
+    unsigned post_count;
 } CustomTransition;
 
 typedef struct CustomStage {

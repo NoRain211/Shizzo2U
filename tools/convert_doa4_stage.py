@@ -1755,7 +1755,9 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     "MK2": {"name": "DOA4 Seaside Market Beach", "shadow": 0.65, "lower": True,
             # Landing strip south of the beach north wall (-20.83) and protruding pillar (-23.41), north of the loungers (-27.8).
             # Used by bounce_update's single-arc awning bounce and by railing ledge throws (mode_override 0).
-            "transitions": [{"from_area": 4, "mode_override": 0, "land": [9.5, 29.5, -26.2, -26.0]}]},
+            # posts: the palms and loungers that 0x82645e90 keeps a body off.
+            "transitions": [{"from_area": 4, "mode_override": 0, "land": [9.5, 29.5, -26.2, -26.0],
+                             "posts": [10.0, 16.5, 22.5, 27.5]}]},
 }
 
 # DOA4 Stage Select thumbnails in spr.afs (spStgN.xpr 4:3, spStgW.xpr 16:9).

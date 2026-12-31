@@ -38,6 +38,7 @@ class Level(NamedTuple):
     max_x: float = math.inf         # walls past it are out of reach
     allow_fall: bool = False        # a fall only passes through
     bounce_damage: int = 0          # and bounces once
+    bounce_z: float = 0.0           # after coming down here
     zones: Optional[Dict[int, int]] = None  # DOA4 floor tag -> DOA2U zone: 6 a ledge throw's strip, 7 the fall goes on
     next: Tuple[Dict[str, object], ...] = ()
     poles: Tuple[Tuple[float, float, float], ...] = ()  # x, z, radius: thin things to be knocked into, wall ids POLES on
@@ -57,8 +58,9 @@ _BEACH_NEXT = ({"to": 4},)
 _BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),), next=_BEACH_NEXT, lift=0.08, poles=(
     (22.573, -26.425, 0.25), (10.324, -26.441, 0.25), (-0.15, -26.88, 0.25), (-9.55, -27.961, 0.25)))
 # The awning has no zone in DOA4, whose fighters bounce on from it, past its edge. North bound -9 covers railing #49 (z=-9.65).
+# bounce_z is DOA4's own landing spot (0x82645e90), though the only call that was found (0x82414040) is never reached.
 _AWNING = Level(1, 4, 2, 0, (6, 36, -21, -9), 1024.0, allow_fall=True, bounce_damage=20, zones={0: 7}, next=_BEACH_NEXT,
-                downhill=(0.0, -1.0))
+                bounce_z=-17.0, downhill=(0.0, -1.0))
 AREAS: Dict[str, Tuple[Level, ...]] = {
     # Casino Street (stage 0x11): the whole road. Its walls are two-sided along the median, 0.48 m apart, and leave the
     # crosswalk open. The other starts are inside the median, for its floor's height.
@@ -67,7 +69,9 @@ AREAS: Dict[str, Tuple[Level, ...]] = {
     "MK": (
         Level(0, 0x119, 0x1C1, 0x196, (-52, 48, -24, 58), 768.0,
               ((-0.67, -0.25),), max_x=22.7,
-              next=({"to": 3, "min_x": 4.0}, {"to": 2, "max_z": -13.0}, {"to": 1})),
+              # shortcut: DOA4 sends a body past z = -13 to the beach at once (0x82633148). DOA2U's are that far out, but
+              # still over the stairs, when they sink below the street. All land on the stairs, whose floor goes on.
+              next=({"to": 3, "min_x": 4.0}, {"to": 1})),
         Level(1, 0x10, 0xE, 0x17, (-19, 11, -32, 0), 512.0, allow_fall=True, zones={6: 6, 7: 7}, next=({"to": 2},),
               downhill=(-0.2281, -0.9736)),
     ),
@@ -266,6 +270,17 @@ def _touches(wall: _Wall, play: set, min_x: float, min_z: float) -> bool:
     return False
 
 
+def _lane(chunk: _Chunk, level: Level) -> Optional[Tuple[float, float, float, float]]:
+    """The direction across a slope, and how far a falling body may be along it to stay on DOA4's floor."""
+    if level.downhill is None:
+        return None
+    across = (-level.downhill[1], level.downhill[0])
+    at = [chunk.vertices[i][0] * across[0] + chunk.vertices[i][2] * across[1]
+          for a, b, c, tag in chunk.triangles if tag >> 8 not in (level.zones or {}) for i in (a, b, c)]
+    # shortcut: a chosen meter from the edge, as a body that rolls lies across the slope.
+    return (*across, min(at) + 1.0, max(at) - 1.0) if at else None
+
+
 def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tuple[bytes, Dict[str, object]]:
     """One sub-area of collision.bin and the numbers stage.json gives with it, and "wall_runs": where the walls of each of
     DOA4's ids are, as (first, count), and "corners": the places (x, z) that the walls join."""
@@ -331,7 +346,8 @@ def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tu
         "grid_w": width, "grid_h": height, "cell_size": CELL, "height_scale": level.height_scale, "base_y": base_y,
         "min_x": min_x, "min_z": min_z, "max_x": min_x + (width - 1) * CELL, "max_z": min_z + (height - 1) * CELL,
         "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs, "corners": list(corners),
-        **({"bounce_damage": level.bounce_damage} if level.bounce_damage else {}),
+        **({"bounce_damage": level.bounce_damage, "bounce_z": level.bounce_z} if level.bounce_damage else {}),
+        **({"lane": lane} if (lane := _lane(chunk, level)) else {}),
         # A throw into a wall of type 0x27 becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
         **({"danger_walls": True, "danger_slam": True, "danger_throws": True} if any(WALL_TYPES[wall.kind] == DANGER for wall in kept) else {}),
     }

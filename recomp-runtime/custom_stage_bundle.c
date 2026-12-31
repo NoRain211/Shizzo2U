@@ -395,6 +395,20 @@ static void parse_model(Json *j, CustomModel *m)
     model_basis(rot, sc, m->basis);
 }
 
+/* Between min and max numbers of an array into out; how many it held. */
+static unsigned json_floats(Json *j, float *out, unsigned min, unsigned max)
+{
+    bool first = true;
+    unsigned n = 0u;
+    while (json_element(j, &first)) {
+        const float value = (float)json_number(j);
+        if (n < max) out[n] = value;
+        ++n;
+    }
+    if (n < min || n > max) json_fail(j);
+    return n;
+}
+
 static void parse_next_area(Json *j, CustomNextArea *n)
 {
     char key[32];
@@ -439,22 +453,10 @@ static void parse_area(Json *j, CustomArea *a)
         else if (strcmp(key, "danger_throws") == 0) a->danger_throws = json_bool(j);
         else if (strcmp(key, "danger_floor") == 0) a->danger_floor = (float)json_number(j);
         else if (strcmp(key, "bounce_damage") == 0) a->bounce_damage = json_uint(j, 0xffu);
+        else if (strcmp(key, "bounce_z") == 0) a->bounce_z = (float)json_number(j);
+        else if (strcmp(key, "lane") == 0) json_floats(j, a->lane, 4u, 4u);
         else json_skip(j, 0u);
     }
-}
-
-/* Between min and max numbers of an array into out; how many it held. */
-static unsigned json_floats(Json *j, float *out, unsigned min, unsigned max)
-{
-    bool first = true;
-    unsigned n = 0u;
-    while (json_element(j, &first)) {
-        const float value = (float)json_number(j);
-        if (n < max) out[n] = value;
-        ++n;
-    }
-    if (n < min || n > max) json_fail(j);
-    return n;
 }
 
 static void parse_transition(Json *j, CustomTransition *t)
@@ -471,6 +473,7 @@ static void parse_transition(Json *j, CustomTransition *t)
         else if (strcmp(key, "mode_override") == 0) t->mode_override = json_int(j, -128, 127);
         else if (strcmp(key, "skip_xform") == 0) t->skip_xform = json_int(j, 0, 1);
         else if (strcmp(key, "land") == 0) json_floats(j, t->land, 4u, 4u);
+        else if (strcmp(key, "posts") == 0) t->post_count = json_floats(j, t->posts, 1u, 4u);
         else json_skip(j, 0u);
     }
 }

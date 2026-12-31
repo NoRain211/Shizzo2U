@@ -1205,7 +1205,60 @@ static void test_bounce(CustomStage *stages)
     *recomp_memory(0x0087d225u, 1u) = 1u;
     custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
     CHECK(get_f32(0x008a98d0u) > 0.1f && NEAR(get_f32(0x008a98e4u), -24.5f));
+
+    /* With a bounce_z a body goes to that place first, once, and then to the sand beside a post. */
+    *recomp_memory(0x0087d225u, 1u) = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    s->areas[3].bounce_z = -17.0f;
+    s->transitions[0].posts[0] = 16.5f;
+    s->transitions[0].post_count = 1u;
     rebind_ground_enabled = false;
+    *recomp_memory(side0 + 0x54u, 1u) = 0u;
+    stand(1u, 17.0f, -12.9f, 9u, 240u);
+    put_f32(side1 + 8u, -4.7f);
+    put_f32(0x00e0d690u + 8u, -7.67f);
+    put_f32(0x008a97ecu, 0.0f);
+    put_f32(0x008a98d4u, -0.1f);
+    *recomp_memory(0x0087d570u, 1u) = 3u;
+    *recomp_memory(0x0087d225u, 1u) = 1u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(*recomp_memory(0x0087d570u, 1u) == 3u && NEAR(get_f32(0x008a98d4u), 0.0f) && NEAR(get_f32(0x008a98f4u), -17.0f));
+    py = -4.7f, pz = -12.9f, pvy = 0.0f;
+    for (; py > -6.67f; pvy -= 0.006f) py += pvy, pz += get_f32(0x008a9778u);
+    CHECK(fabsf(pz + 17.0f) < 0.25f);
+    rebind_ground_enabled = true;
+    put_f32(side1 + 8u, -6.6f);
+    put_f32(side1 + 12u, -16.9f);
+    put_f32(0x008a98d4u, -0.15f);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(*recomp_memory(0x0087d570u, 1u) == 4u && NEAR(get_f32(0x008a98ecu), 17.5f) && get_f32(0x008a98d4u) > 0.1f);
+    rebind_ground_enabled = false;
+}
+
+/* A body that rolls down a slope stays on it, after test_bounce's stage. */
+static void test_lane(CustomStage *stages)
+{
+    CustomStage *s = &stages[0];
+    const uint32_t at = 0x0087ae30u + 0x94u + 4u;
+    *recomp_memory(0x0087d225u, 1u) = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    s->area_count = 1u;
+    memset(s->areas, 0, sizeof s->areas);
+    const float lane[4] = {1.0f, 0.0f, -2.0f, 2.0f};
+    memcpy(s->areas[0].lane, lane, sizeof lane);
+    *recomp_memory(0x0087d570u, 1u) = 0u;
+    *recomp_memory(0x00df3bc4u, 1u) = 1u;
+    put_f32(at, 2.25f);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(NEAR(get_f32(at), 2.25f)); /* nobody falls */
+    *recomp_memory(0x0087d225u, 1u) = 1u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(NEAR(get_f32(at), 2.15f));
+    for (unsigned i = 0u; i < 3u; ++i) custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(NEAR(get_f32(at), 2.0f));
+    put_f32(at, -2.05f);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(NEAR(get_f32(at), -2.0f));
 }
 
 int main(void)
@@ -1232,6 +1285,7 @@ int main(void)
     test_traffic(stages);
     test_rain(stages);
     test_bounce(stages);
+    test_lane(stages);
     for (unsigned i = 0u; i < CUSTOM_STAGE_MAX; ++i) free(stages[i].collision);
 
     remove_file("stage.json");

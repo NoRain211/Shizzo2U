@@ -117,6 +117,14 @@ class TestDoa4Collision(unittest.TestCase):
         self.assertEqual(rows[1]["next"], [{"to": 4}])
         self.assertEqual(struct.unpack_from("<I", data)[0], 16)
 
+    def test_a_slope_keeps_a_body_on_its_floor(self) -> None:
+        chunk = collision._Chunk([(3.0, 0.0, 0.0), (-2.0, 0.0, 0.0), (-2.0, -6.0, -9.0), (9.0, -6.0, -9.0)],
+                                 [(0, 1, 2, 0x2100), (0, 2, 3, 0x700)], [], [])
+        slope = _level(0)._replace(zones={7: 7}, downhill=(0.0, -1.0))
+        self.assertEqual(collision._lane(chunk, slope), (1.0, 0.0, -1.0, 2.0))
+        self.assertIsNone(collision._lane(chunk, slope._replace(downhill=None)))
+        self.assertIsNone(collision._lane(chunk, slope._replace(zones={7: 7, 0x21: 0})))
+
     def test_a_height_too_large_for_the_scale(self) -> None:
         with self.assertRaisesRegex(ValueError, "does not fit"):
             collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), _level(0)._replace(height_scale=8192.0))
@@ -127,6 +135,8 @@ class TestDoa4Collision(unittest.TestCase):
         self.assertGreater(awning.bounce_damage, 0)
         # Railing #49 sits at z=-9.65; the awning grid must extend north of it.
         self.assertGreaterEqual(awning.box[3], -9)
+        # DOA4's body comes down in the middle of the cloth.
+        self.assertEqual(awning.bounce_z, -17.0)
 
 
 if __name__ == "__main__":

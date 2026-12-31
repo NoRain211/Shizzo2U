@@ -734,6 +734,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 # Area 4 (beach) carries the open-sand landing strip for awning bounces and railing ledge throws.
                 self.assertEqual(by_area[4]["mode_override"], 0)
                 self.assertEqual(by_area[4]["land"], [9.5, 29.5, -26.2, -26.0])
+                self.assertEqual(by_area[4]["posts"], [10.0, 16.5, 22.5, 27.5])
         self.assertEqual(len(m.get("starts", ())), 0)
 
     def test_fade_volumes(self) -> None:

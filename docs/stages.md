@@ -428,10 +428,12 @@ Suggested `stage.json` schema (tiered by milestone):
 - **Collision (Milestone 1):**
   - `areas[]`: per-area `{grid_w, grid_h, cell_size, height_scale, base_y,
     min_x, min_z, max_x, max_z, subarea_index, wall_count, allow_fall,
-    danger_walls, danger_slam, danger_throws, danger_floor, bounce_damage, next}`. `danger_floor` is the
+    danger_walls, danger_slam, danger_throws, danger_floor, bounce_damage, bounce_z,
+     lane, next}`. `danger_floor` is the
     radius around the origin in which a slam on the floor hurts more. `allow_fall` is for an area a fall only
     passes through, such as a slope. `bounce_damage` lets such an area's floor throw the body up
-    again once, for that much life, but never the last of it. `next[]` (up to 4 of `{to, min_x, max_z}`)
+    again once, for that much life, but never the last of it, and `bounce_z` is where on it the body comes
+    down. `lane` (`[x, z, min, max]`) keeps a falling body between two places along that direction. `next[]` (up to 4 of `{to, min_x, max_z}`)
     is the area a fall from here leads to: the first whose limits hold the
     fighter (`0x001441b0`). A fall starts at a wall of type `0x16`.
   - `starts[]` (up to 8 of `{x, z, yaw, distance}`): where a fight can start, the
@@ -439,9 +441,10 @@ Suggested `stage.json` schema (tiered by milestone):
     picks one at random; without any, fights start at the origin.
 - **Transitions & hazards (Milestone 3):**
   - `transitions[]`: `{from_area, dx, dy, dz, yaw, swap_slot, mode_override,
-    skip_xform, land}` — feeds `stage_area_shift_lookup`. `from_area` is the area being
+    skip_xform, land, posts}` — feeds `stage_area_shift_lookup`. `from_area` is the area being
     entered. `mode_override: 2` stays in the stage; `swap_slot: 1` goes to its partner.
     `land` (`[min_x, max_x, min_z, max_z]`) moves a body that arrives outside it to its edge.
+    A body off a floor that bounces lands in it, a meter beside each of `posts` (up to 4 x).
   - `partner`: the folder name of the stage below. Both take a stage id, and the
     game loads the lower one into the other slot. If it is not installed, the upper
     stage's drops become walls.
@@ -1089,12 +1092,16 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
 holds both, so no fall shifts anything (`0x82c2a3e0`).
 - Four levels: the street (area 0), the stairs below the open ledge (area 1), the
   beach (area 2, 4, 5) and the awning under the three railings (area 3): `converted`.
-  A fighter knocked over the ledge tumbles down the stairs to the beach (the follower waits on the street until the
-  beach binds); one knocked over a railing falls onto the awning, rebinds directly to the beach, and bounces off in
-  one continuous arc onto open sand (`0x824ea228`, 20 non-lethal damage) without a second awning landing. A ledge
-  throw (wall types `0x16` and `0x21`) takes both down. The fight goes on there, and so does the next round.
+  A fighter knocked over the ledge tumbles down the stairs to the beach, kept on them by the area's `lane` (the follower
+  waits on the street until the beach binds). One knocked over a railing comes down in the middle of the awning
+  (`z = -17`, the landing spot in `0x82645e90`, whose only known call DOA4 never reaches; a straight fall would go
+  through the stone bank above the awning), bounces 1.3 m up as DOA4's do
+  (`0x824ea228`, moves `0x439` to `0x43c`, 20 non-lethal damage) and falls in one arc onto the sand, beside the palms and
+  loungers (`posts`). A ledge throw (wall types `0x16` and `0x21`) takes both down. The fight goes on there, and so
+  does the next round.
   DOA4's next areas are at `0x82633148` and `0x82661028`, its walls' types as in
-  `tools/doa4_collision.py`.
+  `tools/doa4_collision.py`. DOA4 sends a body past `z = -13` to the beach at once. Ours all land on the stairs: DOA2U's
+  fly that far before they sink below the street, and were moved 9 m on when they did.
 - The stairs' floor goes on beside the stairs and past their end, down to where the fall goes on: DOA2U's
   bodies roll wide of DOA4's. Beside the stairs it goes up to the ground that is seen there, up to 1.5 m higher.
 - Five fight starts (`0x82c55770`): `converted` via `starts`.
