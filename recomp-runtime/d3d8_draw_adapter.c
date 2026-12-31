@@ -1899,6 +1899,7 @@ static float floor_reflectance(uint32_t device)
         {10u, 142u, 2.0f}, {10u, 143u, 2.0f}, /* burning Opera's marble */
         {51u, 35u, 1.5f}, {51u, 39u, 1.5f}, /* the dance floor's tiles */
     };
+    if (recomp_xdk5849_config() != &recomp_xdk5849_doa2u) return 0.0f; /* DOA1U has other data here */
     const uint32_t slot = *recomp_memory_fast(0x8783a9u, 1u); /* g_stage_slot */
     if (slot > 3u) return 0.0f;
     const uint32_t stage_id = *recomp_memory_fast(0x87cfa4u + slot, 1u); /* g_stage_ids */

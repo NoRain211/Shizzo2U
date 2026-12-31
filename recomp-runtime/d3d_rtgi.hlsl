@@ -42,6 +42,7 @@ cbuffer Frame : register(b0) {
     float4 eyePosition;
 };
 
+// The spatial passes' step. For temporalMain, 0 when the last trace left it no history.
 cbuffer Filter : register(b1) { uint filterStep; };
 
 // World units are metres. The sky shell sits kilometres out; a body is ~1.7 m.
@@ -339,7 +340,7 @@ void temporalMain(uint3 thread : SV_DispatchThreadID)
     float3 sigma = sqrt(max(0, secondMoment / max(total, 1) - mean * mean));
     float3 low = mean - 2 * sigma, high = mean + 2 * sigma;
     float4 result = tracedGI[p];
-    if (historyValid) {
+    if (historyValid && filterStep) {
         float2 uv;
         float oldDepth;
         // Moving meshes reproject through their own motion as well as the camera's.

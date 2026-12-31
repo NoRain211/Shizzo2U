@@ -325,7 +325,6 @@ static void addMesh(D3dRtgi &r, RtgiJob &job)
             mesh.normals.assign(r.normals.begin() + base, r.normals.end());
             mesh.uvs.assign(r.uvs.begin() + base, r.uvs.end());
             mesh.tints.assign(r.tints.begin() + base, r.tints.end());
-            mesh.indices = topology.indices;
             mesh.alphaTest = alphaTest;
             mesh.colorMaterial = colorMaterial;
             mesh.positions.assign(r.positions.begin() + base, r.positions.end());

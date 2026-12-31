@@ -3916,6 +3916,8 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
     submitCommands(presenter);
 }
 
+void d3d_backend_finish_packet(RecompD3dPresenter *) {}
+
 void d3d_backend_replay_draw(
     RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry, bool)
 {

@@ -383,6 +383,7 @@ D3dRtgi *d3d_rtgi_create(ID3D11Device *device, uint32_t width, uint32_t height,
 void d3d_rtgi_destroy(D3dRtgi *r)
 {
     if (!r) return;
+    r->helper.finish();  // also when the tracer is leaked below
     const auto removed12 = [r] { return FAILED(r->device12->GetDeviceRemovedReason()); };
     // ExecuteCommandLists ran without a following Signal; leaking beats freeing live GPU resources.
     if (r->unawaitedWork && !removed12()) return;
@@ -595,7 +596,8 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
         r.device12->CreateShaderResourceView(resource, &view, descriptor);
         descriptor.ptr += stride;
     };
-    r.reflected = std::any_of(r.materials.begin(), r.materials.end(), [](const RtgiMaterial &m) { return m.reflect > 0; });
+    const bool reflectedBefore = std::exchange(r.reflected,
+        std::any_of(r.materials.begin(), r.materials.end(), [](const RtgiMaterial &m) { return m.reflect > 0; }));
     /* Tables 0-3 are GI's, one for each filter pass. 4 traces and accumulates the reflections, 5 and 6 filter them. */
     ID3D12Resource *reflectRaw = r.reflectRaw.resource.Get(), *reflectNow = r.reflectHistory[current].resource.Get(),
         *reflectBefore = r.reflectHistory[previous].resource.Get(), *reflectFiltered = r.reflectFiltered.resource.Get(),
@@ -668,6 +670,7 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
     transition(commands, writes[5], uav, srv);
     stamp12(r, commands, 2);
     commands->SetPipelineState(r.temporal.Get());
+    commands->SetComputeRoot32BitConstant(3, 1, 0);
     commands->Dispatch(x, y, 1);
     transition(commands, writes[1], uav, srv);
     stamp12(r, commands, 3);
@@ -692,6 +695,7 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
         transition(commands, reflectBefore, common, srv);
         commands->SetComputeRootDescriptorTable(2, table);
         run(r.reflect.Get(), reflectRaw, common, srv);
+        commands->SetComputeRoot32BitConstant(3, reflectedBefore, 0);
         run(r.temporal.Get(), reflectNow, common, srv);
         for (unsigned pass = 0; pass < 2; ++pass) {
             table.ptr += frameDescriptors * stride;
@@ -873,6 +877,11 @@ static void closeCapture(D3dRtgi &r)
     r.cameraTriangles = 0;
     r.captureOpen = r.reuse = false;
     r.reuseDraws = 0;
+}
+
+void d3d_rtgi_finish(D3dRtgi *r)
+{
+    if (r != nullptr) r->helper.finish();
 }
 
 void d3d_rtgi_discard(D3dRtgi *r, bool forget)

@@ -860,6 +860,21 @@ inline bool recomp_shadow_select_map(RecompShadowScene &scene)
     return true;
 }
 
+// Another area's walls would stand anywhere in this one, under another light.
+inline void recomp_shadow_enter_area(RecompShadowScene &scene, const RecompShadowPacketDraw *draws, size_t count)
+{
+    for (size_t i = 0u; i < count; ++i) {
+        const auto &draw = *draws[i].draw;
+        if (draw.fighter != RECOMP_D3D_FIGHTER_DRAW) continue;
+        if (draw.stage_area != scene.stage_area) {
+            scene.clearStageCache();
+            scene.has_last_map = scene.has_last_sun = false;
+            scene.stage_area = draw.stage_area;
+        }
+        return;
+    }
+}
+
 /* Builds a packet's caster batch before it replays: fighters
    first, then stage draws, then cached static stage casters off screen whose
    bounds reach the shadow frustum. An entry is kept when its box, projected by
@@ -901,17 +916,7 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         return draw.fighter == RECOMP_D3D_FIGHTER_DRAW ||
             (draw.fighter == RECOMP_D3D_FIGHTER_QUEUE && near_fighters(draw.directional.world_transforms[0] + 12));
     };
-    // Another area's walls would stand anywhere in this one, under another light.
-    for (size_t i = 0u; i < count; ++i) {
-        const auto &draw = *draws[i].draw;
-        if (draw.fighter != RECOMP_D3D_FIGHTER_DRAW) continue;
-        if (draw.stage_area != scene.stage_area) {
-            scene.clearStageCache();
-            scene.has_last_map = scene.has_last_sun = false;
-            scene.stage_area = draw.stage_area;
-        }
-        break;
-    }
+    recomp_shadow_enter_area(scene, draws, count);
     const float *view_projection = nullptr;
     for (size_t i = 0u; i < count; ++i) {
         if (!fighter(i)) continue;
@@ -1184,6 +1189,7 @@ void recomp_shadow_build_packet(Presenter &p, const Packet &packet, bool final_s
     const bool has_scene_draw = recomp_shadow_collect_packet(scene, packet, final_sub);
     recomp_shadow_find_fighters(scene);
     if (!final_sub || !has_scene_draw) {
+        recomp_shadow_enter_area(scene, scene.packet_draws.data(), scene.packet_draws.size());
         p.shadow_map_ready = scene.has_last_map && map_resident;
         return;
     }

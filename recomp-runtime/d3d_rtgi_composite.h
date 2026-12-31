@@ -55,7 +55,8 @@ float surfaceSlope(int2 p, float depth) {
     return change.x + change.y;
 }
 // The traced image at a pixel; false where it has none for that surface. uv: where to read this frame's trace inputs.
-bool upsample(Vertex v, float depth, float slope, out float2 uv, out float3 result) {
+// moved: also take a reprojected pixel whose surface the trace did not see there.
+bool upsample(Vertex v, float depth, float slope, bool moved, out float2 uv, out float3 result) {
     uv = v.uv;
     result = 0;
     if (depth >= 1 || v.uv.x < split) return false;
@@ -95,20 +96,21 @@ bool upsample(Vertex v, float depth, float slope, out float2 uv, out float3 resu
     // leaving it unchanged avoids a stepped halo of the surface behind it.
     // A reprojected frame keeps a moving silhouette lit with plain bilinear GI instead,
     // so it does not lose its GI between traces and regain it on the traced frame.
-    if (!agrees && !reproject) return false;
+    if (!agrees && !(reproject && moved)) return false;
     result = agrees ? sum / max(total, 1e-6) : plain;
     return true;
 }
 float4 mirrored(Vertex v, int2 p, float depth, float slope) {
     float2 uv;
     float3 light;
-    return upsample(v, depth, slope, uv, light) ? float4(saturate(light), 0) : 0;
+    // A fighter crossing the floor must not take its reflection.
+    return upsample(v, depth, slope, false, uv, light) ? float4(saturate(light), 0) : 0;
 }
 Gain shade(Vertex v, int2 p, float depth, float slope) {
     Gain gain = {float4(0, 0, 0, 0), float4(1, 1, 1, 1)};
     float2 uv;
     float3 change;
-    if (!upsample(v, depth, slope, uv, change)) return gain;
+    if (!upsample(v, depth, slope, true, uv, change)) return gain;
     change *= strength;
     // The 8-bit target cannot exceed white: fade brightening as the brightest
     // channel nears 1 so bright walls keep their texture and hue.

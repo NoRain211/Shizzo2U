@@ -498,6 +498,18 @@ int main()
                 presenter.shadow_scene.stage_cache.size() != 2u ||
                 presenter.shadow_scene.packet_draws.size() != 1u) return 64;
         }
+        // Fighters in another area do not take the last one's map, on an earlier subframe either.
+        {
+            Presenter elsewhere = presenter;
+            D3dCapturePacket moved;
+            mesh.data.draw.fighter = RECOMP_D3D_FIGHTER_DRAW;
+            mesh.data.draw.stage_area = 0x100u;
+            if (moved.add(mesh) != RECOMP_D3D_PRESENTER_OK) return 102;
+            moved.seal();
+            recomp_shadow_prepare_packet(elsewhere, moved, false, true,
+                [] { return false; }, [](const RecompShadowConstants &) { return false; });
+            if (elsewhere.shadow_map_ready || !elsewhere.shadow_scene.stage_cache.empty()) return 103;
+        }
         unsigned attempts = 0u;
         const auto fail = [&] {
             recomp_shadow_prepare_packet(presenter, packet, true, false,

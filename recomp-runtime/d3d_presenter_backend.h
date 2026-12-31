@@ -79,6 +79,9 @@ void d3d_backend_replay_counts(uint64_t counts[5]);
 /* For tests, SDL_GPU only: after the boot precompile, pipelines draws have used,
    and those built from an earlier run's records that no draw has taken yet. */
 void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting);
+/* The replayed packet's memory is about to be reused: stops reading it, also
+   when the packet ended early. */
+void d3d_backend_finish_packet(RecompD3dPresenter *presenter);
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
 /* D3dInterpReplayHost::prepare_shadow_packet: marks an interpolated pass
