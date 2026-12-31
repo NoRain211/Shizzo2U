@@ -2319,6 +2319,29 @@ static int interp_snapshot_tests(void)
     return 0;
 }
 
+/* A polished floor is known by its stage and texture, in the loaded slot. */
+static int mirror_floor_tests(void)
+{
+    if (setjmp(stopped) != 0) { fprintf(stderr, "Unexpected floor stop: %s\n", stop_reason); return 1; }
+    initialize();
+    const RecompD3dPresenterDrawCommand *draw = &submitted.data.draw;
+    *recomp_memory_u32(DEVICE + 0x798u) = 0x112u;
+    *recomp_memory_u32(DEVICE + 0xf88u) = 0x7000u;
+    *recomp_memory(0x8783a9u, 1u) = 1u;
+    *recomp_memory(0x87cfa5u, 1u) = 10u; /* burning Opera */
+    *recomp_memory_u32(0xeaad20u + (400u + 143u) * 4u) = 0x7000u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(draw->reflectance == 2.0f);
+    *recomp_memory(0x87cfa5u, 1u) = 11u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(draw->reflectance == 0.0f);
+    *recomp_memory(0x87cfa5u, 1u) = 10u;
+    *recomp_memory_u32(0xeaad20u + (400u + 143u) * 4u) = 0x7100u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(draw->reflectance == 0.0f);
+    return 0;
+}
+
 int main(void)
 {
     initialize();
@@ -2326,7 +2349,7 @@ int main(void)
         distortion_tests() || factor_tests() || position_texgen_tests() || effect_tests() ||
         stage1_transform_tests() || program_tests() || bump_tests() ||
         volume_tests() || reflection_inverse_tests() || reflection_coverage_tests() || frame_buffer_tests() || depth_bias_tests() ||
-        split_tests() || interp_snapshot_tests()) return 1;
+        split_tests() || mirror_floor_tests() || interp_snapshot_tests()) return 1;
     puts("PASS D3D8 pixel lifecycle/constants and semantic draw ABI/snapshots");
     return 0;
 }

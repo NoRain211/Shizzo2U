@@ -115,6 +115,8 @@ the same test to come to rest, which is fight state. The hook also marks the
 fighters' draws; every other caster is stage and stays cached off screen.
 Interpolated frames reuse 60 Hz shadow and GI results. Hardware RTGI needs
 Windows Direct3D 11 and DXR 1.1. Other configurations use SSGI.
+RTGI's reflections need only what the game draws: a level mirror keeps a ray's
+horizontal heading, and the game drops stage pieces only sideways of the view.
 See [development.md](development.md) for settings and diagnostics.
 
 **Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180

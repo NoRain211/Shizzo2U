@@ -91,6 +91,8 @@ so and DOA2 Ultimate still builds.
   hardware ray tracing on Windows with Direct3D 11 and a DXR 1.1 GPU,
   falling back to SSGI elsewhere. At 120, 180 and 240 fps the presenter
   reuses 60 Hz shadow maps and reprojects GI for intermediate frames.
+  RTGI also adds ray-traced reflections to the burning Opera's marble and the
+  dance floor's tiles.
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales

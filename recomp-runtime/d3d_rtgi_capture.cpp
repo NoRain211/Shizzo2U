@@ -333,12 +333,12 @@ static void addMesh(D3dRtgi &r, RtgiJob &job)
         uint32_t material = opaqueMaterial;
         RtgiMaterial value = job.material;
         // A vertex that cannot carry its UVs leaves the mesh opaque.
-        if (!alphaTest) value = {opaqueMaterial, value.test & (15u << 11), 1, 1};
+        if (!alphaTest) value = {opaqueMaterial, value.test & (15u << 11), 1, 1, opaqueMaterial, value.reflect};
         else if (job.alphaTexture)
             value.slice = mesh.alphaSlice = textureSlice(r, job.alphaTexture.Get(), false, mesh.alphaSlice);
         if (colorMaterial && job.colorTexture)
             value.colorSlice = mesh.colorSlice = textureSlice(r, job.colorTexture.Get(), true, mesh.colorSlice);
-        if (value.slice != opaqueMaterial || value.colorSlice != opaqueMaterial) {
+        if (value.slice != opaqueMaterial || value.colorSlice != opaqueMaterial || value.reflect > 0) {
             material = UINT(r.materials.size());
             r.materials.push_back(value);
         }
@@ -530,6 +530,7 @@ bool d3d_rtgi_add_draw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw,
         const UINT u = draw.has_alpha_mask ? 2 : address(draw.address_u);
         const UINT v = draw.has_alpha_mask ? 2 : address(draw.address_v);
         value.test = (u << 11) | (v << 13);
+        if (r->reflections) value.reflect = draw.reflectance;
         if (alphaTest) {
             // ponytail: vertex diffuse alpha is 1; upload it if vertex-faded cutouts need tracing.
             // The separate mask path bypasses material and texture-factor alpha in ps_main.

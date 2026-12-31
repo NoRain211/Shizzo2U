@@ -14,7 +14,7 @@ StructuredBuffer<float3> positions : register(t11);
 StructuredBuffer<uint> indices : register(t12);
 StructuredBuffer<float2> uvs : register(t13);
 StructuredBuffer<uint> triangles : register(t14);
-struct Material { uint slice; uint test; float alpha; float factor; uint colorSlice; };
+struct Material { uint slice; uint test; float alpha; float factor; uint colorSlice; float reflect; };
 StructuredBuffer<Material> materials : register(t15);
 StructuredBuffer<float3> normals : register(t16);
 StructuredBuffer<float3> motions : register(t17);
@@ -137,7 +137,7 @@ bool alphaPass(uint primitive, float2 barycentrics)
 }
 
 // Returns false, leaving the depth-reconstructed inputs, when no recorded triangle matches.
-bool primarySurface(int2 p, float depth, inout float3 world, inout float3 normal, inout float3 motion)
+bool primarySurface(int2 p, float depth, inout float3 world, inout float3 normal, inout float3 motion, inout float reflectance)
 {
     float2 uv = (float2(p) + 0.5) / size;
     float2 ndc = uv * float2(2, -2) + float2(-1, 1);
@@ -180,7 +180,33 @@ bool primarySurface(int2 p, float depth, inout float3 world, inout float3 normal
     float3 smooth = na + barycentrics.x * (nb - na) + barycentrics.y * (nc - na);
     normal = dot(smooth, smooth) > 1e-8 ? normalize(smooth) : flat;
     if (dot(normal, flat) < 0) normal = -normal;
+    uint materialIndex = triangles[query.CommittedPrimitiveIndex()];
+    // Level parts only: the game drops what is beside the view, which a level mirror never shows but a wall would.
+    if (materialIndex != 0xffffffff && flat.y > 0.9) reflectance = materials[materialIndex].reflect;
     return true;
+}
+
+// The light leaving a hit: the screen's own where it shows, else the mesh's texture and vertex light, else none.
+float3 hitColor(uint primitive, float2 barycentrics, float3 hit, float3 direction, float3 none)
+{
+    float2 uv;
+    float hitDepth;
+    uint a = indices[3 * primitive], b = indices[3 * primitive + 1], c = indices[3 * primitive + 2];
+    if (project(hit, viewProjection, uv, hitDepth)) {
+        float3 hitNormal = cross(positions[b] - positions[a], positions[c] - positions[a]);
+        // The screen holds only the camera-facing side; a thin surface's
+        // far side would otherwise borrow its lit near side's color.
+        bool seen = dot(hitNormal, unproject(uv, 0) - hit) * dot(hitNormal, direction) < 0;
+        int2 samplePixel = int2(uv * size);
+        if (seen && depthAgrees(hitDepth, depthImage[samplePixel])) return colorImage[samplePixel].rgb;
+    }
+    uint materialIndex = triangles[primitive];
+    if (materialIndex == 0xffffffff || materials[materialIndex].colorSlice == 0xffffffff) return none;
+    Material material = materials[materialIndex];
+    float2 hitUV = uvs[a] + barycentrics.x * (uvs[b] - uvs[a]) + barycentrics.y * (uvs[c] - uvs[a]);
+    hitUV = float2(alphaUV(hitUV.x, (material.test >> 11) & 3), alphaUV(hitUV.y, (material.test >> 13) & 3));
+    float3 tint = tints[a] + barycentrics.x * (tints[b] - tints[a]) + barycentrics.y * (tints[c] - tints[a]);
+    return albedoImage.SampleLevel(alphaWrap, float3(hitUV, material.colorSlice), 0).rgb * tint;
 }
 
 [numthreads(8, 8, 1)]
@@ -195,8 +221,9 @@ void traceMain(uint3 thread : SV_DispatchThreadID)
     motionOutput[p] = 0;
     if (d < 1) {
         float3 world = worldPosition(p, d), n = normalAt(p), motion = 0;
-        const bool exact = primarySurface(p, d, world, n, motion);
-        motionOutput[p] = float4(motion, 0);
+        float reflectance = 0;
+        const bool exact = primarySurface(p, d, world, n, motion, reflectance);
+        motionOutput[p] = float4(motion, reflectance);
         float3 reconstructed = worldPosition(p, d);
         float pixelSize = max(length(worldPosition(bounded(p + int2(1, 0)), d) - reconstructed),
             length(worldPosition(bounded(p + int2(0, 1)), d) - reconstructed));
@@ -234,42 +261,52 @@ void traceMain(uint3 thread : SV_DispatchThreadID)
         // The sky dome and cloud cards write depth, so distant hits count as sky.
         if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < skyDistance) {
             float3 hit = ray.Origin + direction * query.CommittedRayT();
-            float2 uv;
-            float hitDepth;
-            bool lit = false;
-            if (project(hit, viewProjection, uv, hitDepth)) {
-                uint first = 3 * query.CommittedPrimitiveIndex();
-                float3 a = positions[indices[first]], b = positions[indices[first + 1]];
-                float3 hitNormal = cross(b - a, positions[indices[first + 2]] - a);
-                // The screen holds only the camera-facing side; a thin surface's
-                // far side would otherwise borrow its lit near side's color.
-                bool seen = dot(hitNormal, unproject(uv, 0) - hit) * dot(hitNormal, direction) < 0;
-                int2 samplePixel = int2(uv * size);
-                if (seen && depthAgrees(hitDepth, depthImage[samplePixel])) {
-                    radiance = colorImage[samplePixel].rgb - skyLevel;
-                    lit = true;
-                }
-            }
-            uint materialIndex = triangles[query.CommittedPrimitiveIndex()];
-            if (!lit && materialIndex != 0xffffffff) {
-                Material material = materials[materialIndex];
-                if (material.colorSlice != 0xffffffff) {
-                    uint first = 3 * query.CommittedPrimitiveIndex();
-                    uint a = indices[first], b = indices[first + 1], c = indices[first + 2];
-                    float2 barycentrics = query.CommittedTriangleBarycentrics();
-                    float2 hitUV = uvs[a] + barycentrics.x * (uvs[b] - uvs[a]) + barycentrics.y * (uvs[c] - uvs[a]);
-                    hitUV = float2(alphaUV(hitUV.x, (material.test >> 11) & 3),
-                        alphaUV(hitUV.y, (material.test >> 13) & 3));
-                    float3 tint = tints[a] + barycentrics.x * (tints[b] - tints[a]) + barycentrics.y * (tints[c] - tints[a]);
-                    radiance = albedoImage.SampleLevel(alphaWrap, float3(hitUV, material.colorSlice), 0).rgb * tint - skyLevel;
-                    lit = true;
-                }
-            }
             // A hidden occluder close by, such as a body over sand, blocks the sky.
-            if (!lit) radiance = -skyLevel * saturate(1 - query.CommittedRayT() / contactDistance);
+            float3 none = skyLevel - skyLevel * saturate(1 - query.CommittedRayT() / contactDistance);
+            radiance = hitColor(query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), hit, direction, none)
+                - skyLevel;
         }
     }
     traceOutput[p] = float4(radiance, d < 1 ? 1 : 0);
+}
+
+/* What a polished floor mirrors, already weighted by how much it does: black where it mirrors nothing, or
+   something with no color of its own here. */
+[numthreads(8, 8, 1)]
+void reflectMain(uint3 thread : SV_DispatchThreadID)
+{
+    int2 p = thread.xy;
+    if (any(thread.xy >= size)) return;
+    traceOutput[p] = 0;
+    float strength = surfaceMotion[p].w;
+    if (strength <= 0) return;
+    float3 world = surfacePosition[p].xyz, n = surfaceNormal[p].xyz;
+    float3 view = normalize(world - (eyePosition.w != 0 ? eyePosition.xyz : worldPosition(p, 0)));
+    // A slight spread about the mirror direction: polished, not glass.
+    uint seed = hash(thread.x + thread.y * size.x + hash(frameIndex ^ 0x5bd1e995));
+    float2 random = float2(hash(seed), hash(seed ^ 0x9e3779b9)) / 4294967296.0;
+    float radius = 0.04 * sqrt(random.x), angle = 6.28318530718 * random.y;
+    float3 tangent = normalize(cross(abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0), n));
+    float3 facet = normalize(n + radius * cos(angle) * tangent + radius * sin(angle) * cross(n, tangent));
+    float3 direction = reflect(view, facet);
+    if (dot(direction, n) <= 0) return;
+    float fresnel = strength * (0.1 + 0.9 * pow(1 - saturate(-dot(view, facet)), 5));
+    RayDesc ray;
+    ray.Origin = world + n * max(0.0001, surfaceNormal[p].w * 0.5);
+    ray.Direction = direction;
+    ray.TMin = layerDistance;
+    ray.TMax = 1e7;
+    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES> query;
+    query.TraceRayInline(scene, RAY_FLAG_NONE, 0xff, ray);
+    while (query.Proceed()) {
+        if (query.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE &&
+            alphaPass(query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+            query.CommitNonOpaqueTriangleHit();
+    }
+    float3 color = 0;
+    if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) color = hitColor(query.CommittedPrimitiveIndex(),
+        query.CommittedTriangleBarycentrics(), ray.Origin + direction * query.CommittedRayT(), direction, 0);
+    traceOutput[p] = float4(fresnel * color, 1);
 }
 
 [numthreads(8, 8, 1)]

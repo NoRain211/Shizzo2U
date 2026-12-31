@@ -90,8 +90,9 @@ struct RtgiMaterial {
     uint32_t slice, test;
     float alpha, factor;
     uint32_t colorSlice = opaqueMaterial;
+    float reflect = 0;  // how strongly it mirrors, where it is a floor
 };
-static_assert(sizeof(RtgiMaterial) == 20, "HLSL material layout");
+static_assert(sizeof(RtgiMaterial) == 24, "HLSL material layout");
 
 // D3D11 timestamps around reduction, D3D12 wait and composite; read when reused.
 struct RtgiTimer11 {
@@ -175,15 +176,16 @@ struct D3dRtgi {
     ComPtr<ID3D12Fence> ready12, done12;
     ComPtr<ID3D11Fence> ready11, done11;
     ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> trace, temporal, spatial;
+    ComPtr<ID3D12PipelineState> trace, temporal, spatial, reflect;
     ComPtr<ID3D11VertexShader> fullscreen;
     // composite: single-sample, then the two per-pixel MSAA passes.
-    ComPtr<ID3D11PixelShader> reduce[2], composite[3];
+    ComPtr<ID3D11PixelShader> reduce[2], composite[3], reflectComposite[3];
     ComPtr<ID3D11PixelShader> copyAlpha, copyColor;
     ComPtr<ID3D11SamplerState> linear;
-    ComPtr<ID3D11BlendState> blend;
+    ComPtr<ID3D11BlendState> blend, screenBlend;
     ComPtr<ID3D11Buffer> constants11;
     RtgiTexture depth, color, gi, raw, filtered, motion, history[2], position[2], normal[2];
+    RtgiTexture reflectRaw, reflectHistory[2], reflectFiltered, reflection;
     RtgiTexture alpha, albedo;
     RtgiCacheSlice alphaCache[alphaSlices], colorCache[alphaSlices];
     RtgiSlot slots[3];
@@ -217,6 +219,7 @@ struct D3dRtgi {
     float strength = 1;
     bool split = false;
     bool hitColor = true;
+    bool reflections = true, reflected = false;  // wanted; in the last traced frame
     std::atomic<bool> failed{false};
     bool unawaitedWork = false, historyValid = false, alphaFullLogged = false, colorFullLogged = false;
     bool timing = false;
