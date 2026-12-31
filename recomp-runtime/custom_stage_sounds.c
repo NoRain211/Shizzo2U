@@ -15,6 +15,7 @@ enum {
     HEARD_FRAMES = 16, /* past the 8-frame rollback window */
     LEVEL_DB = -1000,  /* 1/100 dB: about where the game's own effects play, as hit_voice.c has it */
 };
+enum { CARRY_IDLE = CUSTOM_SOUND_RATE / 5 }; /* a carried loop that nobody has asked for this long ends */
 static const float PAUSE_STEP = 1.0f / (0.02f * CUSTOM_SOUND_RATE);
 static const float SHOW_STEP = 1.0f / (0.17f * CUSTOM_SOUND_RATE); /* DOA4 fades a stage's ambience in 10 frames */
 
@@ -24,7 +25,9 @@ typedef struct Voice {
     unsigned bank;
     uint64_t at, step;
     uint32_t serial;
-    bool ambient, has_pos, started;
+    unsigned carrier; /* 0: none */
+    uint32_t idle;    /* frames since a carried loop was last asked for */
+    bool ambient, has_pos, started, loop;
     float pos[3], gains[2];
 } Voice;
 
@@ -269,47 +272,71 @@ static Voice *free_voice(void)
     for (unsigned i = 0u; i < CUSTOM_SOUND_VOICE_MAX; ++i) {
         Voice *voice = &voices[i];
         if (voice->clip == NULL) return voice;
-        if (voice->ambient && voice->sound->every[1] == 0.0f) continue;
+        if (voice->loop) continue;
         if (oldest == NULL || voice->serial - oldest->serial > UINT32_MAX / 2u) oldest = voice;
     }
     return oldest;
 }
 
-static void start(unsigned bank_index, unsigned index, const CustomSound *sound, const float *pos, bool ambient)
+static Voice *start(unsigned bank_index, unsigned index, const CustomSound *sound, const float *pos, bool ambient,
+    bool loop)
 {
     Bank *bank = &banks[bank_index];
     unsigned count = 0u;
     while (count < CUSTOM_SOUND_FILE_MAX && bank->files[index][count] != NULL) ++count;
-    if (count == 0u) return;
+    if (count == 0u) return NULL;
     /* Any but the last one, as DOA4 picks. */
     const unsigned pick = count == 1u ? 0u : bank->last[index] < 0 ? next_random() % count
         : ((unsigned)bank->last[index] + 1u + next_random() % (count - 1u)) % count;
     Voice *voice = free_voice();
-    if (voice == NULL) return;
+    if (voice == NULL) return NULL;
     bank->last[index] = (int)pick;
     memset(voice, 0, sizeof *voice);
     voice->clip = bank->files[index][pick];
     voice->sound = sound;
     voice->bank = bank_index;
     voice->ambient = ambient;
+    voice->loop = loop;
     voice->serial = serial++;
     voice->step = (uint64_t)(pow(2.0, sound->pitch * (random_unit() * 2.0 - 1.0) / 12.0) * 4294967296.0);
     if (pos != NULL) {
         voice->has_pos = true;
         memcpy(voice->pos, pos, sizeof voice->pos);
     }
+    return voice;
 }
 
 void custom_stage_sounds_play(unsigned event, const float pos[3])
 {
     if (shown < 0 || event >= banks[shown].sounds.event_count || !first_playing((unsigned)shown, event)) return;
-    start((unsigned)shown, event, &banks[shown].sounds.events[event].sound, pos, false);
+    start((unsigned)shown, event, &banks[shown].sounds.events[event].sound, pos, false, false);
 }
 
 void custom_stage_sounds_play_named(const char *name, const float pos[3])
 {
     const int event = shown < 0 || name[0] == '\0' ? -1 : custom_stage_sounds_event(&banks[shown].sounds, name);
     if (event >= 0) custom_stage_sounds_play((unsigned)event, pos);
+}
+
+bool custom_stage_sounds_carry(const char *name, unsigned carrier, const float pos[3], bool loop)
+{
+    const int event = shown < 0 ? -1 : custom_stage_sounds_event(&banks[shown].sounds, name);
+    if (event < 0) return false;
+    const CustomSound *sound = &banks[shown].sounds.events[event].sound;
+    bool playing = false;
+    for (unsigned i = 0u; i < CUSTOM_SOUND_VOICE_MAX; ++i) {
+        Voice *voice = &voices[i];
+        if (voice->clip == NULL || voice->carrier != carrier) continue;
+        memcpy(voice->pos, pos, sizeof voice->pos);
+        if (voice->loop && voice->sound == sound) {
+            voice->idle = 0u;
+            playing = true;
+        }
+    }
+    if (loop ? playing : !first_playing((unsigned)shown, (unsigned)event)) return true;
+    Voice *voice = start((unsigned)shown, (unsigned)event, sound, pos, false, loop);
+    if (voice != NULL) voice->carrier = carrier;
+    return true;
 }
 
 void custom_sound_gains(const CustomSound *sound, const float *pos, uint32_t channels, const float eye[3],
@@ -377,7 +404,8 @@ static void run_ambience(uint32_t frames)
             for (unsigned v = 0u; v < CUSTOM_SOUND_VOICE_MAX && due; ++v)
                 due = voices[v].clip == NULL || voices[v].sound != sound;
         }
-        if (due) start((unsigned)shown, CUSTOM_SOUND_EVENT_MAX + i, sound, sound->has_pos ? sound->pos : NULL, true);
+        if (due) start((unsigned)shown, CUSTOM_SOUND_EVENT_MAX + i, sound, sound->has_pos ? sound->pos : NULL, true,
+            sound->every[1] == 0.0f);
     }
 }
 
@@ -421,7 +449,8 @@ void custom_stage_sounds_pump(double now_ms, bool paused)
         float gains[2];
         custom_sound_gains(voice->sound, voice->has_pos ? voice->pos : NULL, voice->clip->channels, listener_eye,
             listener_right, gains);
-        const bool loop = voice->ambient && voice->sound->every[1] == 0.0f;
+        const bool loop = voice->loop, ended = voice->carrier != 0u && loop && (voice->idle += frames) > CARRY_IDLE;
+        if (ended) gains[0] = gains[1] = 0.0f;
         if (voice->ambient)
             for (unsigned c = 0u; c < 2u; ++c) gains[c] *= levels[voice->bank];
         /* A hit begins at once; an ambience comes up with its stage. */
@@ -429,7 +458,7 @@ void custom_stage_sounds_pump(double now_ms, bool paused)
         voice->started = true;
         const bool more = custom_sound_mix(voice->clip, &voice->at, voice->step, loop, voice->gains, gains, out, frames);
         memcpy(voice->gains, gains, sizeof gains);
-        if (!more || (voice->ambient && (int)voice->bank != shown && levels[voice->bank] == 0.0f)) voice->clip = NULL;
+        if (!more || ended || (voice->ambient && (int)voice->bank != shown && levels[voice->bank] == 0.0f)) voice->clip = NULL;
     }
     for (unsigned i = 0u; i < CUSTOM_SOUND_BANKS; ++i) banks[i].level = levels[i];
     for (uint32_t i = 0u; i < frames && (pause_level != 1.0f || target != 1.0f); ++i) {

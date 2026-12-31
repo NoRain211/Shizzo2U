@@ -70,6 +70,9 @@ void custom_stage_sounds_show(int bank);
 void custom_stage_sounds_play(unsigned event, const float pos[3]);
 /* The same by the event's name; one that the stage does not have, or "", is silent. */
 void custom_stage_sounds_play_named(const char *name, const float pos[3]);
+/* A sound of what moves: carrier is its number, from 1 on. What plays for a carrier follows its last place. A loop
+   starts once and lasts while it is asked for again, every update. False if the stage does not have the event. */
+bool custom_stage_sounds_carry(const char *name, unsigned carrier, const float pos[3], bool loop);
 /* The camera's place and the unit vector to its right, in stage space. */
 void custom_stage_sounds_listener(const float eye[3], const float right[3]);
 /* The game's S.E. Volume option (0-100) and recomp_dsound_buffer_mix_hint's mute. That hint's volume is no use

@@ -19,15 +19,20 @@ LOOP_FADE = RATE * 30 // 1000  # a loop's end blends into its start: XMA loops o
 
 # (sound bank, its cue, DOA4's volume). The sounds of one event play together, so they become one file.
 # Full volume up to near metres from the camera, then less and less until far, where far_volume of it is left.
-Event = namedtuple("Event", "layers near far far_volume", defaults=(0.0,))
+# loop: it plays for as long as the game asks for it.
+Event = namedtuple("Event", "layers near far far_volume loop", defaults=(0.0, False))
 # every: seconds between two plays, at random; None loops. pos None: everywhere alike, as DOA4 has them on the stage.
 Ambience = namedtuple("Ambience", "name layer pos near far far_volume every", defaults=(None, 0.0, 0.0, 0.0, None))
 
-SYSTEM, MARKET, CLUB = 2, 62, 82  # the banks' entries in snd.afs; each one's waves are the entry before it
+SYSTEM, MARKET, CASINO, CLUB = 2, 62, 68, 82  # the banks' entries in snd.afs; each one's waves are the entry before it
 
 
 def _market(cue, volume):
     return MARKET, "mk_" + cue, volume
+
+
+def _car(cue, volume):
+    return CASINO, "cp_" + cue, volume
 
 
 def _step(cue):
@@ -38,6 +43,16 @@ def _step(cue):
 EVENTS = {
     # Sounds 464 and 465 (0x8268be18): a fighter slammed into the wall, and on the floor's danger zone.
     "RAY": {name: Event(((CLUB, "ray_wall_hit_stereo", 0.8),), 20.0, 50.0, 0.5) for name in ("wall_burst", "floor_burst")},
+    # Ids 0xbf..0xc5 and 0x118, played by the cars (0x825a6f48, 0x825a60f0) and on a hit (0x825a9620).
+    "CP": {
+        "car_engine": Event((_car("car_run", 1.0),), 5.63, 31.0, 0.1, True),
+        "car_siren": Event((_car("police_siren", 0.94),), 6.0, 65.0, 0.036 / 0.94, True),
+        "car_passing": Event((_car("car_passed", 0.5),), 5.0, 40.0),
+        "car_tires": Event((_car("car_change_lane", 0.56),), 17.0, 82.0),
+        "car_horn": Event((_car("car_klaxon", 1.0),), 12.0, 36.0),
+        "car_hit": Event((_car("car_hit", 0.8), _car("car_hit_lfe", 0.2)), 20.0, 90.0),
+        "car_graze": Event((_car("car_graze", 0.8),), 20.0, 90.0),
+    },
     "MK": {
         "stall_apple": Event((_market("woodbox_break", 0.8), _market("fall_apple", 0.6)), 20.0, 200.0),
         "stall_cheese": Event((_market("woodbox_break", 0.8), _market("fall_cheese", 0.6)), 20.0, 200.0),
@@ -75,6 +90,10 @@ _AWNINGS = (((-14.268, -0.938, 0.381), 0.3, 200, 600), ((-7.062, -1.391, -3.602)
             ((8.1, 0.089, -0.186), 0.2, 300, 700), ((13.805, -0.925, -0.26), 0.2, 300, 700),
             ((-6.905, 0.615, 3.142), 0.2, 300, 700), ((-11.301, 0.882, 5.889), 0.2, 300, 700))
 AMBIENCE = {
+    "CP": (
+        Ambience("street", _car("ambience_stereo", 0.5434)),
+        Ambience("casino", _car("casino_stereo", 0.3), (18.843, 2.143, 0.326), 4.04, 46.06, 0.0157 / 0.3),
+    ),
     "MK": (
         Ambience("sea", _market("sea_stereo", 0.4)),
         Ambience("gulls", _market("gull_stereo", 0.2)),
@@ -260,7 +279,7 @@ def stage_sounds(source, code, ffmpeg=None):
         with open_archive(source) as archive:
             banks = _Banks(archive, resolve_ffmpeg(ffmpeg))
             for name, event in EVENTS[code].items():
-                events[name] = {**_files(banks, name, event.layers, files), **_distance(event)}
+                events[name] = {**_files(banks, name, event.layers, files, event.loop), **_distance(event)}
             for item in AMBIENCE.get(code, ()):
                 bank, cue, volume = item.layer
                 if item.name not in made:  # the awnings share their files

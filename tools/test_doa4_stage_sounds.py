@@ -106,6 +106,7 @@ class StageTests(unittest.TestCase):
     EVENTS = {"MK": {
         "stall": sounds.Event(((2, "wood", 0.8), (2, "fruit", 0.4)), 20.0, 200.0),
         "bottle": sounds.Event(((2, "bottle", 0.6),), 20.0, 200.0),
+        "engine": sounds.Event(((2, "sea", 0.5),), 5.0, 30.0, 0.1, True),
     }}
     AMBIENCE = {"MK": (
         sounds.Ambience("sea", (2, "sea", 0.4)),
@@ -136,7 +137,8 @@ class StageTests(unittest.TestCase):
     def test_a_stage_describes_its_files(self):
         files, described, _output = self.convert(self.tone)
         self.assertEqual(set(files), {"sound_stall.wav", "sound_bottle_1.wav", "sound_bottle_2.wav",
-                                      "sound_sea.wav", "sound_awning.wav"})
+                                      "sound_engine.wav", "sound_sea.wav", "sound_awning.wav"})
+        self.assertEqual(files["sound_engine.wav"], files["sound_sea.wav"])  # both made to loop
         stall, bottle = described["events"]["stall"], described["events"]["bottle"]
         self.assertAlmostEqual(struct.unpack_from("<h", files["sound_stall.wav"], 44)[0] * stall["volume"], 1200, delta=2)
         self.assertEqual((stall["near"], stall["range"], stall["far_volume"]), (20.0, 200.0, 0.0))

@@ -271,6 +271,27 @@ static void test_playing(void)
     frames(12u);
 }
 
+static void test_carried(void)
+{
+    static const float AWAY[3] = {1000.0f, 0.0f, 0.0f};
+    expect("no such event is not carried", !custom_stage_sounds_carry("gong", 1u, HERE, true));
+    for (unsigned i = 0u; i < 30u; ++i) { /* three times as long as the clip */
+        expect("a loop is", custom_stage_sounds_carry("cart", 1u, HERE, true));
+        frame(false);
+    }
+    const float near_by = frame(false);
+    expect("a carried loop goes on, once", near_by > 0.1f && near_by < 0.4f);
+    expect("and ends when it is not asked for", frames(6u) > 0.1f && frames(20u) <= 0.0f);
+    custom_stage_sounds_carry("cart", 1u, HERE, false);
+    frame(false);
+    custom_stage_sounds_carry("cart", 2u, AWAY, false);
+    const float both = frame(false);
+    custom_stage_sounds_carry("cart", 1u, AWAY, true); /* moves what the first one plays, and starts its loop */
+    frame(false);
+    expect("a carrier's sounds move with it", frame(false) <= both);
+    frames(40u);
+}
+
 static void test_rollback(void)
 {
     custom_stage_sounds_set_rollback_frame(50u);
@@ -390,6 +411,7 @@ int main(void)
     test_gains();
     test_mix();
     test_playing();
+    test_carried();
     test_rollback();
     test_ambience();
     test_refused();
