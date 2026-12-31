@@ -52,7 +52,10 @@ static Region regions[] = {
     {0x008783a9u, 1u, NULL},      /* g_stage_slot */
     {0x0087cfa4u, 2u, NULL},      /* g_stage_ids */
     {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
-    {0x0087d570u, 1u, NULL},      /* fight area */
+    {0x0087d570u, 2u, NULL},      /* fight area and the one before */
+    {0x00878394u, 1u, NULL},      /* battle phase */
+    {0x00df3bf0u, 2u, NULL},      /* who a danger wall hurts */
+    {0x00df3c60u, 2u, NULL},      /* whose reaction has begun */
     {0x0087d225u, 1u, NULL},      /* fall state */
     {0x0087ab48u, 1u, NULL},      /* fog: scene */
     {0x0087ae30u, 0x128u, NULL},  /* the two fighters */
@@ -135,10 +138,19 @@ void sub_00100E50(void) { ++retail_calls[4]; ret(0x0e50u); }
 static unsigned step_calls, body_fall_calls;
 void sub_000E5B60(void) { ++step_calls; ret(0u); }
 void sub_000E5AD0(void) { ++body_fall_calls; ret(0u); }
+static unsigned boundary_calls, follow_calls, reaction, reaction_side;
+void sub_00107550(void) /* the second fighter hits a danger wall */
+{
+    ++boundary_calls;
+    *recomp_memory(0x00df3bf1u, 1u) = 1u;
+    *recomp_memory(0x0087ae30u + 0x94u + 0x44u, 1u) = 4u;
+    ret(0u);
+}
+void sub_00101440(void) { ret(0x100u + arg(2u)); }
+void sub_0010CE00(void) { reaction = arg(1u); reaction_side = arg(2u); ret(0u); }
+void sub_0014B010(void) { ++follow_calls; ret(0xb010u); }
 void sub_00101D60(void) { ++retail_calls[5]; ret(0x1d60u); }
-void sub_00101440(void) { ret(0x1440u); }
 void sub_00100F50(void) { ret(0x0f50u); }
-void sub_00107550(void) { ret(0x7550u); }
 void sub_000E00D0(void) { ret(0x00d0u); }
 void sub_000E4F50(void) { ret(0x4f50u); }
 static unsigned danger_calls;
@@ -342,6 +354,15 @@ static const char SWAY_JSON[] =
     " \"light_sway\": [{\"period\": 4, \"yaw\": 16384, \"pitch\": 0}]}},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
+/* A wall that leads into the second area. */
+static const char THROUGH_JSON[] =
+    "{\"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 0, \"wall_count\": 1,"
+    " \"danger_walls\": true, \"danger_through\": true},"
+    " {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}],"
+    " \"area_models\": [[0], [1]],"
+    " \"transitions\": [{\"from_area\": 1, \"land\": [1, 3, -9, -8], \"follow\": [0.5, 1.5, -7, -6]}]}";
 static const char BAD_GLOW_JSON[] =
     "{\"lighting\": {\"glow\": {\"radius\": 0}},"
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
@@ -420,7 +441,7 @@ static void build_mods(const char *root, char *mods)
             for (unsigned s = 0u; s < 7u; ++s) {
                 char slug[8];
                 snprintf(slug, sizeof slug, "s%u", s);
-                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : s == 2u ? SWAY_JSON : BEACH_JSON, true);
+                bundle(stages, slug, s == 0u ? SUN_JSON : s == 1u ? GLOW_MIRROR_JSON : s == 2u ? SWAY_JSON : s == 3u ? THROUGH_JSON : BEACH_JSON, true);
             }
         } else {
             bundle(stages, "hidden", BEACH_JSON, true);
@@ -656,6 +677,62 @@ static void test_danger_floor(void)
     *u8(0x0087d570u) = 0u;
 }
 
+/* A hard hit on the wall takes the fighter through it, and the other one after them. */
+static void test_through_the_wall(void)
+{
+    enum { THROUGH = 4u };
+    CHECK(call(0x00107550u, 0x3000u, 0u) == 0u && boundary_calls == 1u && reaction == 0u); /* any other stage's bounces */
+    const uint8_t id = *u8(0x0087cfa4u);
+    *u8(0x0087cfa4u) = THROUGH;
+    *u8(0x0087d570u) = *u8(0x00df3bf1u) = 0u;
+    *u32(0x3000u) = 0xffu;
+    CHECK(call(0x00107550u, 0x3000u, 0u) == 0u && boundary_calls == 2u);
+    CHECK(reaction == 0x101u && reaction_side == 1u && *u32(0x3000u) == 1u);
+    CHECK(*u8(0x0087ae30u + 0x94u + 0x54u) == 1u && *u8(0x00df3c61u) == 1u && *u8(0x00df3c60u) == 0u);
+    /* Once, not while the flag stands. */
+    reaction = 0u;
+    call(0x00107550u, 0x3000u, 0u);
+    CHECK(reaction == 0u);
+    *u8(0x0087ae30u + 0x94u + 0x44u) = *u8(0x0087ae30u + 0x94u + 0x54u) = *u8(0x00df3bf1u) = *u8(0x00df3c61u) = 0u;
+    /* The area changes as the fall begins, but only its start asks so. A decided round has no fall to give. */
+    CHECK(call(0x00101d60u, THROUGH, 0u) == 0u);
+    call_return = 0x0010838du;
+    CHECK(call(0x00101d60u, THROUGH, 0u) == 1u && call(0x00101d60u, THROUGH, 1u) == 0u);
+    call_return = 0x00123456u;
+    CHECK(call(0x00101b80u, THROUGH, 0u) == 1u);
+    *u8(0x00878394u) = 5u;
+    CHECK(call(0x00101b80u, THROUGH, 0u) == 0u);
+    *u8(0x00878394u) = 0u;
+
+    const float at[3] = {9.0f, 0.0f, -6.5f};
+    memcpy(recomp_memory(0x0087ae34u + 0x94u, sizeof at), at, sizeof at);
+    CHECK(call(0x0014b010u, 0x3000u, 1u) == 0xb010u && follow_calls == 1u); /* no way leads into area 0 */
+    *u8(0x0087d570u) = 1u;
+    CHECK(call(0x0014b010u, 0x3000u, 1u) == 1u && follow_calls == 1u && f32(0x3000u) == 1.5f && f32(0x3008u) == -6.5f);
+    *u8(0x0087d571u) = 1u; /* a round that starts there */
+    CHECK(call(0x0014b010u, 0x3000u, 1u) == 0xb010u && follow_calls == 2u);
+    memset(recomp_memory(0x0087ae34u + 0x94u, sizeof at), 0, sizeof at);
+    *u8(0x0087d570u) = *u8(0x0087d571u) = 0u;
+    *u8(0x0087cfa4u) = id;
+}
+
+/* Each area draws its own models: the other's have no entry in the table that the drawing gets. */
+static void test_area_models(void)
+{
+    const uint8_t id = *u8(0x0087cfa4u);
+    *u8(0x0087cfa4u) = 4u;
+    *u32(0x00300000u) = *u32(0x00300004u) = 0x00005000u;
+    for (uint8_t area = 0u; area < 2u; ++area) {
+        *u8(0x0087d570u) = area;
+        call(0x0025ee10u, 0x4000u, 0u);
+        CHECK(*u32(0x0043e000u + 4u * area) == 0x00005000u && *u32(0x0043e000u + 4u * (area ^ 1u)) == 0u);
+    }
+    CHECK(*u32(0x00300000u) == 0x00005000u);
+    *u8(0x0087d570u) = 0u;
+    *u32(0x00300000u) = 0u;
+    *u8(0x0087cfa4u) = id;
+}
+
 static void test_shadow(void)
 {
     put_f32(0x003c1de0u, 255.0f);
@@ -872,6 +949,16 @@ static void test_screen(const char *mods)
     dispatch_count = 0u;
     custom_stage_screen_update(&stock_mirror, 0u, 0u, 0u);
     CHECK(dispatched[4] == 0x00279d60u && *u32(0x00ea6834u) == 8u);
+    /* An area can have a mirror of its own. */
+    stock_mirror.area_count = 2u;
+    stock_mirror.areas[1].has_mirror_y = true;
+    stock_mirror.areas[1].mirror_y = -10.5f;
+    const uint8_t fight_area = *u8(0x0087d570u);
+    *u8(0x0087d570u) = 1u;
+    dispatch_count = 0u;
+    custom_stage_screen_update(&stock_mirror, 0u, 0u, 0u);
+    CHECK(dispatched[4] == 0x0027a070u && f32(dispatched_arg0[4] + 4u) == -9.5f);
+    *u8(0x0087d570u) = fight_area;
 
     dispatch_count = 0u;
     filter_calls = 0u;
@@ -1020,9 +1107,11 @@ int main(void)
     test_collision();
     test_transitions();
     test_danger_floor();
+    test_through_the_wall();
     test_shadow();
     test_lighting();
     test_room_camera();
+    test_area_models();
     test_render();
     test_failed_load();
     test_glow_taps();

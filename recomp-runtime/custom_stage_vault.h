@@ -13,7 +13,7 @@
 enum {
     CUSTOM_RAIL_MAX = 8,
     CUSTOM_VAULT_FIGHTER_MAX = 32,
-    CUSTOM_VAULT_WORK_OFFSET = 0x3e000u,
+    CUSTOM_VAULT_WORK_OFFSET = 0x3ec00u,
 };
 
 /* One of DOA4's motions, as offsets in collision.bin: 44 channel offsets, and the move script. */

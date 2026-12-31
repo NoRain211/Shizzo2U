@@ -16,6 +16,8 @@ enum {
     CUSTOM_PROP_SWING = 0,
     CUSTOM_PROP_BREAK = 1,
     CUSTOM_PROP_SHATTER = 2,
+    CUSTOM_PROP_DOOR = 3,
+    CUSTOM_PROP_TURN_MAX = 64,
     CUSTOM_PROP_SHARD_MAX = 2048, /* of all props */
     CUSTOM_PROP_HIT_MAX = 6,      /* a cart's later ones only rock it */
     CUSTOM_PROP_SHARD_LIFE = 1800,
@@ -53,6 +55,9 @@ typedef struct CustomProp {
     uint8_t wall_type;
     uint16_t wall_total; /* the walls of the area it stands in, on a stage with several areas; 0: any */
     float trigger_half; /* half its length, from trigger_pos */
+    /* A door that a fighter goes through into the next area: its half turn, in degrees at each update. */
+    float turn[CUSTOM_PROP_TURN_MAX];
+    unsigned turn_count;
     float fall_drop;    /* how much lower the floor is on the side fall_angle turns to */
     int32_t fade; /* CustomFadePiece index, or -1 */
     bool mirror;  /* also draw in the floor mirror pass */
@@ -96,12 +101,12 @@ typedef struct CustomPropHit {
 typedef struct CustomPropItemState {
     float angle;
     float vel;
-    uint8_t broken;
+    uint8_t broken; /* a door's: the area the fight was in last */
     uint8_t rest;
     int8_t dir; /* a broken wall's: 1 along fall_angle, -1 against it */
     uint8_t hit_count;
     uint8_t held[2]; /* a fighter who hit it is still knocked about by that */
-    uint16_t age;    /* since the last hit */
+    uint16_t age;    /* since the last hit; a door's, from 1 while it turns */
     CustomPropHit hits[CUSTOM_PROP_HIT_MAX];
 } CustomPropItemState;
 
@@ -149,6 +154,10 @@ void custom_stage_props_draw_mirrored(const CustomProps *p, uint8_t stage_id, ui
 
 /* Step one prop for one unsuspended update, applying impact_dir (-1/0/+1). */
 void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int impact_dir);
+
+/* Step a door while the fight is in this area. When that changes in a fight it turns, with the half that the fighter at
+   pos went through moving as they did. */
+void custom_props_step_door(const CustomProp *cfg, CustomPropItemState *st, uint8_t area, bool fighting, const float pos[3]);
 
 /* Which way a wall prop falls (1 or -1) when a fighter knocked about at pos, moved by step since the last
    update, runs into it; 0 when they do not. */

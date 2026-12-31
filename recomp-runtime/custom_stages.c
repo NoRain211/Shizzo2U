@@ -21,6 +21,7 @@ enum {
     STAGE_SLOT = 0x008783a9u,           /* g_stage_slot: the active slot, 0 or 1 */
     STAGE_IDS = 0x0087cfa4u,            /* g_stage_ids[2]: the stage in each slot */
     STAGE_AREA = 0x0087d570u,           /* the fight's area (tier) index */
+    STAGE_AREA_LAST = 0x0087d571u,      /* and the one before it */
     STAGE_COLLISION_AREA = 0x00877c20u, /* the collision area 0x144660 maps it to */
     SLOT_BUFFERS = 0x0087d08cu,         /* per slot: +0 _dat.bin buffer, +4 .xpr buffer */
     SLOT_BUFFER_STRIDE = 20u,
@@ -68,6 +69,12 @@ enum {
     FALLING_SIDE = 0x00df3bc4u,          /* u8: the fighter whose fall shifts the area */
     FIGHTER_POSITION = 0x0087ae34u,
     FIGHTER_STRIDE = 0x94u,
+    FIGHTER_SETUP = 0x0087ae30u,         /* g_match_side_setup: a fighter's state, */
+    FIGHTER_WALL_STATE = 0x44u,          /* in it: 4 for a hit on a danger wall, */
+    FIGHTER_FALLS = 0x54u,               /* and 1 while they fall into another area */
+    DANGER_FLAG = 0x00df3bf0u,           /* u8 per side */
+    HIT_KEEPS = 0x00df3c60u,             /* u8 per side: the reaction to a fall has begun */
+    BATTLE_PHASE = 0x00878394u,          /* 5 once a round is decided */
     FALL_SCRIPT_END = 0x006473dcu,       /* of the fall camera's default script: the kind of its end, */
     FALL_SCRIPT_END_Y = 0x006473e0u,     /* and for kind 2 the height that the body has to fall to */
 };
@@ -86,6 +93,8 @@ extern void sub_000D46F0(void);
 extern void sub_000C3DB0(void);
 extern void sub_00100E50(void);
 extern void sub_00101B10(void);
+extern void sub_0010CE00(void);
+extern void sub_0014B010(void);
 extern void sub_00101B80(void);
 extern void sub_000E00D0(void);
 extern void sub_000E4F50(void);
@@ -124,7 +133,10 @@ enum {
     ROOM_CAMERAS_OFFSET = 0x3f000u,     /* a CustomRoomCamera for each camera, in guest RAM: a rollback rewinds them */
     ROOM_CAMERAS_SIZE = CAMERA_COUNT * sizeof(CustomRoomCamera),
     ROOM_WALL_MAX = 128u,
+    AREA_MODELS_OFFSET = 0x3e000u,      /* the model table as one area shows it */
 };
+_Static_assert(AREA_MODELS_OFFSET + CUSTOM_MODEL_TABLE_MAX * 4u <= CUSTOM_VAULT_WORK_OFFSET, "the models overlap the vaults");
+_Static_assert(CUSTOM_VAULT_WORK_OFFSET + sizeof(CustomVaultState) <= ROOM_CAMERAS_OFFSET, "the vaults overlap the cameras");
 
 static uint32_t room_cameras(uint32_t slot)
 {
@@ -420,6 +432,19 @@ static void custom_stage_next_area(void)
     kernel_return_caller_cleanup(area);
 }
 
+/* The model table without the models of the other areas: whatever draws passes over an empty entry. */
+static uint32_t area_models(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t count)
+{
+    const uint32_t shown = *recomp_memory_u32(SLOT_WORK + slot * SLOT_BUFFER_STRIDE) + AREA_MODELS_OFFSET;
+    const uint8_t area = guest_byte(STAGE_AREA);
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint8_t only = i < CUSTOM_MODEL_TABLE_MAX ? s->model_areas[i] : 0u;
+        if (i < CUSTOM_MODEL_TABLE_MAX)
+            *recomp_memory_u32(shown + i * 4u) = only == 0u || only == area + 1u ? *recomp_memory_u32(table + i * 4u) : 0u;
+    }
+    return shown;
+}
+
 static void apply_basis(const float basis[9])
 {
     float m[12], rows[12];
@@ -442,8 +467,9 @@ static void custom_stage_update(void)
     }
     drawn_frames = 3u;
     const uint32_t bank = XPR_BANKS + slot * XPR_BANK_STRIDE;
-    const uint32_t table = *recomp_memory_u32(bank + XPR_BANK_MODELS);
     const uint32_t count = *recomp_memory_u32(bank + XPR_BANK_MODEL_COUNT);
+    uint32_t table = *recomp_memory_u32(bank + XPR_BANK_MODELS);
+    if (s->has_model_areas) table = area_models(s, slot, table, count);
     custom_stage_lighting_begin(s, slot);
     custom_stage_effects_begin(s, slot);
     custom_stage_screen_update(s, slot, table, count);
@@ -561,13 +587,17 @@ static void custom_stage_area_shift(void)
    jumping early toward the pass-through floor's height and overshooting. */
 static void custom_stage_allows_fall(void)
 {
-    enum { FOLLOW_CHECK_RETURN = 0x00102816u };
+    enum { FOLLOW_CHECK_RETURN = 0x00102816u, FALL_BEGINS_RETURN = 0x0010838du };
     const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
     if (s == NULL) {
         sub_00101D60();
         return;
     }
     const uint8_t area = (uint8_t)kernel_arg(2u);
+    if (kernel_arg(0u) == FALL_BEGINS_RETURN && area < s->area_count && s->areas[area].danger_through) {
+        kernel_return_caller_cleanup(1u); /* through the wall at once, not when the body is down */
+        return;
+    }
     const uint32_t allows = area < s->area_count && s->areas[area].allow_fall ? 1u : 0u;
     if (allows != 0u && s->partner_id != 0u && kernel_arg(0u) == FOLLOW_CHECK_RETURN)
         recomp_runtime.registers.edx &= ~0xffu;
@@ -600,8 +630,10 @@ static void custom_stage_danger_walls(void)
         return;
     }
     const CustomArea *a = custom_area(s, (uint8_t)kernel_arg(2u));
+    /* The game starts no fall in a round that is decided, and would leave the fighter behind the wall. */
+    const bool decided = a != NULL && a->danger_through && guest_byte(BATTLE_PHASE) == 5u;
     const bool thrown = kernel_arg(0u) == WALL_THROW_RETURN;
-    kernel_return_caller_cleanup(a != NULL && a->danger_walls && (!a->danger_slam || (thrown && a->danger_throws)) ? 1u : 0u);
+    kernel_return_caller_cleanup(a != NULL && a->danger_walls && !decided && (!a->danger_slam || (thrown && a->danger_throws)) ? 1u : 0u);
 }
 
 static void custom_stage_live_walls(void)
@@ -655,6 +687,26 @@ static void custom_stage_wall_hit_events(void)
     }
 }
 
+/* 0x14b010 (cdecl (place *, side), bool): where the other fighter arrives in the area that a fall led to. */
+static void custom_stage_follow(void)
+{
+    const CustomStage *s = active_stage();
+    const uint8_t from = guest_byte(STAGE_AREA_LAST);
+    for (unsigned i = 0u; s != NULL && i < s->transition_count; ++i) {
+        const CustomTransition *t = &s->transitions[i];
+        if (t->from_area != guest_byte(STAGE_AREA) || t->from_area == from || !(t->follow[0] < t->follow[1])) continue;
+        float at[4] = {0.0f};
+        memcpy(at, recomp_memory(FIGHTER_POSITION + (kernel_arg(2u) & 1u) * FIGHTER_STRIDE, 12u), 12u);
+        at[0] = fminf(fmaxf(at[0], t->follow[0]), t->follow[1]);
+        at[2] = fminf(fmaxf(at[2], t->follow[2]), t->follow[3]);
+        at[1] = custom_stage_floor_y(at[0], at[2]);
+        memcpy(recomp_memory(kernel_arg(1u), sizeof at), at, sizeof at);
+        kernel_return_caller_cleanup(1u);
+        return;
+    }
+    sub_0014B010();
+}
+
 /* 0x14c430 (void): apply manifest shadow intensity after the retail ambient row. */
 static void custom_stage_shadow(void)
 {
@@ -702,7 +754,7 @@ static void custom_stage_fighter_lights(void)
         sub_00116C30();
         return;
     }
-    custom_stage_lighting_write_fighters(s, guest_byte(STAGE_SLOT), kernel_arg(1u));
+    custom_stage_lighting_write_fighters(s, guest_byte(STAGE_SLOT), guest_byte(STAGE_AREA), kernel_arg(1u));
     kernel_return_caller_cleanup(0u);
 }
 
@@ -806,7 +858,9 @@ static void custom_stage_camera_constrain(void)
     memcpy(eye, recomp_memory(camera + CAMERA_EYE_WORK, sizeof eye), sizeof eye);
     memcpy(target, recomp_memory(camera + CAMERA_TARGET_WORK, sizeof target), sizeof target);
     memcpy(&fov, recomp_memory(camera + CAMERA_FOV_WORK, sizeof fov), sizeof fov);
-    custom_room_camera_fit(&state, walls, room_walls(walls, ROOM_WALL_MAX), s->effects.room_ceiling + 1.0f, /* drawn 1.0 higher */
+    const CustomArea *a = &s->areas[guest_byte(STAGE_AREA) < s->area_count ? guest_byte(STAGE_AREA) : 0u];
+    const float ceiling = a->has_ceiling ? a->ceiling : s->effects.room_ceiling;
+    custom_room_camera_fit(&state, walls, room_walls(walls, ROOM_WALL_MAX), ceiling + 1.0f, /* drawn 1.0 higher */
         inside, eye, target, &fov);
     memcpy(recomp_memory(camera + CAMERA_EYE_WORK, sizeof eye), eye, sizeof eye);
     memcpy(recomp_memory(camera + CAMERA_FOV_WORK, sizeof fov), &fov, sizeof fov);
@@ -863,16 +917,33 @@ static void custom_stage_no_walls(void)
     kernel_return_caller_cleanup(1u);
 }
 
-/* stage_boundary_constraint_update (0x107550, cdecl (s32 *)): once a battle update. */
+/* stage_boundary_constraint_update (0x107550, cdecl (the side that falls *)): once a battle update. The game's own stage
+   12 has walls that a danger hit goes through; it does there what this does in a "danger_through" area after the bounce
+   was started. */
 static void custom_stage_boundary(void)
 {
+    enum { REACTION_THROUGH = 1u }; /* a row of 0x440e88 */
     const CustomStage *s = active_stage();
-    if (s == NULL || s->effects.vault.rail_count == 0u) {
+    const CustomArea *a = s != NULL ? custom_area(s, guest_byte(STAGE_AREA)) : NULL;
+    const bool through = a != NULL && a->danger_through;
+    if (s == NULL || (!through && s->effects.vault.rail_count == 0u)) {
         sub_00107550();
         return;
     }
-    const uint32_t args[1] = {kernel_arg(1u)};
-    const uint32_t result = kernel_call_lifted(sub_00107550, args, 1u);
+    const uint32_t falls = kernel_arg(1u);
+    uint8_t before[2];
+    memcpy(before, recomp_memory(DANGER_FLAG, 2u), sizeof before);
+    const uint32_t result = kernel_call_lifted(sub_00107550, &falls, 1u);
+    for (uint32_t side = 0u; through && side < 2u; ++side) {
+        const uint32_t fighter = FIGHTER_SETUP + side * FIGHTER_STRIDE;
+        if (before[side] != 0u || guest_byte(DANGER_FLAG + side) == 0u || guest_byte(fighter + FIGHTER_WALL_STATE) != 4u) continue;
+        const uint32_t row[2] = {fighter, REACTION_THROUGH};
+        const uint32_t start[2] = {kernel_call_lifted(sub_00101440, row, 2u), side};
+        kernel_call_lifted(sub_0010CE00, start, 2u);
+        *recomp_memory(fighter + FIGHTER_FALLS, 1u) = 1u;
+        *recomp_memory(HIT_KEEPS + side, 1u) = 1u;
+        *recomp_memory_u32(falls) = side;
+    }
     custom_stage_vault_update(&s->effects.vault, s->id, guest_byte(STAGE_SLOT));
     kernel_return_caller_cleanup(result);
 }
@@ -937,6 +1008,7 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
     case 0x00101b10u: return custom_stage_live_walls;
     case 0x00101b80u: return custom_stage_danger_walls;
     case 0x00107b60u: return custom_stage_wall_hit_events;
+    case 0x0014b010u: return custom_stage_follow;
     case 0x0014c430u: return custom_stage_shadow;
     case 0x00116c30u: return custom_stage_fighter_lights;
     case 0x00118570u: return custom_stage_lights;

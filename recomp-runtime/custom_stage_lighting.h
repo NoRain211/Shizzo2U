@@ -99,8 +99,8 @@ void custom_stage_lighting_reset(const struct CustomStage *s, uint32_t slot);
 void custom_stage_lighting_begin(const struct CustomStage *s, uint32_t slot);
 /* Draw the projector shell model (skipped during hidden rollback re-simulation). */
 void custom_stage_lighting_draw(const struct CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
-/* Write the fighters' light descriptors (0x00116c30) with any active light motion applied. */
-void custom_stage_lighting_write_fighters(const struct CustomStage *s, uint32_t slot, uint32_t descs);
+/* Write the fighters' light descriptors (0x00116c30): the area's own, or the stage's with any active light motion applied. */
+void custom_stage_lighting_write_fighters(const struct CustomStage *s, uint32_t slot, uint32_t area, uint32_t descs);
 
 /* ---- Pure parts, for tests ------------------------------------------------ */
 

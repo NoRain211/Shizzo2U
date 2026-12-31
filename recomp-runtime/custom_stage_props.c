@@ -26,6 +26,8 @@ enum {
     PROP_SIDE_CLASS = 0x37u,
     PROP_SIDE_HIT = 0x4fu,
     PROP_BATTLE_PHASE = 0x00878394u,
+    PROP_STAGE_AREA = 0x0087d570u,
+    PROP_FALLING_SIDE = 0x00df3bc4u,  /* u8: who went into the next area */
     PROP_VIEW_HALF_COS_X = 0x0087d228u, /* g_view_half_cos_x */
     PROP_ROCK_UPDATES = 210, /* DOA4: 180 to 239 */
     PROP_WALL_COUNT = 0x00e0d65cu,    /* the bound area's walls (custom_stage_bind_ground) */
@@ -156,6 +158,19 @@ void custom_props_step_one(const CustomProp *cfg, CustomPropItemState *st, int i
         st->angle = 0.0f;
         st->vel = 0.0f;
     }
+}
+
+void custom_props_step_door(const CustomProp *cfg, CustomPropItemState *st, uint8_t area, bool fighting, const float pos[3])
+{
+    if (area != st->broken) {
+        st->broken = area;
+        st->age = fighting ? 1u : 0u;
+        st->dir = (pos[0] < cfg->pos[0]) == (pos[2] < cfg->pos[2]) ? -1 : 1;
+    } else if (st->age != 0u && ++st->age > cfg->turn_count) {
+        st->age = 0u;
+    }
+    const bool other_side = (area != 0u) != (st->age != 0u); /* where it rests, or came from */
+    st->angle = (other_side ? 180.0f : 0.0f) + (st->age != 0u ? cfg->turn[st->age - 1u] * (float)st->dir : 0.0f);
 }
 
 int custom_props_wall_hit(const CustomProp *cfg, const float pos[3], const float step[3])
@@ -529,7 +544,7 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         const uint8_t round = *recomp_memory(PROP_ROUND_INDEX, 1u);
         const bool round_starts = fighting && !st.fighting, match_starts = round == 0u && (round_starts || st.round != 0u);
         for (unsigned i = 0u; i < p->count; ++i)
-            if (match_starts || (round_starts && p->items[i].kind != CUSTOM_PROP_SHATTER))
+            if (match_starts || (round_starts && (p->items[i].kind == CUSTOM_PROP_SWING || p->items[i].kind == CUSTOM_PROP_BREAK)))
                 memset(&st.items[i], 0, sizeof st.items[i]);
         st.round = round;
         st.fighting = fighting;
@@ -547,6 +562,13 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         for (unsigned i = 0u; i < p->count; ++i) {
             const CustomProp *cfg = &p->items[i];
             int impact = 0;
+            if (cfg->kind == CUSTOM_PROP_DOOR) {
+                const uint8_t was = st.items[i].broken;
+                custom_props_step_door(cfg, &st.items[i], *recomp_memory(PROP_STAGE_AREA, 1u), fighting,
+                    fpos[*recomp_memory(PROP_FALLING_SIDE, 1u) & 1u]);
+                if (st.items[i].broken != was && fighting) custom_stage_sounds_play_named(cfg->sound, cfg->sound_pos);
+                continue;
+            }
             if (cfg->kind == CUSTOM_PROP_SHATTER) {
                 /* A cart may be hit again (DOA4 0x8263d440), once each time that a fighter is knocked about. */
                 const bool again = cfg->max_angle != 0.0f;
@@ -621,8 +643,8 @@ void custom_stage_props_update_and_draw(const CustomProps *p, uint8_t stage_id, 
         uint32_t tr[3];
         memcpy(tr, pos, sizeof tr);
         /* A broken one lies on the floor, out of the way. */
-        const bool lies = st.items[i].broken && cfg->kind != CUSTOM_PROP_SHATTER;
-        const bool shattered = st.items[i].broken && !lies;
+        const bool lies = st.items[i].broken && cfg->kind == CUSTOM_PROP_BREAK;
+        const bool shattered = st.items[i].broken && cfg->kind == CUSTOM_PROP_SHATTER;
         const float alpha = (cfg->fade >= 0 && (unsigned)cfg->fade < fade_count && fade_alpha != NULL && !lies)
             ? fade_alpha[cfg->fade]
             : 1.0f;

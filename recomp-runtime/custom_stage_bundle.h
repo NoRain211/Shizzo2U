@@ -265,6 +265,13 @@ typedef struct CustomArea {
     bool danger_slam;  /* and slams the fighter as any wall does, instead of sending them over it */
     bool danger_throws; /* with danger_slam: a throw into such a wall still becomes the throw made for it */
     float danger_floor; /* metres around the stage's middle where a slam on the floor hurts; 0: nowhere */
+    bool danger_through; /* or sends them through it, into the next area */
+    bool has_ceiling;
+    float ceiling; /* in place of the room's */
+    bool has_mirror_y;
+    float mirror_y; /* in place of the effects' */
+    bool has_lights; /* the fighters' there, in place of the stage's */
+    uint32_t lights[CUSTOM_LIGHT_COUNT][CUSTOM_LIGHT_WORDS];
     uint32_t bounce_damage; /* of an area that a fall passes through: its floor throws the body up again once */
     float bounce_z;         /* where on that floor the body comes down; 0: where it falls */
     float lane[4];          /* a direction x, z and the least and most that a falling body lies along it; none if empty */
@@ -278,6 +285,7 @@ typedef struct CustomTransition {
     float land[4]; /* min x, max x, min z, max z: the shift puts the falling fighter inside; none if empty */
     float posts[4]; /* x of what stands in that strip: a body off a bouncing floor lands a meter beside it */
     unsigned post_count;
+    float follow[4]; /* the same for the other fighter, who comes after */
 } CustomTransition;
 
 typedef struct CustomStage {
@@ -307,6 +315,8 @@ typedef struct CustomStage {
     CustomArea areas[CUSTOM_AREA_MAX];
     CustomTransition transitions[CUSTOM_TRANSITION_MAX];
     unsigned model_count, area_count, transition_count;
+    uint8_t model_areas[CUSTOM_MODEL_TABLE_MAX]; /* the one area that shows a model, from 1; 0: all do */
+    bool has_model_areas;
     CustomEffects effects;
     uint8_t *collision; /* validated at install, copied at each load */
     size_t collision_size;

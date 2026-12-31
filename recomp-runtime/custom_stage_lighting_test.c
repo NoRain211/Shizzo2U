@@ -231,9 +231,18 @@ static void test_projectors_and_rollback(void)
     for (unsigned i = 0u; i < 60u; ++i) custom_stage_lighting_begin(&stage, 0u);
     CHECK(recomp_stage_scenery.frames == 60u && recomp_stage_scenery.projectors[0].enabled &&
         recomp_stage_scenery.projectors[1].enabled);
-    custom_stage_lighting_write_fighters(&stage, 0u, 0x6000u);
+    custom_stage_lighting_write_fighters(&stage, 0u, 0u, 0x6000u);
     /* Descriptor 3 position is at +0x58*3 + 4*11 (words 11..13). */
     CHECK(NEAR(get_f32(0x6000u + 0x58u * 3u + 44u), 5.0f) && NEAR(get_f32(0x6000u + 0x58u * 3u + 52u), 0.0f));
+
+    /* An area's own lights stand in for the stage's. */
+    stage.area_count = 2u;
+    stage.areas[1].has_lights = true;
+    set_row_point(stage.areas[1].lights[3], 7.0f, 3.0f, 0.0f, 0.25f, 0.15f, 0.4f, 10.0f);
+    custom_stage_lighting_write_fighters(&stage, 0u, 1u, 0x6000u);
+    CHECK(NEAR(get_f32(0x6000u + 0x58u * 3u + 44u), 7.0f));
+    custom_stage_lighting_write_fighters(&stage, 0u, 0u, 0x6000u);
+    CHECK(NEAR(get_f32(0x6000u + 0x58u * 3u + 44u), 5.0f));
 
     /* Snapshot guest work buffer, advance 10 frames, rewind, and verify exact match. */
     uint8_t snap[sizeof(CustomLightingState)];

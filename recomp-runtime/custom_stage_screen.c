@@ -10,6 +10,7 @@
 
 enum {
     CAMERA_MATRIX = 0x00877eb0u,
+    FIGHT_AREA = 0x0087d570u,          /* u8 */
     MATRIX_PUSH = 0x002840d0u,         /* fastcall: ECX a matrix to load, or 0 */
     MATRIX_POP = 0x00284140u,          /* fastcall: ECX the levels to pop */
     MATRIX_LOAD = 0x00283ea0u,         /* fastcall: ECX the matrix */
@@ -115,8 +116,10 @@ static void draw_mirror(const CustomStage *s, uint32_t slot, uint32_t table, uin
     call_ecx(MATRIX_PUSH, 0u, NULL, 0u);
     call_ecx(MATRIX_LOAD, CAMERA_MATRIX, NULL, 0u);
     kernel_call_guest(RENDER_CACHE_RESET, NULL, 0u);
-    if (s->effects.has_mirror_y) {
-        const float plane[8] = {0.0f, s->effects.mirror_y + 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}; /* placements are drawn 1.0 higher */
+    const uint8_t index = *recomp_memory(FIGHT_AREA, 1u);
+    const CustomArea *area = index < s->area_count && s->areas[index].has_mirror_y ? &s->areas[index] : NULL;
+    if (s->effects.has_mirror_y || area != NULL) {
+        const float plane[8] = {0.0f, (area != NULL ? area->mirror_y : s->effects.mirror_y) + 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}; /* placements are drawn 1.0 higher */
         const uint32_t at[2] = {viewport + 0x20u, viewport + 0x30u};
         memcpy(recomp_memory(at[0], sizeof plane), plane, sizeof plane);
         kernel_call_guest(MIRROR_CAMERA_AT, at, 2u);

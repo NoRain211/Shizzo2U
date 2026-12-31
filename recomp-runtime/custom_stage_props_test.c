@@ -409,6 +409,29 @@ static int test_shatter_prop_stays_broken_for_the_match(void)
     return 0;
 }
 
+static int test_door_turns_with_the_area(void)
+{
+    CustomProp door = {.kind = CUSTOM_PROP_DOOR, .pos = {2.0f, 0.0f, -8.0f}, .turn_count = 3u, .turn = {60.0f, 120.0f, 180.0f}};
+    CustomPropItemState st = {0};
+    const float left[3] = {1.0f, 0.0f, -7.0f}, right[3] = {3.0f, 0.0f, -7.0f};
+    custom_props_step_door(&door, &st, 0u, true, left);
+    CHECK(st.angle == 0.0f);
+    /* Half a turn away from the fighter who went through, and it rests there. */
+    float seen[4];
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_props_step_door(&door, &st, 1u, true, left);
+        seen[i] = st.angle;
+    }
+    CHECK(fabsf(seen[0]) == 60.0f && seen[1] == 2.0f * seen[0] && fabsf(seen[2]) == 180.0f && seen[3] == 180.0f);
+    /* Back from there, the other way for one on the other side. */
+    custom_props_step_door(&door, &st, 0u, true, right);
+    CHECK(st.angle == 180.0f - seen[0]);
+    /* A round that begins elsewhere finds it turned. */
+    custom_props_step_door(&door, &st, 1u, false, left);
+    CHECK(st.angle == 180.0f && st.age == 0u);
+    return 0;
+}
+
 int main(void)
 {
     if (test_swing_impulse_and_damping() != 0) return 1;
@@ -417,6 +440,7 @@ int main(void)
     if (test_wall_prop_opens_and_closes() != 0) return 1;
     if (test_shards_land_and_lie_flat() != 0) return 1;
     if (test_view() != 0) return 1;
+    if (test_door_turns_with_the_area() != 0) return 1;
     if (test_shatter_prop_stays_broken_for_the_match() != 0) return 1;
     printf("custom_stage_props_test: OK\n");
     return 0;

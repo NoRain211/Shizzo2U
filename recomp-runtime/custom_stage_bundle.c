@@ -423,6 +423,8 @@ static void parse_next_area(Json *j, CustomNextArea *n)
     }
 }
 
+static void parse_light(Json *j, uint32_t row[CUSTOM_LIGHT_WORDS], CustomLightMotion *motion);
+
 static void parse_area(Json *j, CustomArea *a)
 {
     char key[32];
@@ -452,6 +454,24 @@ static void parse_area(Json *j, CustomArea *a)
         else if (strcmp(key, "danger_slam") == 0) a->danger_slam = json_bool(j);
         else if (strcmp(key, "danger_throws") == 0) a->danger_throws = json_bool(j);
         else if (strcmp(key, "danger_floor") == 0) a->danger_floor = (float)json_number(j);
+        else if (strcmp(key, "danger_through") == 0) a->danger_through = json_bool(j);
+        else if (strcmp(key, "ceiling") == 0) {
+            a->ceiling = (float)json_number(j);
+            a->has_ceiling = true;
+        }
+        else if (strcmp(key, "mirror_y") == 0) {
+            a->mirror_y = (float)json_number(j);
+            a->has_mirror_y = true;
+        }
+        else if (strcmp(key, "fighter_lights") == 0) {
+            bool each = true;
+            unsigned n = 0u;
+            while (json_element(j, &each)) {
+                if (n == CUSTOM_LIGHT_COUNT) json_fail(j);
+                else parse_light(j, a->lights[n++], NULL);
+            }
+            a->has_lights = true;
+        }
         else if (strcmp(key, "bounce_damage") == 0) a->bounce_damage = json_uint(j, 0xffu);
         else if (strcmp(key, "bounce_z") == 0) a->bounce_z = (float)json_number(j);
         else if (strcmp(key, "lane") == 0) json_floats(j, a->lane, 4u, 4u);
@@ -474,6 +494,7 @@ static void parse_transition(Json *j, CustomTransition *t)
         else if (strcmp(key, "skip_xform") == 0) t->skip_xform = json_int(j, 0, 1);
         else if (strcmp(key, "land") == 0) json_floats(j, t->land, 4u, 4u);
         else if (strcmp(key, "posts") == 0) t->post_count = json_floats(j, t->posts, 1u, 4u);
+        else if (strcmp(key, "follow") == 0) json_floats(j, t->follow, 4u, 4u);
         else json_skip(j, 0u);
     }
 }
@@ -1520,7 +1541,8 @@ static const char *parse_prop(Json *j, CustomProps *all, CustomProp *p)
             if (strcmp(text, "swing") == 0) p->kind = CUSTOM_PROP_SWING;
             else if (strcmp(text, "break") == 0) p->kind = CUSTOM_PROP_BREAK;
             else if (strcmp(text, "shatter") == 0) p->kind = CUSTOM_PROP_SHATTER;
-            else return "a prop's kind is not swing, break or shatter";
+            else if (strcmp(text, "door") == 0) p->kind = CUSTOM_PROP_DOOR;
+            else return "a prop's kind is not swing, break, shatter or door";
         } else if (strcmp(key, "axis") == 0) {
             json_string(j, text, sizeof text);
             if (strcmp(text, "x") == 0) p->axis = 0u;
@@ -1560,6 +1582,7 @@ static const char *parse_prop(Json *j, CustomProps *all, CustomProp *p)
         else if (strcmp(key, "stiffness") == 0) p->stiffness = (float)json_number(j);
         else if (strcmp(key, "damping") == 0) p->damping = (float)json_number(j);
         else if (strcmp(key, "max_angle") == 0) p->max_angle = (float)json_number(j);
+        else if (strcmp(key, "turn") == 0) p->turn_count = json_floats(j, p->turn, 1u, CUSTOM_PROP_TURN_MAX);
         else if (strcmp(key, "fall_angle") == 0) p->fall_angle = (float)json_number(j);
         else if (strcmp(key, "fall_accel") == 0) p->fall_accel = (float)json_number(j);
         else if (strcmp(key, "fall_slide") == 0) json_vec3(j, p->fall_slide);
@@ -2185,6 +2208,12 @@ static const char *parse_manifest(const char *text, size_t size, CustomStage *s,
                 if (s->model_count == CUSTOM_MODEL_MAX) return "more than 640 models";
                 parse_model(j, &s->models[s->model_count++]);
             }
+        } else if (strcmp(key, "area_models") == 0) {
+            for (uint8_t area = 1u; json_element(j, &each); ++area) {
+                bool model = true;
+                while (json_element(j, &model)) s->model_areas[json_uint(j, CUSTOM_MODEL_TABLE_MAX - 1u)] = area;
+            }
+            s->has_model_areas = true;
         } else if (strcmp(key, "areas") == 0) {
             while (json_element(j, &each)) {
                 if (s->area_count == CUSTOM_AREA_MAX) return "more than 16 areas";

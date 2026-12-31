@@ -381,8 +381,9 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
         ((9.3, -3.6), PLAIN_STOP_TYPE),
         ((6.0, -5.65), PLAIN_STOP_TYPE),
     ),
-    # NY (Dojo, SNY_DAT.BIN chunk[0]): main room x=-4.2..7.2, z=-4..2, its open north side x=-1.5..4.5, and the
-    # corridor behind it to z=18 with the gallery beside it (x < -1.5). COLLISION_BOXES holds what stands inside.
+    # NY (Dojo, SNY_DAT.BIN chunk[0]): main room x=-4.2..7.2, z=-4..2, its open north side with the revolving wall
+    # (z=-7.9), and the corridor behind it to z=18 with the gallery beside it (x < -1.5). COLLISION_BOXES holds what
+    # stands inside.
     "NY": (
         ((-4.2, -4.0), WALL_TYPE),
         ((-4.2, 2.0), WALL_TYPE),
@@ -394,8 +395,26 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
         ((4.5, 2.0), WALL_TYPE),
         ((7.2, 2.0), WALL_TYPE),
         ((7.2, -4.0), WALL_TYPE),
-        ((4.5, -4.0), PLAIN_STOP_TYPE),
+        ((4.5, -4.0), WALL_TYPE),
+        ((4.15, -4.43), WALL_TYPE),
+        ((3.71, -6.73), WALL_TYPE),
+        ((3.5, -7.2), WALL_TYPE),
+        ((3.5, -7.9), DANGER_WALL_TYPE),
+        ((0.5, -7.9), WALL_TYPE),
+        ((0.5, -7.2), WALL_TYPE),
+        ((-1.5, -7.2), WALL_TYPE),
         ((-1.5, -4.0), WALL_TYPE),
+    ),
+    # Its veranda over the garden (chunk[1]). The camera may go out there, but not into the house.
+    # shortcut: a fall through the gap in the railing (x=1.4..2.6) leads to NY2, a stage of its own; a wall, until one of
+    # the game's 8 custom stage ids is free for it.
+    "NY/1": (
+        ((-2.0, -14.1), WALL_TYPE),
+        ((-2.0, -8.1), WALL_TYPE + CAMERA_WALL),
+        ((0.5, -8.1), DANGER_WALL_TYPE + CAMERA_WALL),
+        ((3.5, -8.1), WALL_TYPE + CAMERA_WALL),
+        ((6.0, -8.1), WALL_TYPE),
+        ((6.0, -14.1), WALL_TYPE),
     ),
     # RAY (The Crash Club, SRAY_DAT.BIN chunk[0]): 24-sided circle r=5.70m, all type 0x25 (danger wall).
     "RAY": tuple(((-5.7 * math.cos(i * math.tau / 24), 5.7 * math.sin(i * math.tau / 24)), DANGER_WALL_TYPE)
@@ -447,12 +466,17 @@ class _Grid(NamedTuple):
     base_y: float = 0.0
 
 
-COLLISION_GRIDS = {"NY": _Grid(51, 95, -5.0, -5.0, -0.1), "POL": _Grid(81, 71, -10.0, -6.25)}
+COLLISION_GRIDS = {"NY": _Grid(51, 108, -5.0, -8.25, -0.1), "NY/1": _Grid(35, 28, -2.25, -14.5),
+                   "POL": _Grid(81, 71, -10.0, -6.25)}
+# The areas of a stage with walls from COLLISION_WALLS, by their names there.
+STAGE_AREAS = {"NY": ("NY", "NY/1")}
 
 
 def _floor_height(code: str, x: float, z: float) -> float:
-    """The Dojo's gallery and the corridor's end lie a step lower."""
-    return -0.1 if code == "NY" and (z > 2 and x < -1.5 or z > 15) else 0.0
+    """The Dojo's gallery and the corridor's end lie a step lower, the ways to its veranda higher."""
+    if code == "NY":
+        return -0.1 if z > 2 and x < -1.5 or z > 15 else 0.2 if z < -7.2 else 0.1 if z < -4 else 0.0
+    return 0.1 if code == "NY/1" and z > -11.3 else 0.0
 
 
 def collision_outline_and_types(code: str) -> Tuple[Tuple[Tuple[float, float], ...], Tuple[int, ...]]:
@@ -525,6 +549,16 @@ def build_heightmap(code: str, ground=()) -> bytes:
         angle = round(math.atan2(z - nz, nx - x) * 65536 / math.tau) & 0xFFFF
         struct.pack_into("<3HBB", out, 16 + walls + i * 8, a, b, angle, wall, 0)
     return bytes(out)
+
+
+def build_areas(code: str, ground: Sequence = ()) -> bytes:
+    """collision.bin with each of a stage's areas."""
+    table, out = [], b""
+    for area in STAGE_AREAS.get(code, (code,)):
+        table.append(16 + len(out))
+        out += build_heightmap(area, ground)[16:]
+        out += bytes(-len(out) % 16)
+    return struct.pack("<4I", *table, *[0] * (4 - len(table))) + out
 
 
 class _Map(NamedTuple):
@@ -1139,6 +1173,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     # Collect candidate objects first so we can resolve overlapping flat base planes (e.g. AQU).
     candidates: List[List[object]] = []
     movers: Dict[int, List[List[object]]] = {}  # drawn by the stage's effects, in DOA4's own space
+    owners: Dict[int, Tuple[int, object]] = {}  # an object and its bounds, by the id of those, which its candidates keep
     moving = _stage_moving_objects(stage_code)
     wet, ripples = WET_ROADS.get(stage_code, (None, ()))
     sea, under_sea = SEAS.get(stage_code), {}
@@ -1237,6 +1272,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
                 if len(groups) > 1:
                     le_vb, le_ib = _used_vertices(le_vb, le_ib, stride)
                 own.append([le_vb, le_ib, subblocks, bounds, binding])
+        owners.update({id(cand[3]): (obj_idx, cand[3]) for cand in own})
         if scripted:
             shift_y = _TS2_PIVOT_SHIFT_Y.get(obj_idx, 0.0) if stage_code == "TS2" else 0.0
             if shift_y != 0.0:
@@ -1393,8 +1429,13 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     if DOA4_STAGE_META.get(stage_code, {}).get("fade_walls"):
         candidates = _split_walls(candidates, ARENAS[stage_code])
 
+    if stage_code == "NY":
+        for obj in sea.mirrored:
+            movers[_NY_REFLECTED - obj] = [list(cand) for cand in candidates if owners.get(id(cand[3]), (None,))[0] == obj]
+    model_objects = [owners.get(id(cand[3]), (None,))[0] for cand in candidates]
     mover_models = {}
     for obj_idx, own in movers.items():
+        model_objects += [obj_idx] * len(own)
         mover_models[obj_idx] = list(range(len(candidates), len(candidates) + len(own)))
         candidates.extend(own)
 
@@ -1537,6 +1578,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         "movers": mover_models,
         "dust_model": dust_model,
         "lying": lying,
+        "model_objects": model_objects,
         "actors": _actors(stage_code, mover_models, trees, dat_buf) if stage_code in ACTORS else
             _spectators(stage_code, mover_models, trees, dat_buf) if stage_code in SPECTATORS and dat_buf else None,
     }
@@ -1572,6 +1614,11 @@ def _lamp(position: Tuple[float, float, float], color: Tuple[float, float, float
     return {"type": "point", "position": position, "diffuse": color, "attenuation": attenuation, "range": reach}
 
 
+def _fighter_lights(lights) -> List[Dict[str, object]]:
+    # A DOA4 material takes half of a light (its diffuse color is 0.5); DOA2U's take all of it.
+    return [{**light, "diffuse": [round(c / 2, 4) for c in light["diffuse"]]} for light in lights]
+
+
 def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None, light_sway=None) -> Dict[str, object]:
     """A stage's light as DOA4 sets it: one set for the scenery, one for the fighters.
 
@@ -1587,8 +1634,7 @@ def _lighting(sky, ground, scenery, fog, ambient, fighters, glow=None, light_swa
     # The fighters stand in the same haze. DOA2U has one straight ramp, so take DOA4's slope, and its color 5 m away.
     haze = min(1.0, max(0.0, (5.0 - near) / (middle - near))) if amount else 0.0
     lighting = {
-        # A DOA4 material takes half of a light (its diffuse color is 0.5); DOA2U's take all of it.
-        "ambient": ambient, "lights": [{**light, "diffuse": [round(c / 2, 4) for c in light["diffuse"]]} for light in fighters],
+        "ambient": ambient, "lights": _fighter_lights(fighters),
         "fog": {"mode": 3, "color": [round(c / 255 * haze, 4) for c in middle_color],
                 "near": near, "far": round(near + (middle - near) / amount, 3)} if amount else {"mode": 0},
         "scenery": scenery_cfg,
@@ -1742,7 +1788,12 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
             "fade_walls": True},
     # The origin is on the median. The fight is in the lane beside it.
     "CP": {"name": "DOA4 Casino Street", "shadow": 0.4, "origin": (4.4, 0.1, 0.0), "fade_walls": True},
-    "NY": {"name": "DOA4 Dojo", "room": 2.3},
+    # A hard hit into the revolving wall goes through it, and the fight goes on there (0x82652b10, 0x826529e8, without a
+    # shift: 0x82c2a368). DOA4 puts the fighter 0.9 m past it (0x82652e10) and the other one 1.8 m from them
+    # (0x82652ec8), here on the wall's side.
+    "NY": {"name": "DOA4 Dojo", "room": 2.3, "transitions": [
+        {"from_area": 1, "mode_override": 0, "land": [1.0, 3.0, -9.05, -8.95], "follow": [0.9, 3.1, -8.9, -8.6]},
+        {"from_area": 0, "mode_override": 0, "land": [1.0, 3.0, -7.05, -6.95], "follow": [0.9, 3.1, -7.5, -7.2]}]},
     "RAY": {"name": "DOA4 The Crash Club", "fade_walls": True},
     "TS2": {"name": "DOA4 Temple Hall", "shadow": 0.45, "fade_walls": True},
     # The street and the beach below it are two stages. A fall enters the beach's area 2 or 3 in the other slot
@@ -1938,6 +1989,8 @@ SEAS = {
                  (106, 336, 104, 103, 107)),
     "MK2": _Sea(145, 420, range(512, 529), 0.9, 0.7, 0.2, 50.0, (-0.5145, -0.5145, 0.686), (0.78, 0.79, 0.8),
                  (27, 26, 147, 24, 28, 29), 250, (11, 12, 150, 151, 156, 157), -17.5),
+    # The Dojo's pond, seen from the veranda (0x82653d38, 0x8243eac8). It shows the sky and the hills (0x82bbd3e4).
+    "NY": _Sea(71, 199, range(705, 722), 0.8, 0.1, 0.0, 1.0, (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), (), 0, (7, 10, 11, 12, 106), -10.339),
 }
 # Falling rain and mist curtains (DOA4 CP 0x825b92c8, 0x825b9508, 0x825b9b00): cylinder and flat sheet.
 RAIN_OBJECTS = {"CP": (0x151, 0x152)}
@@ -2785,9 +2838,32 @@ _NY_FLAMES_MIRRORED = (
 # 16 evenly-sampled frames from DOA4 0x82bbdef0's 33-texture candle flame cycle (248..281).
 _NY_FLAME_TEXS = (248, 250, 252, 254, 256, 258, 260, 262, 264, 266, 268, 270, 272, 274, 278, 280)
 _NY_MOVING = (
-    {0, 82, 183, 184, 185, 186, 187, 188, 189, 190, 192, 194}
+    {0, 1, 82, 183, 184, 185, 186, 187, 188, 189, 190, 192, 194}
     | set(_NY_SHOJI_PIVOT)
     | {obj for b, t0, t1, *_ in _NY_BLINDS for obj in (b, t0, t1)}
+)
+
+
+# What DOA4 draws while the fight is on the veranda (0x82bbd1e8, 0x82bbd174, 0x82bbd3c4), without the room's lamps,
+# blinds and screens.
+_NY_OUTSIDE = _ids(
+    "2-11,46,58-63,67-70,72,74-77,83,106-108,118,138-148,150-152,154-182,196-199,201-203,205-210,216-217,"
+    "225-231,238,240,242-245,247,249-250,252,254-255,257,259-267,269-271,273,275,277,279,286-287")
+_NY_REFLECTED = -500  # movers[_NY_REFLECTED - obj]: a copy for the pond's mirror image
+# The revolving wall: 0x82ebcf20, drawn by its object 0 inside and 1 outside (0x8265c940). Its turn is 0x82bbe2f0, in
+# degrees at each update: half a turn in a second, quick at first.
+_NY_DOOR = (2.0, 1.495, -8.0)
+# shortcut: the camera's height there, chosen to clear the beam that hangs before the garden (2.9).
+_NY_VERANDA_CEILING = 2.6
+# The fighters' light there (0x82bbd500, set by 0x826512b0): moonlight from the garden.
+_NY_VERANDA_AMBIENT = (0.335, 0.335, 0.335)
+_NY_VERANDA_LIGHTS = (_sun(0, 0x8C00, (0.71, 0.71, 0.91)), _sun(0x0400, 0x5000, (0.47, 0.42, 0.3)),
+                      _sun(0x0200, 0xD000, (0.65, 0.42, 0.33)), _sun(0xFC00, 0x0C00, (0.64, 0.58, 0.45)))
+_NY_DOOR_TURN = (
+    0, 20.5, 29, 35.6, 41.1, 45.9, 50.4, 54.4, 58.2, 61.8, 65.2, 68.5, 71.7, 74.8, 77.8, 80.7, 83.6, 86.6, 89.7, 93,
+    96, 98.6, 101, 103.3, 105.6, 107.8, 110.1, 112.3, 114.5, 116.7, 118.9, 121.2, 123.4, 125.7, 127.9, 130.2, 132.5,
+    134.9, 137.2, 139.6, 142, 144.5, 147, 149.6, 152.2, 154.9, 157.7, 160.6, 163.5, 166.7, 170, 173.5, 177.5, 182,
+    180.4, 178.6, 177, 178, 179.1, 180,
 )
 
 
@@ -2796,7 +2872,7 @@ def _stage_moving_objects(code: str) -> set:
     moving |= set(RAIN_OBJECTS.get(code, ()))
     if code in PROJECTORS:
         moving.add(PROJECTORS[code]["object"])
-    if code in SEAS:
+    if code in SEAS and code != "NY":  # there the scene shows them too
         moving |= set(SEAS[code].mirrored)
     if code == "AQU":
         moving |= {1, 2}
@@ -2936,15 +3012,21 @@ def _ny_scripts(movers: Dict[int, List[int]], pieces, outline) -> Tuple[List[Dic
     books: List[Dict[str, object]] = []
     props: List[Dict[str, object]] = []
 
-    # Static intact side shrine/gate (obj 183 at 0x82ebcef0) and far north doorway (obj 0 at 0x82ebcf20).
+    # The painted screen on the porch (obj 183 at 0x82ebcef0, turned -1.3788 rad), along DOA4's wall 0x27.
     for m in movers.get(183, ()):
-        extra_models.append({"model_index": m, "pos": [3.9727, 0.1, -5.6084]})
-    for m in movers.get(0, ()):
-        extra_models.append({"model_index": m, "pos": [2.0, 1.495, -8.0]})
+        extra_models.append({"model_index": m, "pos": [3.9727, 0.1, -5.6084], "rot": [0.0, -79.0, 0.0]})
+    for obj in (0, 1):
+        for start in range(0, len(movers.get(obj, ())), 4):
+            props.append({"kind": "door", "axis": "y", "models": movers[obj][start : start + 4], "pos": list(_NY_DOOR),
+                          "turn": list(_NY_DOOR_TURN)})
 
     # Mirror-only indoor room copy (obj 82, 0x82653d38): enables custom_stage_screen.c's floor mirror pass.
     for m in movers.get(82, ()):
         books.append({"frames": [m], "period": 1, "scene": False, "instances": [{"pos": [0.0, 0.0, 0.0]}]})
+
+    for obj in SEAS["NY"].mirrored:
+        for m in movers.get(_NY_REFLECTED - obj, ()):
+            books.append({"frames": [m], "period": 1, "scene": False, "instances": [{"pos": [0.0, 0.0, 0.0]}]})
 
     # 11 hanging ceiling lanterns (obj 194) and 20 additive lantern glow sprites (obj 192).
     for m in movers.get(194, ()):
@@ -3011,7 +3093,7 @@ def _ny_scripts(movers: Dict[int, List[int]], pieces, outline) -> Tuple[List[Dic
             props.append({
                 "kind": "break", "axis": axis, "models": movers[obj][:4], "pos": list(_NY_SHOJI_PIVOT[obj]),
                 "trigger_pos": [x, 0.0, z], "trigger_radius": 0.9, "trigger_half": _NY_SCREEN_HALF,
-                "walls": [first_wall + 4 * n, 4, wall_type], "fade_model": fade_model,
+                "walls": [first_wall + 4 * n, 4, wall_type, first_wall + 4 * len(COLLISION_BOXES["NY"])], "fade_model": fade_model,
                 # shortcut: DOA4 shoji topple physics (0x8265f1a8) mapped to single-axis fall + slide.
                 "fall_angle": 88.0, "fall_accel": 0.7,
                 "fall_slide": [0.0, slide_y, 0.55] if axis == "x" else [-0.55, slide_y, 0.0],
@@ -3525,6 +3607,7 @@ def build_manifest(
     actors: Optional[Dict[str, object]] = None,
     lying: Optional[Dict[int, Tuple[float, ...]]] = None,
     vault: Optional[List[List[int]]] = None,
+    model_objects: Sequence[Optional[int]] = (),
 ) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
@@ -3539,17 +3622,25 @@ def build_manifest(
     models = [{"model_index": i} for i in range(len(shapes)) if i not in moving]
     if code == "AQU" and 2 in movers:
         models.extend(_aqu_placements(movers))
-    grid = COLLISION_GRIDS.get(code, _Grid())
-    area: Dict[str, object] = {
-        "subarea_index": 0, "grid_w": grid.width, "grid_h": grid.height, "cell_size": 0.25, "height_scale": 1024.0,
-        "base_y": grid.base_y, "min_x": grid.min_x, "min_z": grid.min_z,
-        "max_x": grid.min_x + (grid.width - 1) * 0.25, "max_z": grid.min_z + (grid.height - 1) * 0.25,
-        "wall_count": len(col_outline) + 4 * len(COLLISION_BOXES.get(code, ())), "allow_fall": False,
-    }
-    if DANGER_WALL_TYPE in col_types:
-        area["danger_walls"] = area["danger_slam"] = True
-    if code in DANGER_FLOORS:
-        area["danger_floor"] = DANGER_FLOORS[code]
+    outlined = []
+    for number, area_code in enumerate(STAGE_AREAS.get(code, (code,))):
+        grid, types = COLLISION_GRIDS.get(area_code, _Grid()), collision_outline_and_types(area_code)[1]
+        outlined.append({
+            "subarea_index": number, "grid_w": grid.width, "grid_h": grid.height, "cell_size": 0.25, "height_scale": 1024.0,
+            "base_y": grid.base_y, "min_x": grid.min_x, "min_z": grid.min_z,
+            "max_x": grid.min_x + (grid.width - 1) * 0.25, "max_z": grid.min_z + (grid.height - 1) * 0.25,
+            "wall_count": len(types) + 4 * len(COLLISION_BOXES.get(area_code, ())), "allow_fall": False,
+        })
+        if code == "NY":
+            outlined[-1].update({"danger_walls": True, "danger_through": True, "next": [{"to": 1 - number}]})
+        elif DANGER_WALL_TYPE in types:
+            outlined[-1].update({"danger_walls": True, "danger_slam": True})
+        if code in DANGER_FLOORS:
+            outlined[-1]["danger_floor"] = DANGER_FLOORS[code]
+    if code == "NY":
+        lights = _fighter_lights(_NY_VERANDA_LIGHTS)
+        lights[0]["ambient"] = _NY_VERANDA_AMBIENT
+        outlined[1].update({"ceiling": _NY_VERANDA_CEILING, "fighter_lights": lights, "mirror_y": SEAS["NY"].mirror_y})
     manifest = {
         "name": name or meta.get("name", f"DOA4 {code}"),
         "source": {"game": "doa4", "stage": code},
@@ -3558,8 +3649,12 @@ def build_manifest(
         "shadow_intensity": meta.get("shadow", 0.25),
         "lighting": DOA4_LIGHTING.get(code, _DEFAULT_LIGHTING),
         "models": models,
-        "areas": areas or [area],
+        "areas": areas or outlined,
     }
+    if model_objects and code == "NY":
+        veranda = [i for i, obj in enumerate(model_objects) if obj in (1, SEAS["NY"].object) or obj is not None and obj <= _NY_REFLECTED]
+        inside = [i for i, obj in enumerate(model_objects) if obj is not None and obj not in _NY_OUTSIDE and i not in veranda]
+        manifest["area_models"] = [inside, veranda]
     if code in doa4_collision.STARTS:
         manifest["starts"] = [dict(zip(("x", "z", "yaw", "distance"), start)) for start in doa4_collision.STARTS[code]]
     for key in ("partner", "lower", "transitions"):
@@ -3687,7 +3782,7 @@ def convert_iso_stage(
     (out_dir / "stage.xpr").write_bytes(xpr)
     levels = doa4_collision.AREAS.get(code)
     collision, areas = doa4_collision.build_collision(dat_buf, levels, stats["ground"]) if levels else (
-        build_heightmap(code, stats["ground"]), None)
+        build_areas(code, stats["ground"]), None)
     vault = None
     if moves:
         motions, vault = doa4_vault.build_motions(lambda archive, file_name: moves[archive, file_name], len(collision))
@@ -3713,7 +3808,8 @@ def convert_iso_stage(
 
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"),
                               (t4_name, t16_name) if (t4_name or t16_name) else None, areas,
-                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"], vault)
+                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"], vault,
+                              stats["model_objects"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     # In a file of its own: players must have the same stage.json to meet online, and sounds need ffmpeg.
     files, sounds = doa4_stage_sounds.stage_sounds(iso_path, code)

@@ -438,13 +438,14 @@ void custom_stage_lighting_draw(const CustomStage *s, uint32_t slot, uint32_t mo
     kernel_call_guest(MATRIX_POP, NULL, 0u);
 }
 
-void custom_stage_lighting_write_fighters(const CustomStage *s, uint32_t slot, uint32_t descs)
+void custom_stage_lighting_write_fighters(const CustomStage *s, uint32_t slot, uint32_t area, uint32_t descs)
 {
     CustomLightingState st;
     const uint32_t frames = load_state(s, slot, &st) ? st.frames : 0u;
     for (unsigned l = 0u; l < CUSTOM_LIGHT_COUNT; ++l) {
         uint32_t row[CUSTOM_LIGHT_WORDS];
-        custom_lighting_apply_motion(s->lights[l], &s->light_motion[l], frames, row);
+        if (area < s->area_count && s->areas[area].has_lights) memcpy(row, s->areas[area].lights[l], sizeof row);
+        else custom_lighting_apply_motion(s->lights[l], &s->light_motion[l], frames, row);
         uint8_t *desc = recomp_memory(descs + l * LIGHT_DESC_STRIDE, LIGHT_DESC_STRIDE);
         for (unsigned w = 0u; w < CUSTOM_LIGHT_WORDS; ++w)
             memcpy(desc + 4u * (w == 0u ? 0u : w < 4u ? w + 1u : w + 2u), &row[w], 4u);

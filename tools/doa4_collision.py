@@ -80,9 +80,10 @@ AREAS: Dict[str, Tuple[Level, ...]] = {
     # Temple Hall (stage 0x1e), bound by 0x826e64b8: its walls go around the pillars.
     "TS2": (Level(0, 0x12, 0x18, 0x8B, (-20, 20, -18, 18), 1024.0, ((0.0, 0.0),)),),
 }
-# Where a fight can start: x, z, heading, distance (0x82c55770). None starts on the beach.
+# Where a fight can start: x, z, heading, distance (0x82c55770, the Dojo's 0x82c557c0). None starts on the beach.
 STARTS = {"MK": ((-0.67, -0.25, 0x0000, 2.0), (-1.6, -2.97, 0xC000, 2.0), (-0.3, -2.73, 0x4E38, 2.0),
-                 (-13.3, 4.11, 0xC000, 2.0), (16.69, -2.35, 0x8000, 2.0))}
+                 (-13.3, 4.11, 0xC000, 2.0), (16.69, -2.35, 0x8000, 2.0)),
+          "NY": ((1.5, -0.9, 0x8000, 2.0), (2.02, -1.32, 0x4000, 2.0))}
 
 
 class _Wall(NamedTuple):

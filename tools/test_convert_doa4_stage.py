@@ -52,7 +52,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 self.assertEqual((edge[0], edge[1], edge[3:]), (i, (i + 1) % len(outline), (wall_types[i], 0)))
                 if code == "AQU":
                     self.assertEqual(edge[2], (0xC000, 0, 0x4000, 0x8000)[i])
-        # Audited DOA4 collision types: RAY 24-gon danger walls, NY open veranda,
+        # Audited DOA4 collision types: RAY 24-gon danger walls, NY revolving wall,
         # AQU wall-less plain stops, POL balustrades between open edges.
         ray_out, ray_types = conv.collision_outline_and_types("RAY")
         self.assertEqual(len(ray_out), 24)
@@ -71,7 +71,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
                                     rails=conv.doa4_vault.RAILS["CP"])["fade"]["pieces"]
         self.assertEqual([piece["model_index"] for piece in pieces], [0])
         self.assertEqual({y for _, y, _ in pieces[0]["vertices"]}, {0.4, 1.3})
-        self.assertIn(conv.PLAIN_STOP_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
+        self.assertIn(conv.DANGER_WALL_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
         self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
         pol_out, pol_types = conv.collision_outline_and_types("POL")
         for (ax, _), (bx, _), wall in zip(pol_out, pol_out[1:] + pol_out[:1], pol_types):
@@ -778,15 +778,18 @@ class TestConvertDoa4Stage(unittest.TestCase):
         nfx = ny["effects"]
         self.assertLessEqual(len(nfx["flipbooks"]), 64)
         self.assertTrue(any(b.get("scene") is False for b in nfx["flipbooks"]))
-        self.assertEqual(len(nfx["props"]), 24)
-        self.assertEqual({p["fade_model"] for p in nfx["props"]}, {p["model_index"] for p in nfx["fade"]["pieces"]})
+        doors = [prop for prop in nfx["props"] if prop["kind"] == "door"]
+        self.assertEqual([prop["models"] for prop in doors], [ny_movers[0], ny_movers[1]])
+        self.assertTrue(all(len(prop["turn"]) <= 64 and prop["turn"][-1] == 180 for prop in doors))
+        screens = [prop for prop in nfx["props"] if prop["kind"] == "break"]
+        self.assertEqual(len(nfx["props"]), len(doors) + 24)
+        self.assertEqual({p["fade_model"] for p in screens}, {p["model_index"] for p in nfx["fade"]["pieces"]})
         # Each screen opens the four sides of the box it stands in.
         data = conv.build_heightmap("NY")
         _, vertices, walls, _ = struct.unpack_from("<4I", data, 16)
-        for prop in nfx["props"]:
-            self.assertEqual(prop["kind"], "break")
-            first, count, wall_type = prop["walls"]
-            self.assertEqual(count, 4)
+        for prop in screens:
+            first, count, wall_type, total = prop["walls"]
+            self.assertEqual((count, total), (4, ny["areas"][0]["wall_count"]))
             corners = []
             for n in range(first, first + 4):
                 a, _, _, kind, _ = struct.unpack_from("<3HBB", data, 16 + walls + 8 * n)
@@ -797,6 +800,33 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 self.assertTrue(min(sides) - 0.03 <= prop["pos"][axis] <= max(sides) + 0.03)
         self.assertEqual(len(ny["lighting"]["scenery"]["light_sway"]), 4)
         self.assertIn("particles", nfx)
+
+    def test_ny_veranda(self) -> None:
+        # Models of objects 7 (the garden, always), 222-224 (beams inside), 1 (the wall's outer side), 146 (a pillar), 71 (the pond) and
+        # a hill's copy for it.
+        objects = [7, 222, 1, 146, 223, 224, 71, conv._NY_REFLECTED - 10]
+        ny = conv.build_manifest("NY", None, [{(0, 0, 0)}] * 8, {1: [2], objects[7]: [7]}, model_objects=objects)
+        room, veranda = ny["areas"]
+        self.assertTrue(room["danger_through"] and veranda["danger_through"])
+        self.assertEqual((room["next"], veranda["next"]), ([{"to": 1}], [{"to": 0}]))
+        self.assertEqual(veranda["mirror_y"], conv.SEAS["NY"].mirror_y)
+        self.assertGreater(veranda["ceiling"], ny["effects"]["room"]["ceiling"])
+        self.assertEqual(len(veranda["fighter_lights"]), 4)
+        self.assertNotIn("fighter_lights", room)
+        self.assertEqual(ny["area_models"], [[1, 4, 5], [2, 6, 7]])
+        self.assertEqual([book["frames"] for book in ny["effects"]["flipbooks"] if book.get("scene") is False], [[7]])
+        # Both come out on the floor of the area that the way leads to.
+        data = conv.build_areas("NY")
+        for way in ny["transitions"]:
+            outline = conv.collision_outline_and_types(conv.STAGE_AREAS["NY"][way["from_area"]])[0]
+            edges = list(zip(outline, outline[1:] + outline[:1]))
+            for x0, x1, z0, z1 in (way["land"], way["follow"]):
+                for corner in ((x0, z0), (x1, z0), (x0, z1), (x1, z1)):
+                    self.assertTrue(conv._point_in_polygon(*corner, edges))
+        for area, at in zip(ny["areas"], struct.unpack_from("<2I", data)):
+            _, _, walls, end = struct.unpack_from("<4I", data, at)
+            self.assertEqual((end - walls) // 8, area["wall_count"])
+            self.assertIn(conv.DANGER_WALL_TYPE + conv.CAMERA_WALL, [data[at + walls + 8 * i + 6] for i in range(area["wall_count"])])
 
     def test_cross_quad_and_floor_blend_block(self) -> None:
         vb = b"".join(struct.pack("<8f", x, y, 0.321, 0, 0, 1, 0, 0)
