@@ -148,7 +148,7 @@ _Static_assert(sizeof(EffectState) <= RIG_DESCS_OFFSET, "the effect state overla
 
 static bool has_movers(const CustomEffects *e)
 {
-    return e->props.count != 0u || e->actors.vendor_count != 0u || e->actors.flock_count != 0u || e->loose.group_count != 0u || e->loose.tree_count != 0u;
+    return e->props.count != 0u || custom_stage_has_actors(&e->actors) || e->loose.group_count != 0u || e->loose.tree_count != 0u;
 }
 
 static bool has_effects(const CustomEffects *e)
@@ -1471,7 +1471,8 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
         bounce_update(s, &st);
         store_state(slot, &st);
     }
-    custom_stage_actors_update_and_draw(&e->actors, s->id, slot, model_table, model_count, st.frames, suspended);
+    custom_stage_actors_update_and_draw(&e->actors, s->id, slot, model_table, model_count, st.frames, st.alpha,
+        e->fade_count, suspended);
     custom_stage_loose_update_and_draw(&e->loose, s->id, slot, model_table, model_count, st.frames, st.alpha,
         e->fade_count, suspended);
 

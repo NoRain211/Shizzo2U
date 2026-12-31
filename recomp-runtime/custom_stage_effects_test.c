@@ -337,6 +337,25 @@ static void test_parse(CustomStage *stages)
         stages[0].effects.actors.keys[13] == 32767 && stages[0].effects.actors.flocks[0].count == 50u);
     CHECK(stages[0].effects.loose.groups[0].fall_areas == 0x24u && stages[0].effects.loose.balloons[0].length == 0.5f &&
         stages[0].effects.loose.trees[0].top[1] == 9.0f && stages[0].effects.loose.trees[0].wall_first == 4u);
+#define ACTORS_WITH(more) "{\"actors\": {\"rigs\": [{\"models\": [3], \"parents\": [-1], \"binds\": [[0, 1, 0]]}]," \
+        "\"clips\": [{\"frames\": 2, \"step\": 4, \"bones\": 1, \"keys\": \"AAAAIAAAAAAAAAAA/38AAAAgAAAAAAAAAAD/fw==\"}]," more "}}"
+    write_bundle(ACTORS_WITH("\"crowds\": [{\"rig\": 0, \"clips\": [0, 0], \"clear\": 3.5, \"orbit\": [2, 180], \"spin\": -0.5,"
+        "\"members\": [[1, 2, 3, 90, 7, -1]]}], \"hoppers\": [{\"rig\": 0, \"clip\": 0, \"perches\": [{\"pos\": [1, 2, 3], \"yaw\": 5,"
+        "\"time\": 100, \"steps\": [[80, 89, 0, 21, 8, 1, 2, 3, 4, 1]]}, {\"pos\": [4, 5, 6]}]}]"));
+    CHECK(load(stages) == 1u);
+    const CustomCrowd *crowd = &stages[0].effects.actors.crowds[0];
+    CHECK(crowd->clip_count == 2u && crowd->clear == 3.5f && crowd->orbit[1] == 180.0f && crowd->spin == -0.5f &&
+        crowd->members[0].yaw == 90.0f && crowd->members[0].phase == 7u && crowd->members[0].fade == -1);
+    const CustomHopper *hopper = &stages[0].effects.actors.hoppers[0];
+    const CustomHopStep *step = &hopper->perches[0].steps[0];
+    CHECK(hopper->perches[1].pos[2] == 6.0f && hopper->perches[0].time == 100u && step->to == 89u && step->clip == 0 &&
+        step->start == 21u && step->blend == 8u && step->move[2] == 3.0f && step->turn == 4.0f && step->own);
+    write_bundle(ACTORS_WITH("\"crowds\": [{\"clips\": [1], \"members\": []}]")); /* no such clip */
+    CHECK(load(stages) == 0u);
+    write_bundle(ACTORS_WITH("\"crowds\": [{\"clips\": [0], \"members\": [[1, 2, 3, 90, 7, 9]]}]")); /* not a fade piece */
+    CHECK(load(stages) == 0u);
+    write_bundle(ACTORS_WITH("\"hoppers\": [{\"clip\": 0, \"perches\": [{}]}]"));
+    CHECK(load(stages) == 0u);
     write_bundle("{\"actors\": {\"vendors\": [{\"rig\": 0}]}}");
     CHECK(load(stages) == 0u);
     write_bundle("{\"flipbooks\": [{\"frames\": [1], \"period\": 2, \"spin\": [0, 1.5, 0],"

@@ -1641,6 +1641,82 @@ static void parse_flock(Json *j, CustomGullFlock *f)
     }
 }
 
+static const char *parse_crowd(Json *j, CustomCrowd *c)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "rig") == 0) c->rig = (uint8_t)json_uint(j, CUSTOM_ACTOR_RIG_MAX - 1u);
+        else if (strcmp(key, "clips") == 0) {
+            int32_t ids[CUSTOM_CROWD_CLIP_MAX] = {0};
+            c->clip_count = json_ints(j, ids, 1u, CUSTOM_CROWD_CLIP_MAX, 0, CUSTOM_ACTOR_CLIP_MAX - 1);
+            for (unsigned i = 0u; i < CUSTOM_CROWD_CLIP_MAX; ++i) c->clips[i] = (uint8_t)ids[i];
+        } else if (strcmp(key, "clear") == 0) c->clear = (float)json_number(j);
+        else if (strcmp(key, "orbit") == 0) json_floats(j, c->orbit, 2u, 2u);
+        else if (strcmp(key, "spin") == 0) c->spin = (float)json_number(j);
+        else if (strcmp(key, "members") == 0) {
+            bool each = true;
+            while (json_element(j, &each)) {
+                float row[6] = {0}; /* x, y, z, yaw, phase, fade_model */
+                json_floats(j, row, 6u, 6u);
+                if (c->count == CUSTOM_CROWD_MEMBER_MAX) return "more than 16 members of a crowd";
+                if (!(row[4] >= 0.0f && row[4] < 65536.0f) || !(row[5] >= -1.0f && row[5] < (float)CUSTOM_MODEL_TABLE_MAX))
+                    return "a member of a crowd has a phase or fade_model out of range";
+                c->members[c->count++] = (CustomCrowdMember){{row[0], row[1], row[2]}, row[3], (uint32_t)row[4], (int32_t)row[5]};
+            }
+        } else json_skip(j, 0u);
+    }
+    return NULL;
+}
+
+static const char *parse_perch(Json *j, CustomPerch *p)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "pos") == 0) json_vec3(j, p->pos);
+        else if (strcmp(key, "yaw") == 0) p->yaw = (float)json_number(j);
+        else if (strcmp(key, "time") == 0) p->time = (uint16_t)json_uint(j, 0xffffu);
+        else if (strcmp(key, "steps") == 0) {
+            bool each = true;
+            while (json_element(j, &each)) {
+                float row[10] = {0}; /* from, to, clip, start, blend, x, y, z, turn, own */
+                json_floats(j, row, 10u, 10u);
+                if (p->step_count == CUSTOM_HOP_STEP_MAX) return "more than 6 steps of a hop";
+                if (!(row[2] >= -1.0f && row[2] < (float)CUSTOM_ACTOR_CLIP_MAX) || !(row[4] >= 0.0f && row[4] < 256.0f))
+                    return "a step of a hop has a clip or blend out of range";
+                for (unsigned k = 0u; k < 4u; ++k)
+                    if (k != 2u && !(row[k] >= 0.0f && row[k] < 65536.0f)) return "a step of a hop has a time out of range";
+                p->steps[p->step_count++] = (CustomHopStep){(uint16_t)row[0], (uint16_t)row[1], (uint16_t)row[3], (int8_t)row[2],
+                    (uint8_t)row[4], row[9] != 0.0f, {row[5], row[6], row[7]}, row[8]};
+            }
+        } else json_skip(j, 0u);
+    }
+    return NULL;
+}
+
+static const char *parse_hopper(Json *j, CustomHopper *h)
+{
+    char key[32];
+    const char *why = NULL;
+    bool first = true;
+    unsigned perches = 0u;
+    h->fade = -1;
+    while (why == NULL && json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "rig") == 0) h->rig = (uint8_t)json_uint(j, CUSTOM_ACTOR_RIG_MAX - 1u);
+        else if (strcmp(key, "clip") == 0) h->clip = (uint8_t)json_uint(j, CUSTOM_ACTOR_CLIP_MAX - 1u);
+        else if (strcmp(key, "fade_model") == 0) h->fade = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
+        else if (strcmp(key, "perches") == 0) {
+            bool each = true;
+            while (why == NULL && json_element(j, &each)) {
+                if (perches == 2u) return "a hopper has more than 2 perches";
+                why = parse_perch(j, &h->perches[perches++]);
+            }
+        } else json_skip(j, 0u);
+    }
+    return why != NULL ? why : perches != 2u ? "a hopper needs 2 perches" : NULL;
+}
+
 static const char *parse_actors(Json *j, CustomActors *a)
 {
     char key[32];
@@ -1650,7 +1726,7 @@ static const char *parse_actors(Json *j, CustomActors *a)
         bool each = true;
         if (strcmp(key, "rigs") == 0) {
             while (why == NULL && json_element(j, &each)) {
-                if (a->rig_count == CUSTOM_ACTOR_RIG_MAX) return "more than 4 rigs of actors";
+                if (a->rig_count == CUSTOM_ACTOR_RIG_MAX) return "more than 8 rigs of actors";
                 why = parse_actor_rig(j, &a->rigs[a->rig_count++]);
             }
         } else if (strcmp(key, "clips") == 0) {
@@ -1678,6 +1754,16 @@ static const char *parse_actors(Json *j, CustomActors *a)
             while (json_element(j, &each)) {
                 if (a->flock_count == CUSTOM_GULL_FLOCK_MAX) return "more than 4 flocks";
                 parse_flock(j, &a->flocks[a->flock_count++]);
+            }
+        } else if (strcmp(key, "crowds") == 0) {
+            while (why == NULL && json_element(j, &each)) {
+                if (a->crowd_count == CUSTOM_CROWD_MAX) return "more than 16 crowds";
+                why = parse_crowd(j, &a->crowds[a->crowd_count++]);
+            }
+        } else if (strcmp(key, "hoppers") == 0) {
+            while (why == NULL && json_element(j, &each)) {
+                if (a->hopper_count == CUSTOM_HOPPER_MAX) return "more than 4 hoppers";
+                why = parse_hopper(j, &a->hoppers[a->hopper_count++]);
             }
         } else json_skip(j, 0u);
     }
@@ -1956,6 +2042,18 @@ static const char *parse_effects(Json *j, CustomEffects *e)
         while (p < e->fade_count && e->fades[p].model_index != (uint32_t)g->fade) ++p;
         if (p == e->fade_count) return "balloons fade with a model that is not a fade piece";
         g->fade = (int32_t)p;
+    }
+    for (unsigned i = 0u; i < e->actors.crowd_count + e->actors.hopper_count; ++i) {
+        const bool hopper = i >= e->actors.crowd_count;
+        CustomCrowd *c = hopper ? NULL : &e->actors.crowds[i];
+        for (unsigned k = 0u; k < (hopper ? 1u : c->count); ++k) {
+            int32_t *fade = hopper ? &e->actors.hoppers[i - e->actors.crowd_count].fade : &c->members[k].fade;
+            if (*fade < 0) continue;
+            unsigned p = 0u;
+            while (p < e->fade_count && e->fades[p].model_index != (uint32_t)*fade) ++p;
+            if (p == e->fade_count) return "an actor fades with a model that is not a fade piece";
+            *fade = (int32_t)p;
+        }
     }
     if (!custom_actors_valid(&e->actors, e->props.count)) return "the actors name a missing rig, clip, key or prop";
     const CustomStorm *s = &e->storm;

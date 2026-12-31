@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import functools
 import json
 import math
 import struct
@@ -845,17 +844,11 @@ def _euler_xyz_mat4(rx: float, ry: float, rz: float, tx: float = 0.0, ty: float 
 def _eval_actor_bones(
     tree: List[Tuple[int, int, Tuple[float, float, float]]],
     frame_floats: Sequence[float],
-    orbit: Optional[Tuple[float, float, float]] = None,
 ) -> Dict[int, Tuple[float, ...]]:
     """Evaluate world matrices for one animation frame (DOA4 0x825625a0 / 0x82564770)."""
     root_obj = tree[0][0]
     root_pos = (frame_floats[0], frame_floats[1], frame_floats[2])
     by_obj = {obj_id: (par_obj, bind_pos) for obj_id, par_obj, bind_pos in tree}
-    # Optional static orbit offset (radius along +X, local yaw_deg) so flipbook spin orbits cleanly.
-    post = IDENTITY
-    if orbit is not None:
-        radius, bake_yaw, _ = orbit
-        post = _euler_xyz_mat4(0.0, math.radians(bake_yaw), 0.0, radius, 0.0, 0.0)
     mats: Dict[int, Tuple[float, ...]] = {}
 
     def solve(obj_id: int) -> Tuple[float, ...]:
@@ -865,7 +858,7 @@ def _eval_actor_bones(
         b = obj_id - root_obj
         rx, ry, rz = frame_floats[3 + b * 3 : 6 + b * 3]
         if par_obj not in by_obj:
-            m = _mat4_mul(_euler_xyz_mat4(rx, ry, rz, *root_pos), post)
+            m = _euler_xyz_mat4(rx, ry, rz, *root_pos)
         else:
             m = _mat4_mul(_euler_xyz_mat4(rx, ry, rz, *bind_pos), solve(par_obj))
         mats[obj_id] = m
@@ -915,48 +908,6 @@ def _merged(parts: Sequence[Tuple[bytes, _Submesh, Sequence[int]]]) -> Optional[
             subblocks.append(part._replace(start=len(merged_ib) // 2, count=len(strip) // 2 - 2))
             merged_ib += strip
     return [merged_vb, merged_ib, subblocks, _vb_bounds(merged_vb, stride), 0] if subblocks else None
-
-
-def _bake_spectators(
-    tp_buf: bytes,
-    info: inspector.Xpr2StageInfo,
-    submesh_map: Dict[Tuple[int, int], List[_Submesh]],
-    dat_buf: bytes,
-    stage_code: str,
-) -> List[Tuple[int, List[List[object]], Tuple[float, float, float], Tuple[Tuple[float, float, float, float], ...], bool]]:
-    """Bake rigid-bone DOA4 spectators/animals into static animation frames for effects.flipbooks."""
-    groups = SPECTATORS.get(stage_code, ())
-    if not groups or not dat_buf:
-        return []
-    trees = _hie_actor_trees(tp_buf)
-    # Pre-extract each bone's converted local VB and per-material strip index lists once.
-    bone_parts = functools.lru_cache(None)(lambda obj_id: _bone_parts(tp_buf, info, submesh_map, obj_id))
-
-    baked = []
-    stride = _VERTEX_STRIDE[0]
-    for grp in groups:
-        tree = trees.get(grp.root_obj)
-        blob = _dat_entry(dat_buf, grp.dat_entry)
-        if not tree or len(blob) < 8:
-            continue
-        frame_count, frame_bytes = struct.unpack_from(">2I", blob, 0)
-        needed = 3 + len(tree) * 3
-        if frame_count == 0 or frame_bytes < needed * 4 or 8 + frame_count * frame_bytes > len(blob):
-            continue
-        samples = min(grp.sample_count, frame_count)
-        frame_cands: List[List[object]] = []
-        for s in range(samples):
-            fi = s * frame_count // samples
-            floats = struct.unpack_from(f">{needed}f", blob, 8 + fi * frame_bytes)
-            mats = _eval_actor_bones(tree, floats, grp.orbit)
-            cand = _merged([(_place_vertices(local_vb, stride, True, mats[obj_id]), part, idxs)
-                            for obj_id, _, _ in tree for local_vb, part, idxs in bone_parts(obj_id)])
-            if cand is not None:
-                frame_cands.append(cand)
-        if frame_cands:
-            spin = (0.0, grp.orbit[2], 0.0) if grp.orbit is not None else (0.0, 0.0, 0.0)
-            baked.append((frame_count, frame_cands, spin, grp.instances, grp.mirror))
-    return baked
 
 
 def _place_vertices(le_vb: bytes, stride: int, normals: bool, m: Tuple[float, ...]) -> bytes:
@@ -1382,9 +1333,9 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         movers[_LOOSE_MODELS - obj] = together([(obj, IDENTITY)])
     for obj in _ingredients(stage_code):
         movers.pop(obj, None)
-    if stage_code in ACTORS:
+    if stage_code in ACTORS or stage_code in SPECTATORS and dat_buf:
         trees = _hie_actor_trees(tp_buf)
-        for root in (*ACTORS[stage_code].roots, *ACTORS[stage_code].chickens[:1]):
+        for root in (*ACTORS[stage_code].roots, *ACTORS[stage_code].chickens[:1]) if stage_code in ACTORS else _spectator_roots(stage_code):
             for obj, _, _ in trees[root]:
                 movers[_ACTOR_MODELS - obj] = [_merged(_bone_parts(tp_buf, info, submesh_map, obj))]
 
@@ -1450,18 +1401,6 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     if stage_code in FLOOR_DUST:
         dust_model = len(candidates)
         candidates.append(_synth_dust_candidate())
-    spectator_books = []
-    for period, frame_cands, spin, instances, mirror in _bake_spectators(tp_buf, info, submesh_map, dat_buf, stage_code):
-        first_idx = len(candidates)
-        candidates.extend(frame_cands)
-        spectator_books.append({
-            "frames": list(range(first_idx, len(candidates))),
-            "period": period,
-            "spin": spin,
-            "instances": instances,
-            "mirror": mirror,
-        })
-
     # 2. Only textures bound by retained draws consume slot space.
     used = sorted({tex for _, _, parts, _, _ in candidates for part in parts
                    for tex in (part.diffuse, *(extra.texture for extra in part.maps)) if tex >= 0})
@@ -1596,9 +1535,9 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             level.downhill for level in doa4_collision.AREAS.get(stage_code, ())) else (),
         "movers": mover_models,
         "dust_model": dust_model,
-        "spectators": spectator_books,
         "lying": lying,
-        "actors": _actors(stage_code, mover_models, trees, dat_buf) if stage_code in ACTORS else None,
+        "actors": _actors(stage_code, mover_models, trees, dat_buf) if stage_code in ACTORS else
+            _spectators(stage_code, mover_models, trees, dat_buf) if stage_code in SPECTATORS and dat_buf else None,
     }
     return bytes(out), stats
 
@@ -2002,86 +1941,107 @@ RAIN_OBJECTS = {"CP": (0x151, 0x152)}
 
 class _SpectatorGroup(NamedTuple):
     root_obj: int
-    dat_entry: int
-    sample_count: int
+    clips: Tuple[int, ...]  # entries of S*_DAT.BIN, played one after another
     instances: Tuple[Tuple[float, float, float, float], ...]
-    orbit: Optional[Tuple[float, float, float]] = None  # (radius, bake_yaw_deg, spin_deg_per_frame)
-    mirror: bool = False
+    orbit: Optional[Tuple[float, float, float]] = None  # (radius, yaw on it, degrees per update)
 
 
 # Spectators and animals active during a fight, measured from DOA4's placement tables and static ctors
 # (docs/stages.md, section 4.1). POL, NY, KYR and AQU have none during a fight.
 # shortcut: CP omits the 2 off-street block walkers CP[28..29] (0x82bd0ae0); RAY's path0 (0x8350e8d0) slight
-# +Z indent (R=9.63..11.30 m) is simplified to a circle at R=10.8 m; TS2's 4 path monkeys (P0..P3) stay at
-# their primary perch [0] without fighter-approach hopping to [1].
+# +Z indent (R=9.63..11.30 m) is simplified to a circle at R=10.8 m. DOA4 picks a next clip by chance (CP's
+# gamblers' clip 17 in 2 of 11, 0x825b6040); here the clips come in turn, so nothing needs a state.
+# shortcut: CP's people by the street do not cheer at a hit (0x825b6228, SCP_DAT.BIN[15, 16, 18]).
 SPECTATORS: Dict[str, Tuple[_SpectatorGroup, ...]] = {
     # CP: 28 spectators CP[0..27] from 0x82bd01c0 (init 0x825b8258, beh->anim 0x825b6040, SCP_DAT.BIN[2..21]).
     "CP": (
-        _SpectatorGroup(0, 13, 12, ((-8.958, 0.12, -11.336, 90.0), (-8.958, 0.12, 1.115, 90.0),
+        _SpectatorGroup(0, (13,), ((-8.958, 0.12, -11.336, 90.0), (-8.958, 0.12, 1.115, 90.0),
                                     (-8.958, 0.12, 5.831, 90.0), (8.951, 0.12, -1.505, -90.0))),
-        _SpectatorGroup(15, 12, 12, ((-8.958, 0.09, -18.001, 90.0), (8.951, 0.12, 5.517, -90.0))),
-        _SpectatorGroup(30, 12, 12, ((-8.958, 0.12, 0.298, 90.0), (8.951, 0.12, -18.555, -90.0))),
-        _SpectatorGroup(30, 13, 12, ((-8.958, 0.09, -12.927, 90.0), (-8.958, 0.12, 11.007, 90.0),
+        _SpectatorGroup(15, (12,), ((-8.958, 0.09, -18.001, 90.0), (8.951, 0.12, 5.517, -90.0))),
+        _SpectatorGroup(30, (12,), ((-8.958, 0.12, 0.298, 90.0), (8.951, 0.12, -18.555, -90.0))),
+        _SpectatorGroup(30, (13,), ((-8.958, 0.09, -12.927, 90.0), (-8.958, 0.12, 11.007, 90.0),
                                      (8.951, 0.09, 13.023, -90.0))),
-        _SpectatorGroup(75, 12, 12, ((-8.958, 0.09, -9.337, 90.0), (-8.958, 0.09, 4.9, 90.0),
+        _SpectatorGroup(75, (12,), ((-8.958, 0.09, -9.337, 90.0), (-8.958, 0.09, 4.9, 90.0),
                                      (8.951, 0.0, -7.125, -90.0), (8.951, 0.0, 6.389, -90.0))),
-        _SpectatorGroup(0, 3, 6, ((16.75, 0.77, -3.3, 180.0),)),
-        _SpectatorGroup(0, 4, 6, ((34.5, 0.77, -7.6, 90.0), (16.25, 0.77, 4.22, 90.0), (18.83, 0.77, 3.34, 90.0))),
-        _SpectatorGroup(30, 3, 6, ((23.01, 0.77, -3.3, 180.0),)),
-        _SpectatorGroup(30, 4, 6, ((16.34, 0.77, 5.16, 90.0), (21.28, 0.77, 3.49, 90.0))),
-        _SpectatorGroup(45, 2, 6, ((19.42, 0.77, -5.0, -45.0), (24.77, 0.77, -5.0, -45.0))),
-        _SpectatorGroup(45, 6, 6, ((17.8, 0.77, 5.0, 180.0),)),
-        _SpectatorGroup(75, 3, 6, ((17.73, 0.77, -3.3, 180.0),)),
-        _SpectatorGroup(75, 4, 6, ((16.31, 0.77, 3.44, 90.0), (23.92, 0.77, 3.44, 90.0))),
+        _SpectatorGroup(0, (3,), ((16.75, 0.77, -3.3, 180.0),)),
+        _SpectatorGroup(0, (4, 4, 4, 4, 17), ((34.5, 0.77, -7.6, 90.0), (16.25, 0.77, 4.22, 90.0), (18.83, 0.77, 3.34, 90.0))),
+        _SpectatorGroup(30, (3,), ((23.01, 0.77, -3.3, 180.0),)),
+        _SpectatorGroup(30, (4, 4, 4, 4, 17), ((16.34, 0.77, 5.16, 90.0), (21.28, 0.77, 3.49, 90.0))),
+        _SpectatorGroup(45, (2,), ((19.42, 0.77, -5.0, -45.0), (24.77, 0.77, -5.0, -45.0))),
+        _SpectatorGroup(45, (5, 6), ((17.8, 0.77, 5.0, 180.0),)),
+        _SpectatorGroup(75, (3,), ((17.73, 0.77, -3.3, 180.0),)),
+        _SpectatorGroup(75, (4, 4, 4, 4, 17), ((16.31, 0.77, 3.44, 90.0), (23.92, 0.77, 3.44, 90.0))),
     ),
     # RAY: 53 club-goers (38 standing at 0x82bb81c0..0x82bb8410, 15 walking on paths 0x8350e8d0/ec70/f110,
     # groups 0x82ecbfe8, anims 0x82ecbfb0, init 0x826884b8, SRAY_DAT.BIN[2..6]).
     "RAY": (
-        _SpectatorGroup(0, 3, 12, (
+        _SpectatorGroup(0, (3,), (
             (-3.091, 0.053, -8.994, 18.0), (-1.192, 0.053, -9.383, 7.4), (0.716, 0.053, -9.448, -4.8),
             (7.13, 0.053, -6.161, -46.3), (8.995, 0.053, -3.076, -67.8), (7.943, 0.053, 5.149, -118.2),
             (6.516, 0.053, 6.839, -139.0), (4.095, 0.053, 8.53, -148.3), (-5.333, 0.053, 7.814, -211.6),
             (-7.937, 0.053, 5.127, -229.7), (-9.297, 0.053, -1.652, -276.5), (-8.333, 0.053, -4.385, -293.1),
         )),
-        _SpectatorGroup(15, 3, 12, (
+        _SpectatorGroup(15, (3,), (
             (-2.606, 0.053, -9.143, 18.0), (0.141, 0.053, -9.493, 4.3), (2.529, 0.053, -9.12, -17.2),
             (7.56, 0.053, -5.646, -53.7), (9.163, 0.053, -2.499, -72.7), (7.313, 0.053, 5.991, -123.5),
             (5.689, 0.053, 7.567, -141.8), (-4.084, 0.053, 8.543, -203.1), (-6.986, 0.053, 6.374, -220.9),
             (-9.401, 0.053, -0.394, -264.7), (-9.171, 0.053, -2.235, -284.4), (-8.069, 0.053, -4.902, -293.1),
         )),
-        _SpectatorGroup(30, 3, 12, (
+        _SpectatorGroup(30, (3,), (
             (-1.731, 0.053, -9.31, 18.0), (1.367, 0.053, -9.366, -7.5), (3.038, 0.053, -8.938, -17.2),
             (8.463, 0.053, -4.24, -58.9), (9.349, 0.053, -0.97, -82.7), (6.897, 0.053, 6.458, -133.6),
             (5.178, 0.053, 7.911, -148.3), (-4.595, 0.053, 8.301, -207.5), (-7.349, 0.053, 5.961, -229.7),
             (-9.388, 0.053, -0.964, -274.6), (-8.804, 0.053, -3.406, -288.1), (-7.019, 0.053, -6.294, -303.6),
         )),
-        _SpectatorGroup(45, 5, 10, ((1.793, 0.023, 12.182, -211.5), (-1.813, 0.023, 12.148, -176.9))),
-        _SpectatorGroup(60, 6, 12, tuple((0.0, -0.24, 0.0, i * 72.0) for i in range(5)), orbit=(10.8, 180.0, 0.1017)),
-        _SpectatorGroup(75, 6, 12, tuple((0.0, -0.24, 0.0, i * 72.0 + 18.0) for i in range(5)), orbit=(13.0, 0.0, -0.0845)),
-        _SpectatorGroup(90, 6, 12, tuple((0.0, -0.24, 0.0, i * 72.0 + 36.0) for i in range(5)), orbit=(8.534, 0.0, -0.1287)),
+        _SpectatorGroup(45, (5,), ((1.793, 0.023, 12.182, -211.5), (-1.813, 0.023, 12.148, -176.9))),
+        _SpectatorGroup(60, (6,), tuple((0.0, -0.24, 0.0, i * 72.0) for i in range(5)), orbit=(10.8, 180.0, 0.1017)),
+        _SpectatorGroup(75, (6,), tuple((0.0, -0.24, 0.0, i * 72.0 + 18.0) for i in range(5)), orbit=(13.0, 0.0, -0.0845)),
+        _SpectatorGroup(90, (6,), tuple((0.0, -0.24, 0.0, i * 72.0 + 36.0) for i in range(5)), orbit=(8.534, 0.0, -0.1287)),
     ),
-    # TS2: 20 Japanese macaques (S[0..15] at 0x82f3cb30..cfe0, P[0..3] at 0x82f3d030..dfc0,
-    # ctors 0x82b37f00..cc00, anims 0x82161708..18 / 0x821612fc, STS2_DAT.BIN[3..47]).
+    # TS2: 16 of the 20 Japanese macaques (0x82f3cb30..cfe0, ctors 0x82b39050..9668, anims 0x82161710..18 /
+    # 0x821612fc, STS2_DAT.BIN[3..42]). Each plays one clip over and over (0x8270e508). HOPPERS has the others.
     "TS2": (
-        _SpectatorGroup(0, 12, 12, (
+        _SpectatorGroup(0, (12,), (
             (-5.769, 4.32, -5.932, 69.2), (-8.206, 4.234, -0.467, 86.5), (4.008, 5.362, -1.49, 270.3),
-            (0.115, 4.649, -11.609, -0.1), (7.428, 0.995, -3.598, -61.9), (-4.55, 1.013, -4.162, 69.2),
+            (0.115, 4.649, -11.609, -0.1), (7.428, 0.995, -3.598, -61.9),
         )),
-        _SpectatorGroup(0, 13, 12, (
+        _SpectatorGroup(0, (13,), (
             (-6.567, 2.513, 1.903, 115.9), (-2.767, 5.352, 3.555, 115.9), (-2.312, 5.352, 1.355, 115.9),
             (1.197, 4.49, -11.588, -22.9), (9.136, 1.901, 0.488, -73.4), (2.366, 5.352, 1.642, 227.4),
-            (4.134, 1.011, -5.196, -61.9),
         )),
-        _SpectatorGroup(0, 14, 12, (
+        _SpectatorGroup(0, (14,), (
             (-3.262, 5.362, -1.199, 131.0), (0.377, 5.362, -0.541, 172.0),
             (2.684, 5.362, -1.007, 93.6), (0.024, 2.197, -8.55, -0.1),
         )),
-        _SpectatorGroup(0, 8, 10, ((5.634, 3.2, -4.087, -61.9),)),
-        _SpectatorGroup(0, 9, 10, ((4.726, 1.011, -3.703, -61.9),)),
-        _SpectatorGroup(0, 11, 10, ((6.38, 1.011, -0.806, -61.9),)),
+        _SpectatorGroup(0, (8,), ((5.634, 3.2, -4.087, -61.9),)),
     ),
-    # MK: six of the vendors (0x82bc2580), and a chicken that runs, which its baskets let out.
 }
+
+
+class _Hopper(NamedTuple):
+    clip: int
+    home: Tuple[float, float, float, float]  # x, y, z, yaw
+    refuge: Tuple[float, float, float, float]
+    turn: float  # radians they turn in each of 10 updates to leave
+    leave: Tuple[float, float, float]  # how far they move in each of 15 updates on the way there and back
+    come: Tuple[float, float, float]
+
+
+# TS2's other 4 macaques (0x82f3d2b0, 0x82f3d740, 0x82f3ddb0, 0x82f3e420, built by 0x82b396d0..0x82b3c140). When a fighter
+# comes within 1 m they jump down behind the ledge, and climb back when both are 1.5 m away (0x8270ec20).
+HOPPERS: Dict[str, Tuple[_Hopper, ...]] = {"TS2": (
+    _Hopper(12, (-4.55, 1.013, -4.1624, 69.23), (-5.7453, 0.4678, -4.9318, 69.23), 0.2, (0.04, 0.03, 0.0), (0.0225, -0.0134, 0.0115)),
+    _Hopper(13, (4.1341, 1.0112, -5.1961, -61.89), (5.4997, 0.415, -5.5905, -61.89), 0.2, (0.04, 0.0266, 0.0), (-0.0235, -0.01, 0.0094)),
+    _Hopper(9, (4.726, 1.0112, -3.703, -61.89), (5.8078, 0.4856, -3.713, -61.89), 0.235, (0.06, 0.0313, 0.0), (-0.0045, -0.0147, -0.0162)),
+    _Hopper(11, (6.3797, 1.0112, -0.8057, -61.89), (7.7453, 0.2666, -1.2001, -61.89), 0.2, (0.04, 0.0167, 0.0), (-0.0235, 0.0001, 0.0094)),
+)}
+_HOP_CLIPS = (16, 17)  # down and up
+
+
+def _spectator_roots(code: str) -> List[int]:
+    return sorted({group.root_obj for group in SPECTATORS[code]})
+
+
 # The updates in which an object's texture runs past once (signed U-scroll; per-submesh dicts give (slot0, slot1)):
 # CP: median sign's message; RAY (0x82686268): outer/upper wall screens (145/147) and glass pillars (205..213).
 SCROLLS: Dict[str, Dict[int, object]] = {
@@ -2475,33 +2435,74 @@ _ACTOR_MODELS = -2200  # movers[_ACTOR_MODELS - object]: a bone's
 _CLIP_STEP = 4         # frames from one stored pose to the next
 
 
-def _actor_clip(blob: bytes, bones: int) -> Dict[str, object]:
+def _actor_clip(blob: bytes, bones: int, step: int = _CLIP_STEP) -> Dict[str, object]:
     """A clip of DOA4's as custom_stage_actors.h reads it: the root's place and each bone's turn as a quaternion."""
     count, size = struct.unpack_from(">2I", blob, 0)
     if count < 2 or size < 12 + 12 * bones or 8 + count * size > len(blob):
         raise ValueError("an actor's clip does not fit their skeleton")
     keys = []
-    for frame in (*range(0, count - 1, _CLIP_STEP), count - 1):
+    for frame in (*range(0, count - 1, step), count - 1):
         values = struct.unpack_from(f">{3 + 3 * bones}f", blob, 8 + frame * size)
-        keys += [round(v * 8192) for v in values[:3]]
+        keys += [round(v * 2048) for v in values[:3]]
         for bone in range(bones):
             (sx, cx), (sy, cy), (sz, cz) = ((math.sin(v / 2), math.cos(v / 2)) for v in values[3 + 3 * bone : 6 + 3 * bone])
             keys += [round(v * 32767) for v in (sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz,
                                                 cx * cy * sz - sx * sy * cz, cx * cy * cz + sx * sy * sz)]
-    return {"frames": count, "step": _CLIP_STEP, "bones": bones,
+    return {"frames": count, "step": step, "bones": bones,
             "keys": base64.b64encode(struct.pack(f"<{len(keys)}h", *keys)).decode("ascii")}
+
+
+def _actor_rig(root: int, movers: Dict[int, List[int]], trees) -> Dict[str, object]:
+    return {"models": [movers[_ACTOR_MODELS - obj][0] for obj, _, _ in trees[root]],
+            "parents": [parent - root if parent >= 0 else -1 for _, parent, _ in trees[root]],
+            "binds": [[round(v, 4) for v in bind] for _, _, bind in trees[root]]}
+
+
+def _spectators(code: str, movers: Dict[int, List[int]], trees, dat: bytes) -> Dict[str, object]:
+    """effects.actors of SPECTATORS and HOPPERS. "joints", for build_manifest, are where a clip's first pose has the bones."""
+    roots, hoppers = _spectator_roots(code), HOPPERS.get(code, ())
+    entries = sorted({clip for group in SPECTATORS[code] for clip in group.clips}
+                     | {hopper.clip for hopper in hoppers} | set(_HOP_CLIPS if hoppers else ()))
+    clips = []
+    for entry in entries:
+        blob = _dat_entry(dat, entry)
+        # A monkey's limb turns up to 48 degrees in a frame of its short clips.
+        clips.append(_actor_clip(blob, len(trees[roots[0]]), 1 if struct.unpack_from(">I", blob)[0] < 300 else 2))
+
+    def joints(root: int, clip: int) -> List[Tuple[float, ...]]:
+        pose = struct.unpack_from(f">{3 + 3 * len(trees[root])}f", _dat_entry(dat, clip), 8)
+        return [m[12:15] for m in _eval_actor_bones(trees[root], pose).values()]
+
+    crowds = []
+    for n, group in enumerate(SPECTATORS[code]):
+        length = sum(clips[entries.index(clip)]["frames"] for clip in group.clips)
+        crowd = {"rig": roots.index(group.root_obj), "clips": [entries.index(clip) for clip in group.clips],
+                 "members": [[x, y, z, yaw, (i * length // len(group.instances) + n * 17) % length, -1]
+                             for i, (x, y, z, yaw) in enumerate(group.instances)],
+                 "joints": joints(group.root_obj, group.clips[0])}
+        crowd.update({"orbit": group.orbit[:2], "spin": group.orbit[2]} if group.orbit else {"clear": _SPECTATOR_CLEAR})
+        crowds.append(crowd)
+
+    def step(first: int, last: int, move=(0.0, 0.0, 0.0), turn: float = 0.0, own: int = 0, clip: Tuple[int, int, int] = (-1, 0, 0)):
+        entry, start, blend = clip
+        return [first, last, entries.index(entry) if entry >= 0 else -1, start, blend, *move, round(math.degrees(turn), 4), own]
+
+    down, up = _HOP_CLIPS
+    return {"rigs": [_actor_rig(root, movers, trees) for root in roots], "clips": clips, "crowds": crowds, "hoppers": [{
+        "rig": 0, "clip": entries.index(h.clip), "joints": joints(roots[0], h.clip), "perches": [
+            {"pos": h.home[:3], "yaw": h.home[3], "time": 100, "steps": [
+                step(0, 0, clip=(up, 0, 0)), step(0, 9, turn=-0.0216), step(30, 44, h.come), step(60, 79, turn=0.0108, own=1),
+                step(80, 80, clip=(h.clip, 0, 10)), step(80, 89, (-0.0036, 0.0746, 0.104), own=1)]},
+            {"pos": h.refuge[:3], "yaw": h.refuge[3], "time": 160, "steps": [
+                step(0, 0, clip=(down, 21, 8)), step(0, 9, turn=-h.turn), step(30, 44, h.leave, own=1),
+                step(50, 69, turn=h.turn / 2, own=1), step(138, 138, (-2.131, -0.9951, 0.0039), own=1, clip=(h.clip, 0, 0))]},
+        ]} for h in hoppers]}
 
 
 def _actors(code: str, movers: Dict[int, List[int]], trees, dat: bytes) -> Dict[str, object]:
     """effects.actors: the skeletons, the clips they play and who they are."""
     spec = ACTORS[code]
-    rigs = []
-    roots = (*spec.roots, *spec.chickens[:1])
-    for root in roots:
-        tree = trees[root]
-        rigs.append({"models": [movers[_ACTOR_MODELS - obj][0] for obj, _, _ in tree],
-                     "parents": [parent - root if parent >= 0 else -1 for _, parent, _ in tree],
-                     "binds": [[round(v, 4) for v in bind] for _, _, bind in tree]})
+    rigs = [_actor_rig(root, movers, trees) for root in (*spec.roots, *spec.chickens[:1])]
     people = sorted({clip for clip, time in (*spec.reactions, spec.still, *(vendor[3] for vendor in spec.vendors))})
     entries = [*people, *spec.chickens[1:]]
     walls = [item.wall for item in BREAKABLES[code]]
@@ -3462,45 +3463,35 @@ def _fade_effects(shapes, outline, moving=frozenset(), walls=()) -> Dict[str, ob
 _SPECTATOR_CLEAR = 3.5
 
 
-def _spectator_flipbooks(spectators, shapes, pieces, origin, outline) -> List[Dict[str, object]]:
-    """Build effects.flipbooks entries for baked spectator/animal animations."""
+def _place_spectators(actors, shapes, pieces, origin, outline) -> Dict[str, object]:
+    """_spectators in the stage's space, hiding with the wall that they stand behind."""
     walls = {}
     for piece in pieces:
         walls.setdefault(tuple(_behind(shapes[piece["model_index"]], outline)), piece["model_index"])
-    books = []
-    for book_idx, spec in enumerate(spectators):
-        frames = spec["frames"]
-        period = spec["period"]
-        spin = spec["spin"]
-        spinning = any(v != 0.0 for v in spin)
-        local_pts = shapes[frames[0]]
-        (x0, x1), (y0, y1), (z0, z1) = ((min(a), max(a)) for a in zip(*local_pts))
-        corners = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
-        insts = []
-        n = len(spec["instances"])
-        for i, (px, py, pz, yaw) in enumerate(spec["instances"]):
-            shift = [round(px - origin[0], 4), round(py - origin[1], 4), round(pz - origin[2], 4)]
-            phase = ((i * period) // max(1, n) + book_idx * 17) % period
-            entry: Dict[str, object] = {"pos": shift, "phase": phase}
-            if yaw != 0.0:
-                entry["rot"] = [0.0, yaw, 0.0]
-            if walls and not spinning:
-                rad = math.radians(yaw)
-                cy, sy = math.cos(rad), math.sin(rad)
-                world_pts = [(x * cy + z * sy + shift[0], y + shift[1], -x * sy + z * cy + shift[2]) for x, y, z in corners]
-                wall = walls.get(tuple(_behind(world_pts, outline)))
-                if wall is not None and _in_reach(world_pts, outline):
-                    entry["fade_model"] = wall
-            insts.append(entry)
-        book: Dict[str, object] = {"frames": frames, "period": period, "instances": insts}
-        if spinning:
-            book["spin"] = list(spin)
-        else:
-            book["clear"] = _SPECTATOR_CLEAR
-        if not spec["mirror"]:
-            book["mirror"] = False
-        books.append(book)
-    return books
+
+    def place(pos) -> List[float]:
+        return [round(v - o, 4) for v, o in zip(pos, origin)]
+
+    def wall_of(joints, pos, yaw) -> int:
+        cy, sy = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        box = [(min(axis) - 0.1, max(axis) + 0.1) for axis in zip(*joints)]  # the flesh on the bones
+        points = [(x * cy + z * sy + pos[0], y + pos[1], -x * sy + z * cy + pos[2]) for x in box[0] for y in box[1] for z in box[2]]
+        return walls.get(tuple(_behind(points, outline)), -1) if _in_reach(points, outline) else -1
+
+    for crowd in actors["crowds"]:
+        joints = crowd.pop("joints")
+        for member in crowd["members"]:
+            member[:3] = place(member[:3])
+            if "spin" not in crowd:
+                member[5] = wall_of(joints, member[:3], member[3])
+    for hopper in actors["hoppers"]:
+        for perch in hopper["perches"]:
+            perch["pos"] = place(perch["pos"])
+        home = hopper["perches"][0]
+        wall = wall_of(hopper.pop("joints"), home["pos"], home["yaw"])
+        if wall >= 0:
+            hopper["fade_model"] = wall
+    return actors
 
 
 def build_manifest(
@@ -3510,7 +3501,6 @@ def build_manifest(
     movers: Optional[Dict[int, List[int]]] = None,
     dust_model: Optional[int] = None,
     thumbnails: Optional[Tuple[Optional[str], Optional[str]]] = None,
-    spectators: Optional[List[Dict[str, object]]] = None,
     areas: Optional[List[Dict[str, object]]] = None,
     fade_volumes=None,
     actors: Optional[Dict[str, object]] = None,
@@ -3521,8 +3511,7 @@ def build_manifest(
     outline = ARENAS.get(code, ARENAS["AQU"])
     col_outline, col_types = collision_outline_and_types(code)
     movers = movers or {}
-    spectators = spectators or []
-    moving = {i for models in movers.values() for i in models} | {i for spec in spectators for i in spec["frames"]}
+    moving = {i for models in movers.values() for i in models}
     if dust_model is not None:
         moving.add(dust_model)
     models = [{"model_index": i} for i in range(len(shapes)) if i not in moving]
@@ -3616,12 +3605,10 @@ def build_manifest(
                 shore=[list(point) for point in SHORES[code]])
     if code in RAIN_OBJECTS and all(obj in movers for obj in RAIN_OBJECTS[code]):
         manifest.setdefault("effects", {})["rain"] = _rain(movers, meta.get("origin", (0.0, 0.0, 0.0)))
-    if spectators:
+    if actors and code in SPECTATORS:
         effects = manifest.setdefault("effects", {})
-        # The outline and the pieces of a stage with its own fade volumes do not belong together.
-        pieces = () if fade_volumes is not None else effects.get("fade", {}).get("pieces", ())
-        effects.setdefault("flipbooks", []).extend(_spectator_flipbooks(
-            spectators, shapes, pieces, meta.get("origin", (0.0, 0.0, 0.0)), outline))
+        effects["actors"] = _place_spectators(actors, shapes, effects.get("fade", {}).get("pieces", ()),
+                                              meta.get("origin", (0.0, 0.0, 0.0)), outline)
     return manifest
 
 
@@ -3688,7 +3675,7 @@ def convert_iso_stage(
         t16_name = "thumb_16x9.png"
 
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"),
-                              (t4_name, t16_name) if (t4_name or t16_name) else None, stats["spectators"], areas,
+                              (t4_name, t16_name) if (t4_name or t16_name) else None, areas,
                               _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"])
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     # In a file of its own: players must have the same stage.json to meet online, and sounds need ffmpeg.

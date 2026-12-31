@@ -3,6 +3,7 @@
 #include "custom_stage_particles.h"
 #include "custom_stage_props.h"
 #include "kernel_abi.h"
+#include "live_session.h"
 
 #include <math.h>
 #include <string.h>
@@ -21,7 +22,15 @@ enum {
     START_IDLE = 30, START_REACTION = 60, /* frames; the reactions stand still before */
 };
 
+static const float HOP_NEAR = 1.0f, HOP_FAR = 1.5f; /* meters, DOA4 0x82f3d2b0 */
+static const float HOPPER_CLEAR = 3.5f; /* as the vendors: right before the camera one would fill the picture */
+
 _Static_assert(CUSTOM_ACTOR_WORK_OFFSET + sizeof(CustomActorsState) <= 0x16000u, "the actors overlap what is loose");
+
+static bool plays(const CustomActors *a, unsigned rig, unsigned clip)
+{
+    return clip < a->clip_count && a->clips[clip].bone_count == a->rigs[rig].bone_count;
+}
 
 bool custom_actors_valid(const CustomActors *a, unsigned prop_count)
 {
@@ -51,6 +60,18 @@ bool custom_actors_valid(const CustomActors *a, unsigned prop_count)
         for (unsigned i = 0u; i < CUSTOM_CHICKEN_ACTS; ++i)
             if (a->chickens.clips[i] >= a->clip_count ||
                 a->clips[a->chickens.clips[i]].bone_count != a->rigs[a->chickens.rig].bone_count) return false;
+    }
+    for (unsigned i = 0u; i < a->crowd_count; ++i) {
+        const CustomCrowd *c = &a->crowds[i];
+        if (c->rig >= a->rig_count || c->clip_count == 0u) return false;
+        for (unsigned k = 0u; k < c->clip_count; ++k) if (!plays(a, c->rig, c->clips[k])) return false;
+    }
+    for (unsigned i = 0u; i < a->hopper_count; ++i) {
+        const CustomHopper *h = &a->hoppers[i];
+        if (h->rig >= a->rig_count || !plays(a, h->rig, h->clip)) return false;
+        for (unsigned p = 0u; p < 2u; ++p)
+            for (unsigned k = 0u; k < h->perches[p].step_count; ++k)
+                if (h->perches[p].steps[k].clip >= 0 && !plays(a, h->rig, (unsigned)h->perches[p].steps[k].clip)) return false;
     }
     return true;
 }
@@ -85,7 +106,7 @@ static void blend(CustomActorPose *pose, const CustomActorPose *to, unsigned bon
 static void read_key(const CustomActors *a, const CustomActorClip *c, uint32_t key, CustomActorPose *out)
 {
     const int16_t *at = a->keys + c->first + key * (3u + 4u * c->bone_count);
-    for (unsigned k = 0u; k < 3u; ++k) out->root[k] = (float)at[k] / 8192.0f;
+    for (unsigned k = 0u; k < 3u; ++k) out->root[k] = (float)at[k] / 2048.0f;
     for (unsigned b = 0u; b < c->bone_count; ++b)
         for (unsigned k = 0u; k < 4u; ++k) out->turns[b][k] = (float)at[3u + 4u * b + k] / 32767.0f;
 }
@@ -114,7 +135,7 @@ unsigned custom_actor_frame(const CustomActorClip *clip, const CustomActorPlay *
 void custom_actor_start(const CustomActors *a, CustomActorPlay *play, unsigned clip, unsigned frame)
 {
     const CustomActorPlay next = {(uint8_t)clip, play->clip, (uint16_t)frame,
-        (uint16_t)custom_actor_frame(&a->clips[play->clip], play), 0u};
+        (uint16_t)custom_actor_frame(&a->clips[play->clip], play), 0u, BLEND};
     *play = next;
 }
 
@@ -142,6 +163,13 @@ static void mul3(const float a[9], const float b[9], float out[9])
     for (unsigned r = 0u; r < 3u; ++r)
         for (unsigned c = 0u; c < 3u; ++c)
             out[r * 3u + c] = a[r * 3u] * b[c] + a[r * 3u + 1u] * b[3u + c] + a[r * 3u + 2u] * b[6u + c];
+}
+
+static void turn_about_y(float degrees, float out[9])
+{
+    const float r = degrees * (3.14159265358979f / 180.0f), c = cosf(r), s = sinf(r);
+    const float rows[9] = {c, 0.0f, -s, 0.0f, 1.0f, 0.0f, s, 0.0f, c};
+    memcpy(out, rows, sizeof rows);
 }
 
 /* A place in the space of rows and at, taken out of it (row vectors). */
@@ -398,29 +426,135 @@ static void draw_gulls(const CustomActors *a, uint32_t model_table, uint32_t mod
         }
 }
 
+static void draw_pose(const CustomActorRig *rig, const CustomActorPose *pose, const float at[3], float yaw, float alpha,
+    uint32_t model_table, uint32_t model_count)
+{
+    float rows[CUSTOM_ACTOR_BONE_MAX][9], places[CUSTOM_ACTOR_BONE_MAX][3];
+    custom_actor_bones(rig, pose, rows, places);
+    float turn[9];
+    turn_about_y(yaw, turn);
+    for (unsigned b = 0u; b < rig->bone_count; ++b) {
+        float basis[9], place[3];
+        mul3(rows[b], turn, basis);
+        to_parent(places[b], turn, at, place);
+        custom_stage_draw_model_at(model_table, model_count, rig->models[b], place, basis, alpha);
+    }
+}
+
 static void draw_actor(const CustomActors *a, const CustomActorRig *rig, const CustomActorPlay *play, const float pos[3],
-    float yaw, uint32_t model_table, uint32_t model_count)
+    float yaw, float alpha, uint32_t model_table, uint32_t model_count)
 {
     const float at[3] = {pos[0], pos[1] + 1.0f, pos[2]};
     if (!custom_stage_in_view(at, 2.0f)) return;
     CustomActorPose pose;
     custom_actor_pose(a, play->clip, (float)custom_actor_frame(&a->clips[play->clip], play), &pose);
-    if (play->age < BLEND) {
+    if (play->age < play->blend) {
         CustomActorPose from;
         custom_actor_pose(a, play->from_clip, (float)play->from_frame, &from);
-        blend(&from, &pose, rig->bone_count, (float)play->age / (float)BLEND);
+        blend(&from, &pose, rig->bone_count, (float)play->age / (float)play->blend);
         pose = from;
     }
-    float rows[CUSTOM_ACTOR_BONE_MAX][9], places[CUSTOM_ACTOR_BONE_MAX][3];
-    custom_actor_bones(rig, &pose, rows, places);
-    const float r = yaw * (3.14159265358979f / 180.0f), c = cosf(r), s = sinf(r);
-    const float turn[9] = {c, 0.0f, -s, 0.0f, 1.0f, 0.0f, s, 0.0f, c};
-    for (unsigned b = 0u; b < rig->bone_count; ++b) {
-        float basis[9], place[3];
-        mul3(rows[b], turn, basis);
-        to_parent(places[b], turn, at, place);
-        custom_stage_draw_model_at(model_table, model_count, rig->models[b], place, basis, 1.0f);
+    draw_pose(rig, &pose, at, yaw, alpha, model_table, model_count);
+}
+
+unsigned custom_crowd_frame(const CustomActors *a, const CustomCrowd *c, const CustomCrowdMember *m, uint32_t updates, unsigned *frame)
+{
+    uint32_t total = 0u;
+    for (unsigned i = 0u; i < c->clip_count; ++i) total += a->clips[c->clips[i]].frames;
+    uint32_t at = (uint32_t)((m->phase + (uint64_t)updates) % total);
+    unsigned i = 0u;
+    while (at >= a->clips[c->clips[i]].frames) at -= a->clips[c->clips[i++]].frames;
+    *frame = at;
+    return c->clips[i];
+}
+
+static float alpha_of(int32_t fade, const float *alphas, unsigned count)
+{
+    return alphas != NULL && fade >= 0 && (unsigned)fade < count ? alphas[fade] : 1.0f;
+}
+
+static void draw_crowd(const CustomActors *a, const CustomCrowd *c, uint32_t model_table, uint32_t model_count,
+    uint32_t updates, const float *alphas, unsigned alpha_count)
+{
+    for (unsigned i = 0u; i < c->count; ++i) {
+        const CustomCrowdMember *m = &c->members[i];
+        const float alpha = alpha_of(m->fade, alphas, alpha_count);
+        if (alpha <= 0.0f || custom_stage_camera_near(m->pos, c->clear)) continue;
+        const float around = m->yaw + fmodf(c->spin * (float)updates, 360.0f), yaw = around + c->orbit[1];
+        const float out[3] = {c->orbit[0], 0.0f, 0.0f}, center[3] = {m->pos[0], m->pos[1] + 1.0f, m->pos[2]};
+        float turn[9], at[3], body[3];
+        turn_about_y(around, turn);
+        to_parent(out, turn, center, at);
+        CustomActorPose pose;
+        unsigned frame;
+        const unsigned clip = custom_crowd_frame(a, c, m, updates, &frame);
+        custom_actor_pose(a, clip, (float)frame, &pose);
+        turn_about_y(yaw, turn);
+        to_parent(pose.root, turn, at, body); /* some walk far from their place */
+        if (custom_stage_in_view(body, 2.0f)) draw_pose(&a->rigs[c->rig], &pose, at, yaw, alpha, model_table, model_count);
     }
+}
+
+/* How far the nearest fighter is on the level. */
+static float nearest(const float at[3], const float fighters[2][3])
+{
+    const float one = hypotf(at[0] - fighters[0][0], at[2] - fighters[0][2]);
+    const float two = hypotf(at[0] - fighters[1][0], at[2] - fighters[1][2]);
+    return one < two ? one : two;
+}
+
+/* DOA4 0x8270ee98. */
+static void hop(const CustomActors *a, CustomHopperState *st, const CustomHopStep *s)
+{
+    const float origin[3] = {0.0f, 0.0f, 0.0f};
+    float turn[9], move[3];
+    if (s->turn != 0.0f && s->own) {
+        CustomActorPose pose;
+        custom_actor_pose(a, st->play.clip, (float)custom_actor_frame(&a->clips[st->play.clip], &st->play), &pose);
+        float body[3], back[3];
+        const float root[3] = {-pose.root[0], -pose.root[1], -pose.root[2]};
+        turn_about_y(st->yaw, turn);
+        to_parent(pose.root, turn, st->at, body);
+        turn_about_y(st->yaw + s->turn, turn);
+        to_parent(root, turn, body, back);
+        memcpy(st->at, back, sizeof back);
+    }
+    st->yaw += s->turn;
+    memcpy(move, s->move, sizeof move);
+    if (s->own) {
+        turn_about_y(st->yaw, turn);
+        to_parent(s->move, turn, origin, move);
+    }
+    for (unsigned k = 0u; k < 3u; ++k) st->at[k] += move[k];
+    if (s->clip < 0) return;
+    custom_actor_start(a, &st->play, (unsigned)s->clip, s->start);
+    st->play.blend = s->blend;
+}
+
+void custom_hopper_step(const CustomActors *a, const CustomHopper *h, CustomHopperState *st, const float fighters[2][3])
+{
+    if (!st->hops) { /* DOA4 0x8270ec20: away at once, but back only at the end of the clip */
+        const float near = nearest(st->at, fighters), there = nearest(h->perches[!st->perch].pos, fighters);
+        const bool ends = custom_actor_frame(&a->clips[st->play.clip], &st->play) + 1u == a->clips[st->play.clip].frames;
+        if (st->perch == 0u ? near < HOP_NEAR && there >= HOP_NEAR : ends && near >= HOP_FAR && there >= HOP_FAR) {
+            st->hops = 1u;
+            st->since = 0u;
+        } else if (ends) {
+            st->play = (CustomActorPlay){.clip = st->play.clip}; /* or age runs over */
+        }
+    }
+    if (st->hops) {
+        const CustomPerch *to = &h->perches[!st->perch];
+        for (unsigned i = 0u; i < to->step_count; ++i)
+            if (st->since >= to->steps[i].from && st->since <= to->steps[i].to) hop(a, st, &to->steps[i]);
+        if (++st->since >= to->time) {
+            st->hops = 0u;
+            st->perch = !st->perch;
+            memcpy(st->at, to->pos, sizeof st->at);
+            st->yaw = to->yaw;
+        }
+    }
+    ++st->play.age;
 }
 
 static uint32_t state_address(uint32_t slot)
@@ -436,30 +570,39 @@ static void state_init(const CustomActors *a, uint8_t stage_id, CustomActorsStat
     for (unsigned i = 0u; i < a->vendor_count; ++i) {
         const CustomActorAct idle = a->vendors[i].idle;
         /* Out of step with each other. */
-        st->vendors[i] = (CustomVendorState){{idle.clip, idle.clip, (uint16_t)(i * 37u % a->clips[idle.clip].frames), 0u, BLEND},
+        st->vendors[i] = (CustomVendorState){{idle.clip, idle.clip, (uint16_t)(i * 37u % a->clips[idle.clip].frames), 0u, BLEND, 0u},
             (uint16_t)(BLEND + idle.time), 0u, 1u};
     }
     for (unsigned i = 0u; i < a->chickens.count; ++i) {
         const uint8_t sits = a->chickens.clips[CUSTOM_CHICKEN_SITS];
-        st->chickens[i] = (CustomChickenState){.play = {sits, sits, (uint16_t)(i * 23u % a->clips[sits].frames), 0u, BLEND},
+        st->chickens[i] = (CustomChickenState){.play = {sits, sits, (uint16_t)(i * 23u % a->clips[sits].frames), 0u, BLEND, 0u},
             .act = CUSTOM_CHICKEN_SITS, .at = {a->chickens.homes[i][0], a->chickens.homes[i][1], a->chickens.homes[i][2]}};
+    }
+    for (unsigned i = 0u; i < a->hopper_count; ++i) {
+        const CustomHopper *h = &a->hoppers[i];
+        const float *home = h->perches[0].pos;
+        st->hoppers[i] = (CustomHopperState){.play = {.clip = h->clip, .start = (uint16_t)(i * 37u % a->clips[h->clip].frames)},
+            .at = {home[0], home[1], home[2]}, .yaw = h->perches[0].yaw};
     }
 }
 
-static bool has_actors(const CustomActors *a) { return a->vendor_count != 0u || a->chickens.count != 0u || a->flock_count != 0u; }
+bool custom_stage_has_actors(const CustomActors *a)
+{
+    return a->vendor_count != 0u || a->chickens.count != 0u || a->flock_count != 0u || a->crowd_count != 0u || a->hopper_count != 0u;
+}
 
 void custom_stage_actors_reset(const CustomActors *a, uint8_t stage_id, uint32_t slot)
 {
-    if (!has_actors(a)) return;
+    if (!custom_stage_has_actors(a)) return;
     CustomActorsState st;
     state_init(a, stage_id, &st);
     memcpy(recomp_memory(state_address(slot), sizeof st), &st, sizeof st);
 }
 
 void custom_stage_actors_update_and_draw(const CustomActors *a, uint8_t stage_id, uint32_t slot, uint32_t model_table,
-    uint32_t model_count, uint32_t frames, bool suspended)
+    uint32_t model_count, uint32_t frames, const float *alphas, unsigned alpha_count, bool suspended)
 {
-    if (!has_actors(a)) return;
+    if (!custom_stage_has_actors(a)) return;
     CustomActorsState st;
     memcpy(&st, recomp_memory(state_address(slot), sizeof st), sizeof st);
     if (st.magic != ACTOR_STATE_MAGIC || st.stage_id != stage_id) state_init(a, stage_id, &st);
@@ -468,15 +611,28 @@ void custom_stage_actors_update_and_draw(const CustomActors *a, uint8_t stage_id
         for (unsigned i = 0u; i < a->vendor_count; ++i)
             custom_vendor_step(a, &a->vendors[i], &st.vendors[i], &st.seed, custom_stage_prop_broken(slot, a->vendors[i].prop));
         if (a->chickens.count != 0u) update_chickens(a, slot, &st);
+        float fighters[2][3];
+        for (unsigned s = 0u; s < 2u; ++s)
+            memcpy(fighters[s], recomp_memory(ACTOR_SIDE_STATE + s * ACTOR_SIDE_STRIDE + ACTOR_SIDE_POSITION, 12u), 12u);
+        for (unsigned i = 0u; i < a->hopper_count; ++i)
+            custom_hopper_step(a, &a->hoppers[i], &st.hoppers[i], (const float (*)[3])fighters);
         memcpy(recomp_memory(state_address(slot), sizeof st), &st, sizeof st);
     }
+    if (recomp_live_skip_hidden_draw()) return;
     for (unsigned i = 0u; i < a->vendor_count; ++i)
         /* Right before the camera one would fill the picture. */
-        if (!custom_stage_camera_near(a->vendors[i].pos, 3.5f)) draw_actor(a, &a->rigs[a->vendors[i].rig], &st.vendors[i].play, a->vendors[i].pos, a->vendors[i].yaw, model_table, model_count);
+        if (!custom_stage_camera_near(a->vendors[i].pos, 3.5f)) draw_actor(a, &a->rigs[a->vendors[i].rig], &st.vendors[i].play, a->vendors[i].pos, a->vendors[i].yaw, 1.0f, model_table, model_count);
     for (unsigned i = 0u; i < a->chickens.count; ++i) {
         const CustomChickenState *bird = &st.chickens[i];
         const float yaw = atan2f(bird->way[0], bird->way[1]) * (180.0f / 3.14159265358979f);
-        draw_actor(a, &a->rigs[a->chickens.rig], &bird->play, bird->at, yaw, model_table, model_count);
+        draw_actor(a, &a->rigs[a->chickens.rig], &bird->play, bird->at, yaw, 1.0f, model_table, model_count);
+    }
+    for (unsigned i = 0u; i < a->crowd_count; ++i)
+        draw_crowd(a, &a->crowds[i], model_table, model_count, frames, alphas, alpha_count);
+    for (unsigned i = 0u; i < a->hopper_count; ++i) {
+        const float alpha = alpha_of(a->hoppers[i].fade, alphas, alpha_count);
+        if (alpha > 0.0f && !custom_stage_camera_near(st.hoppers[i].at, HOPPER_CLEAR))
+            draw_actor(a, &a->rigs[a->hoppers[i].rig], &st.hoppers[i].play, st.hoppers[i].at, st.hoppers[i].yaw, alpha, model_table, model_count);
     }
     draw_gulls(a, model_table, model_count, frames);
 }

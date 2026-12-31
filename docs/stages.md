@@ -577,7 +577,7 @@ slot load starts them over. No host clock or host random number is read.
 | `mirror_y` | the height of the mirror's plane | The mirror pass reflects the camera there. Without it, in the game's own plane. |
 | `projectors` | `model_index`, `origin`, `target_y`, `dist_min`, `dist_max`, `half_size`, `vel_min`, `vel_max`, `init_vel_max`, `step`, `sequences[]` (`[start, count]` into the model's texture records), `lights[]` (up to 2: `{base, amp, period}`) | Moving additive spotlights (`recomp-runtime/custom_stage_lighting.c`, guest work buffer `+0x14000`). Sweeps each beam around Y, steps its sequence every `step` updates, re-aims near the camera yaw when a sequence ends, oscillates its RGBA color, publishes world-space projection rows into `recomp_stage_scenery.projectors`, and draws `model_index` (skipped when `recomp_live_skip_hidden_draw()`). |
 | `props[]` (up to 32) | `kind` (`"swing"`, `"break"` or `"shatter"`), `axis` (`"x"`, `"y"`, `"z"`), `models[]` (up to 4), `pos`, `rot`, `scale`, `rot_order`, `trigger_pos`, `trigger_radius`, `ambient_amp`, `ambient_period`, `phase`, `impulse`, `stiffness`, `damping`, `max_angle`, `fall_angle`, `fall_accel`, `fall_slide`, `walls` (`[first, count, type]`, and the area's `wall_count` on a stage with several areas), `trigger_half`, `fall_drop`, `fade_model`, `mirror`; for `"shatter"` `broken_models[]` (up to 4), `shards` (base64, `custom_stage_props.h`; up to 2,048 in a stage), `shard_life`, `wall_stays`, `sound`, `sound_pos` and `land_sound` (events of `sounds.json`) | Interactive rollback-safe stage props (`recomp-runtime/custom_stage_props.c`, state at `+0x10000` in the slot work buffer). `"swing"` props combine an ambient sine sway with a damped pendulum impulse when a fighter hits, knocks down, or moves closely past `trigger_pos`. `"break"` props topple toward `fall_angle` with `fall_slide` on fighter impact within `trigger_radius` and reset upright when a new round's fight starts. One with `walls` stands on those segments of the area's wall table (axis `"x"`: along `x`, axis `"z"`: along `z`): a fighter knocked into it within `trigger_half` of its middle breaks it, it falls away from them, and its segments get type `0`, which nothing collides with, until it stands again. `fall_drop` is how much lower the floor lies on the side `fall_angle` turns to. Props with the same first segment break together. A `"shatter"` prop breaks when a fighter is knocked into its `walls` within `trigger_radius`, from any side: `broken_models` take the place of `models`, the `shards` fly up from where they start, bounce off the ground once and lie there flat for `shard_life` updates (1,800), and it rocks by `max_angle`. It stays broken for the match, and its walls open unless `wall_stays`. One that rocks can be hit again: each of the first 6 hits throws down some of what still lies on it, and later ones only rock it. What lies on it fades with it. A shard's model has its origin under its middle and its thinnest side up. |
-| `actors` | `rigs[]` (up to 4: `models[]`, `parents[]`, `binds[]`), `clips[]` (up to 32: `frames`, `step`, `bones`, `keys` as base64), `reactions[]` and a vendor's `idle` and `still` (`[clip, updates]`), `vendors[]` (up to 8: `rig`, `prop`, `pos`, `yaw`), `chickens` (`rig`, `prop`, `clips[]`, `homes[]`, `scatter`, `roam`, `walls_of`), `gull_frames[]`, `flocks[]` (up to 4: `count`, `center`, `stretch`, `turn`, `radius`, `height`, `speed`) | People and animals (`recomp-runtime/custom_stage_actors.c`, state at `+0x15000` in the slot work buffer). Vendors idle until their `prop` breaks, and then play reactions at random. Chickens leave the `prop` that breaks, walk, run, peck and rest, keep apart, and turn from walls and fighters. Each gull has an ellipse, a height and a speed of its own. |
+| `actors` | `rigs[]` (up to 8: `models[]`, `parents[]`, `binds[]`), `clips[]` (up to 32: `frames`, `step`, `bones`, `keys` as base64), `reactions[]` and a vendor's `idle` and `still` (`[clip, updates]`), `vendors[]` (up to 8: `rig`, `prop`, `pos`, `yaw`), `chickens` (`rig`, `prop`, `clips[]`, `homes[]`, `scatter`, `roam`, `walls_of`), `gull_frames[]`, `flocks[]` (up to 4: `count`, `center`, `stretch`, `turn`, `radius`, `height`, `speed`), `crowds[]` (up to 16: `rig`, `clips[]`, `clear`, `orbit` as radius and yaw, `spin`, `members[]` of up to 16 `[x, y, z, yaw, phase, fade_model]`), `hoppers[]` (up to 4: `rig`, `clip`, `fade_model`, two `perches[]` with `pos`, `yaw`, `time` and `steps[]` of `[from, to, clip, start, blend, x, y, z, turn, own]`) | People and animals (`recomp-runtime/custom_stage_actors.c`, state at `+0x15000` in the slot work buffer), drawn bone by bone, in a new pose every update. A clip's keys hold the root's place in 1/2048 m and each bone's turn as a quaternion. A crowd's members play its clips in turn from their `phase`; this needs no state. With an `orbit` they walk around their place at `spin` degrees per update. They are left out nearer the camera than `clear`, and from the mirror image. A hopper plays its `clip` until a fighter is within 1 m, then follows the steps of the second perch, and the first one's when both fighters are 1.5 m away. Vendors idle until their `prop` breaks, and then play reactions at random. Chickens leave the `prop` that breaks, walk, run, peck and rest, keep apart, and turn from walls and fighters. Each gull has an ellipse, a height and a speed of its own. |
 | `loose` | `balloons[]` (up to 4 groups: `cart_models[]`, `pos`, `yaw`, `string_model`, `walls`, `sound`, `items[]` of `[model, x, y, z, string]`, `touch`, `pop_sound`, `fall_areas[]`, `lift`, `drift`, `drift_time`, `fade_model`), `coconut_model`, `palms[]` (up to 4: `foot`, `top`, `walls`), `palm_walls_of` | What comes loose (`recomp-runtime/custom_stage_loose.c`, state at `+0x16000`). A fighter knocked into a group's `walls` rocks its cart and cuts some balloons, which fly off. Those of a `touch` group a fighter pops or cuts by touching them. Without `items` a group only sounds. A palm that a fighter is knocked into drops one of its two coconuts, which falls towards who stands near and hits them for 10. |
 | `light_pool[]` | light objects as in `lighting.lights`, plus `ambient` | Lights for rigs. |
 | `light_rigs[]` | `models`, `lights` (four pool indices, `-1` for the stage's light), `flash_lights` (the same during a storm flash) | A placement whose model a rig names is drawn under those four lights (the scene ambient from light 0's), then the stage's are committed back. |
@@ -856,27 +856,32 @@ with flag `64` (`STAGE_MATERIAL_RAIN`).
 **Spectators and animals.** Of the seven converted stages, three populate
 animated rigid-bone characters or animals during a fight (all rigid per-bone
 meshes evaluated via `0x825625a0` / `0x82564770` using `Rx * Ry * Rz` Euler
-angles from `S<CODE>_DAT.BIN`, with no GPU skinning):
+angles from `S<CODE>_DAT.BIN`, with no GPU skinning). They play DOA4's clips at
+run time (`effects.actors`). Clips under 300 frames keep each frame, since a
+monkey's limb turns up to 48 degrees in one, and longer ones every second. Those
+who stand still are left out within 3.5 m of the camera: a replay can start right
+behind one.
 
 - **`CP` (Casino Street):** 30 human spectators across 7 rigs (`Obj 0..104`, 15
   bones each; table `0x82bd01c0`, init `0x825b8258`, behavior→anim `0x825b6040`,
-  animations `SCP_DAT.BIN[2..21]`). The converter bakes all 28 street and casino
-  spectators (`CP[0..27]`, omitting the 2 distant off-street block walkers
-  `CP[28..29]` on `0x82bd0ae0`) into 13 flipbooks (`+108` models, `+6` textures,
-  `+774 KB` header, `+6.34 MB` data), excluded from the mirror pass as in DOA4.
-  Those who stand still are left out within 3.5 m of the camera (`clear`): a replay can start right behind one.
+  animations `SCP_DAT.BIN[2..21]`). `CP[0..27]` are converted, without the 2
+  distant off-street block walkers `CP[28..29]` on `0x82bd0ae0`. As in DOA4 they
+  are not in the mirror image. DOA4 starts a next clip when one ends, by chance
+  from a behavior's few; the conversion plays them in turn. The people by the
+  street do not cheer at a hit (`0x825b6228`).
 - **`RAY` (The Crash Club):** 53 club-goers across 7 rigs (`Obj 0..104`, 15 bones
   each; groups `0x82ecbfe8`, standing tables `0x82bb81c0..0x82bb8410`, walking
   loops `0x8350e8d0`/`0x8350ec70`/`0x8350f110`, anim lists `0x82ecbfb0`, init
-  `0x826884b8`, animations `SRAY_DAT.BIN[2..6]`). All 53 are baked into 7
-  flipbooks (`+82` models, `+1` texture, `+631 KB` header, `+4.85 MB` data): 38
-  standing and 15 walking around the circular galleries via `flipbooks[].spin`.
+  `0x826884b8`, animations `SRAY_DAT.BIN[2..6]`): 38 standing and 15 walking
+  around the circular galleries (`spin`). DOA4 blends a standing one back to the
+  start of the same clip every 300 to 599 updates (`0x826880d8`); here it loops.
 - **`TS2` (Temple Hall):** 20 Japanese macaques sharing one 16-bone rig
-  (`Obj 0..15`, `tex 105`; 16 perched `0x82f3cb30..0x82f3cfe0` and 4 ledge
-  monkeys `0x82f3d030..0x82f3dfc0`, static ctors `0x82b37f00..0x82b3cc00`,
-  animations `STS2_DAT.BIN[3..47]`). All 20 are baked into 6 flipbooks (`+66`
-  models, `+1` texture, `+500 KB` header, `+3.52 MB` data) at their primary
-  perches.
+  (`Obj 0..15`, `tex 105`; animations `STS2_DAT.BIN[3..42]`). The 16 at
+  `0x82f3cb30..0x82f3cfe0` stay on their perch and play one clip over and over,
+  a frame per update (`0x8270e3d0`, `0x82546f48`). The other 4 (`0x82f3d2b0`,
+  `0x82f3d740`, `0x82f3ddb0`, `0x82f3e420`) jump down behind the ledge when a
+  fighter comes within 1 m and climb back when both are 1.5 m away
+  (`0x8270ec20`; the steps of the way at `0x8270ee98`): `effects.actors.hoppers`.
 - **`POL`, `NY`, `KYR`, `AQU`:** None during a fight. All four `STAGE_*.TP` files
   have 0 multi-node `Hie` actor trees; `POL` (`0x82667c78`) draws 5 static
   objects and gates extra actors on `g_83023088 == 1` (Story cutscene); `KYR`

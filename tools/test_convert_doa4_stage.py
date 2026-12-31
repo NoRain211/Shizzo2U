@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 import struct
 import sys
@@ -621,7 +622,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         matrix = conv._euler_xyz_mat4(*angles)
         clip = conv._actor_clip(struct.pack(">2I", 2, 24) + struct.pack(">6f", 0.5, 1.0, -0.25, *angles) * 2, 1)
         keys = struct.unpack("<14h", base64.b64decode(clip["keys"]))
-        self.assertEqual(keys[:3], (4096, 8192, -2048))
+        self.assertEqual(keys[:3], (1024, 2048, -512))
         for turn in (conv._quaternion(matrix), [v / 32767 for v in keys[3:7]]):
             for got, want in zip(rows(*turn), (*matrix[0:3], *matrix[4:7], *matrix[8:11])):
                 self.assertAlmostEqual(got, want, places=3)
@@ -821,36 +822,43 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(m_pic["thumbnail_16x9"], "thumb_16x9.png")
         self.assertEqual(set(conv.DOA4_STAGE_THUMBNAILS), {"RAY", "CP", "NY", "AQU", "MK"})
 
-    def test_spectator_bone_fk_and_flipbooks(self) -> None:
+    def test_spectators_and_monkeys_are_actors(self) -> None:
         # Two-bone rigid chain: root at y=1.0 rotated +90 deg around Y, child offset (0, 0.5, 1.0) unrotated.
         tree = [(0, -1, (0.0, 0.0, 0.0)), (1, 0, (0.0, 0.5, 1.0))]
-        frame = (0.0, 1.0, 0.0, 0.0, math.pi / 2, 0.0, 0.0, 0.0, 0.0)
-        mats = conv._eval_actor_bones(tree, frame)
+        mats = conv._eval_actor_bones(tree, (0.0, 1.0, 0.0, 0.0, math.pi / 2, 0.0, 0.0, 0.0, 0.0))
         # Child origin (0, 0.5, 1.0) rotated +90 around Y in row-vector D3D lands at (+1.0, 1.5, 0.0).
-        self.assertAlmostEqual(mats[1][12], 1.0, places=5)
-        self.assertAlmostEqual(mats[1][13], 1.5, places=5)
-        self.assertAlmostEqual(mats[1][14], 0.0, places=5)
+        for got, want in zip(mats[1][12:15], (1.0, 1.5, 0.0)):
+            self.assertAlmostEqual(got, want, places=5)
 
-        # Orbit offset places actor at (+10, 0, 0) rotated 180 deg around Y so +spin walks forward along -Z.
-        orbit_mats = conv._eval_actor_bones(tree, (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), orbit=(10.0, 180.0, 0.1))
-        self.assertAlmostEqual(orbit_mats[1][12], 10.0, places=5)
-        self.assertAlmostEqual(orbit_mats[1][13], 0.5, places=5)
-        self.assertAlmostEqual(orbit_mats[1][14], -1.0, places=5)
-
-        # Manifest emits spectator flipbooks with per-instance rot, spin, mirror=False, and excludes frames from models.
-        specs = [
-            {"frames": [1, 2], "period": 60, "spin": (0.0, 0.0, 0.0), "instances": ((8.95, 0.1, 0.0, -90.0),), "mirror": False},
-            {"frames": [3, 4], "period": 61, "spin": (0.0, -0.12, 0.0), "instances": ((0.0, -0.24, 0.0, 36.0),), "mirror": False},
-        ]
-        shapes = [{(-4.0, 0.0, 0.0), (4.0, 3.0, 0.0)}] + [{(-0.3, 0.0, -0.3), (0.3, 1.7, 0.3)}] * 4
-        manifest = conv.build_manifest("RAY", None, shapes, spectators=specs)
-        self.assertEqual(manifest["models"], [{"model_index": 0}])
-        books = manifest["effects"]["flipbooks"]
-        self.assertEqual(len(books), 2)
-        self.assertEqual(books[0]["frames"], [1, 2])
-        self.assertEqual(books[0]["mirror"], False)
-        self.assertEqual(books[0]["instances"][0]["rot"], [0.0, -90.0, 0.0])
-        self.assertEqual(books[1]["spin"], [0.0, -0.12, 0.0])
+        frames = {2: 380, 3: 480, 4: 510, 5: 724, 6: 681, 8: 620, 9: 780, 11: 600, 17: 535}  # the longest of them
+        for code, people in (("CP", 28), ("RAY", 53), ("TS2", 20)):
+            entries = range(20)
+            blobs = [struct.pack(">2I", frames.get(entry, 220), 36) + bytes(36 * frames.get(entry, 220)) for entry in entries]
+            offsets = [80 + sum(map(len, blobs[:entry])) for entry in entries]
+            dat = struct.pack(">20I", *offsets) + b"".join(blobs)
+            roots = conv._spectator_roots(code)
+            trees = {root: [(root, -1, (0.0, 0.0, 0.0)), (root + 1, root, (0.0, 0.5, 0.0))] for root in roots}
+            movers = {conv._ACTOR_MODELS - obj: [obj + 1] for root in roots for obj in (root, root + 1)}
+            shapes = [{(-4.0, 0.0, 0.0), (4.0, 3.0, 0.0)}] + [{(0.0, 0.0, 0.0)}] * (max(roots) + 2)
+            with mock.patch.object(conv, "_ts2_scripts", return_value=([], [], [])), \
+                    mock.patch.object(conv, "_rain", return_value={}), mock.patch.object(conv, "_projectors", return_value={}), \
+                    mock.patch.object(conv, "_traffic", return_value={}), mock.patch.object(conv, "FLIPBOOKS", {}):
+                stage = conv.build_manifest(code, None, shapes, movers, actors=conv._spectators(code, movers, trees, dat))
+            self.assertFalse({model["model_index"] for model in stage["models"]} & {i for own in movers.values() for i in own})
+            actors = json.loads(json.dumps(stage["effects"]["actors"]))
+            self.assertEqual(sum(len(crowd["members"]) for crowd in actors["crowds"]) + len(actors["hoppers"]), people)
+            self.assertEqual(set(actors), {"rigs", "clips", "crowds", "hoppers"})
+            # custom_stage_actors.h: CUSTOM_ACTOR_RIG_MAX, CUSTOM_CROWD_MAX, CUSTOM_CROWD_MEMBER_MAX, CUSTOM_ACTOR_KEY_VALUES
+            self.assertLessEqual(len(actors["rigs"]), 8)
+            self.assertLessEqual(len(actors["crowds"]), 16)
+            self.assertLessEqual(max(len(crowd["members"]) for crowd in actors["crowds"]), 16)
+            bones = 16 if code == "TS2" else 15
+            keys = sum(len(base64.b64decode(clip["keys"])) // 2 // 11 * (3 + 4 * bones) for clip in actors["clips"])
+            self.assertLessEqual(keys, 0x28000)
+            for crowd in actors["crowds"]:
+                self.assertTrue(("spin" in crowd) != ("clear" in crowd))
+                self.assertLess(max(crowd["clips"]), len(actors["clips"]))
+                self.assertNotIn("joints", crowd)
 
     def test_only_the_dimmed_texture_gets_darker_colors(self):
         vb = b"".join(struct.pack("<3f4B4f", i, 0, 0, 200, 100, 40, 255, 0, 0, 0, 0) for i in range(6))

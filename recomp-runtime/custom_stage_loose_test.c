@@ -17,6 +17,8 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t guest_ram[0x01000000u];
 static unsigned drawn, hurt, hurt_side;
+static float drawn_at[3], drawn_alpha;
+static bool skip_hidden_draw;
 static bool knocked, hits_wall, stall_broken;
 static char last_sound[24];
 
@@ -38,6 +40,7 @@ void custom_stage_hurt(uint32_t side, uint32_t reaction, uint32_t damage)
     hurt_side = side;
     hurt += damage;
 }
+bool recomp_live_skip_hidden_draw(void) { return skip_hidden_draw; }
 float custom_stage_floor_y(float x, float z) { (void)x; (void)z; return 1.0f; }
 bool custom_stage_prop_broken(uint32_t slot, unsigned prop) { (void)slot; (void)prop; return stall_broken; }
 bool custom_stage_fighter_knocked(uint32_t side) { return side == 0u && knocked; }
@@ -57,7 +60,9 @@ void custom_props_rock(float part, float rx, float rz, const float foot[2], floa
 void custom_stage_draw_model_at(uint32_t model_table, uint32_t model_count, uint32_t index, const float pos[3],
     const float basis[9], float alpha)
 {
-    (void)model_table; (void)model_count; (void)index; (void)pos; (void)basis; (void)alpha;
+    (void)model_table; (void)model_count; (void)index; (void)basis;
+    memcpy(drawn_at, pos, sizeof drawn_at);
+    drawn_alpha = alpha;
     ++drawn;
 }
 
@@ -213,7 +218,7 @@ static int test_vendors(void)
         for (unsigned k = 0u; k < 4u; ++k) {
             const float part = k == 3u ? 1.0f : (float)k * 4.0f / 9.0f, half = part * 0.785398163f;
             int16_t *at = actors.keys + actors.key_values;
-            at[1] = (int16_t)(part * 8192.0f);
+            at[1] = (int16_t)(part * 2048.0f);
             at[4] = (int16_t)(sinf(half) * 32767.0f);
             at[6] = (int16_t)(cosf(half) * 32767.0f);
             at[10] = 32767;
@@ -234,23 +239,91 @@ static int test_vendors(void)
     custom_actor_pose(&actors, 0u, 9.0f, &pose);
     custom_actor_bones(&actors.rigs[0], &pose, rows, places);
     CHECK(fabsf(places[1][0]) < 0.001f && fabsf(places[1][1] - 1.0f) < 0.001f && fabsf(places[1][2] + 1.0f) < 0.001f);
-    const CustomActorPlay play = {0u, 0u, 8u, 0u, 2u};
+    const CustomActorPlay play = {0u, 0u, 8u, 0u, 2u, 0u};
     CHECK(custom_actor_frame(&actors.clips[0], &play) == 1u);
 
     fresh_guest();
     drawn = 0u;
     custom_stage_actors_reset(&actors, STAGE, 0u);
     CustomActorsState st;
-    for (unsigned i = 0u; i < 100u; ++i) custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, false);
+    for (unsigned i = 0u; i < 100u; ++i) custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, NULL, 0u, false);
     memcpy(&st, guest_ram + WORK + CUSTOM_ACTOR_WORK_OFFSET, sizeof st);
     CHECK(drawn == 200u && st.vendors[0].play.clip != 1u);
     stall_broken = true;
-    for (unsigned i = 0u; i < 40u; ++i) custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, false);
+    for (unsigned i = 0u; i < 40u; ++i) custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, NULL, 0u, false);
     memcpy(&st, guest_ram + WORK + CUSTOM_ACTOR_WORK_OFFSET, sizeof st);
     CHECK(st.vendors[0].play.clip == 1u);
-    for (unsigned i = 0u; i < 20u; ++i) custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, false);
+    for (unsigned i = 0u; i < 20u; ++i) custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, NULL, 0u, false);
     memcpy(&st, guest_ram + WORK + CUSTOM_ACTOR_WORK_OFFSET, sizeof st);
     CHECK(st.vendors[0].play.clip != 1u);
+    return 0;
+}
+
+static int test_crowds_and_hoppers(void)
+{
+    /* Clip 0: 4 frames at rest; clip 1: 6 frames in which the body goes 2 m along z. */
+    fresh_guest();
+    memset(&actors, 0, sizeof actors);
+    actors.rig_count = 1u;
+    actors.rigs[0] = (CustomActorRig){.parents = {-1}, .bone_count = 1u};
+    actors.clip_count = 2u;
+    actors.clips[0] = (CustomActorClip){4u, 3u, 0u, 1u};
+    actors.clips[1] = (CustomActorClip){6u, 5u, 14u, 1u};
+    actors.key_values = 28u;
+    for (unsigned k = 0u; k < 4u; ++k) actors.keys[k * 7u + 6u] = 32767;
+    actors.keys[23] = 2 * 2048;
+    actors.crowd_count = 1u;
+    CustomCrowd *c = &actors.crowds[0];
+    *c = (CustomCrowd){.clips = {0u, 1u}, .clip_count = 2u, .count = 1u, .members = {{{1.0f, 0.0f, 0.0f}, 90.0f, 3u, 0}}};
+    CHECK(custom_actors_valid(&actors, 0u));
+    c->clips[1] = 2u;
+    CHECK(!custom_actors_valid(&actors, 0u));
+    c->clips[1] = 1u;
+    unsigned frame;
+    CHECK(custom_crowd_frame(&actors, c, &c->members[0], 0u, &frame) == 0u && frame == 3u);
+    CHECK(custom_crowd_frame(&actors, c, &c->members[0], 6u, &frame) == 1u && frame == 5u);
+    CHECK(custom_crowd_frame(&actors, c, &c->members[0], 7u, &frame) == 0u && frame == 0u);
+    /* A quarter turned, the body goes along x. */
+    const float half = 0.5f;
+    custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 6u, &half, 1u, false);
+    CHECK(fabsf(drawn_at[0] - 3.0f) < 0.001f && fabsf(drawn_at[1] - 1.0f) < 0.001f && drawn_alpha == 0.5f);
+    /* On an orbit of 2 m, 10 updates of 9 degrees on. */
+    c->orbit[0] = 2.0f;
+    c->spin = 9.0f;
+    c->members[0] = (CustomCrowdMember){.phase = 0u, .fade = -1};
+    custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 10u, NULL, 0u, false);
+    CHECK(fabsf(drawn_at[0]) < 0.001f && fabsf(drawn_at[2] + 2.0f) < 0.001f);
+    drawn = 0u;
+    skip_hidden_draw = true;
+    custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 10u, NULL, 0u, false);
+    skip_hidden_draw = false;
+    CHECK(drawn == 0u);
+
+    /* The clip of the hop carries the body 2 m off; a turn about it, and a move at the end, bring it to the other perch. */
+    actors.crowd_count = 0u;
+    actors.hopper_count = 1u;
+    CustomHopper *h = &actors.hoppers[0];
+    *h = (CustomHopper){.fade = -1, .perches = {{.time = 3u}, {.pos = {2.0f, 0.0f, 2.0f}, .time = 9u, .step_count = 3u, .steps = {
+        {.from = 0u, .to = 0u, .clip = 1}, {.from = 5u, .to = 5u, .clip = -1, .own = true, .turn = 90.0f},
+        {.from = 6u, .to = 7u, .clip = -1, .move = {0.0f, 0.25f, 0.0f}}}}}};
+    CHECK(custom_actors_valid(&actors, 0u));
+    h->perches[1].steps[0].clip = 2;
+    CHECK(!custom_actors_valid(&actors, 0u));
+    h->perches[1].steps[0].clip = 1;
+    CustomHopperState st = {0};
+    const float gone[2][3] = {{9.0f, 0.0f, 9.0f}, {9.0f, 0.0f, 9.0f}}, by[2][3] = {{0.5f, 0.0f, 0.0f}, {9.0f, 0.0f, 9.0f}};
+    for (unsigned i = 0u; i < 20u; ++i) custom_hopper_step(&actors, h, &st, gone);
+    CHECK(!st.hops && st.perch == 0u);
+    for (unsigned i = 0u; i < 6u; ++i) custom_hopper_step(&actors, h, &st, by);
+    CHECK(st.hops && st.play.clip == 1u && fabsf(st.at[0] + 2.0f) < 0.001f && fabsf(st.at[2] - 2.0f) < 0.001f);
+    for (unsigned i = 0u; i < 2u; ++i) custom_hopper_step(&actors, h, &st, by);
+    CHECK(fabsf(st.at[1] - 0.5f) < 0.001f);
+    custom_hopper_step(&actors, h, &st, by);
+    CHECK(!st.hops && st.perch == 1u && st.at[0] == 2.0f && st.yaw == 0.0f);
+    for (unsigned i = 0u; i < 20u; ++i) custom_hopper_step(&actors, h, &st, by); /* they still stand by its home */
+    CHECK(st.perch == 1u);
+    for (unsigned i = 0u; i < 20u; ++i) custom_hopper_step(&actors, h, &st, gone);
+    CHECK(st.perch == 0u);
     return 0;
 }
 
@@ -276,7 +349,7 @@ static int test_chickens_and_gulls(void)
     CustomActorsState st;
     for (unsigned n = 0u; n < 6000u; ++n) {
         stall_broken = n >= 100u;
-        custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, false);
+        custom_stage_actors_update_and_draw(&actors, STAGE, 0u, 0u, 0u, 0u, NULL, 0u, false);
         memcpy(&st, guest_ram + WORK + CUSTOM_ACTOR_WORK_OFFSET, sizeof st);
         for (unsigned i = 0u; i < 8u; ++i) {
             if (n == 99u) CHECK(st.chickens[i].at[0] == c->homes[i][0] && st.chickens[i].act == CUSTOM_CHICKEN_SITS);
@@ -305,7 +378,7 @@ static int test_chickens_and_gulls(void)
 
 int main(void)
 {
-    if (test_balloons() || test_coconuts() || test_vendors() || test_chickens_and_gulls()) return 1;
+    if (test_balloons() || test_coconuts() || test_vendors() || test_crowds_and_hoppers() || test_chickens_and_gulls()) return 1;
     puts("custom stage loose and actors: ok");
     return 0;
 }
