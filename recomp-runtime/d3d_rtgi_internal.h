@@ -161,7 +161,6 @@ struct RtgiTopology {
 struct RtgiMesh {
     std::vector<Float3> positions, normals, tints;
     std::vector<Float2> uvs;
-    std::vector<uint32_t> indices;  // from its own first vertex
     bool alphaTest = false, colorMaterial = false;
     uint32_t alphaSlice = 0, colorSlice = 0;  // where its textures were last cached
     UINT64 used = 0;  // the trace it was last seen in
