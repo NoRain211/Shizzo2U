@@ -538,16 +538,25 @@ static void custom_stage_area_shift(void)
     kernel_return_caller_cleanup(0xffu);
 }
 
-/* stage_area_allows_fall (0x101d60, cdecl (stage id, area), bool). */
+/* stage_area_allows_fall (0x101d60, cdecl (stage id, area), bool).
+   ledge_fall_follow_check (0x1027b0) skips its single-slot slope follow-jump when DL (the stage id)
+   is 0, which retail uses for Aerial Gardens (stage 0, the only dual-slot stage with stairs).
+   On a paired custom stage's pass-through area (such as Seaside Market's stairs or awning), clear DL
+   for that caller so the follower waits on the upper edge until the lower area binds instead of
+   jumping early toward the pass-through floor's height and overshooting. */
 static void custom_stage_allows_fall(void)
 {
+    enum { FOLLOW_CHECK_RETURN = 0x00102816u };
     const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
     if (s == NULL) {
         sub_00101D60();
         return;
     }
     const uint8_t area = (uint8_t)kernel_arg(2u);
-    kernel_return_caller_cleanup(area < s->area_count && s->areas[area].allow_fall ? 1u : 0u);
+    const uint32_t allows = area < s->area_count && s->areas[area].allow_fall ? 1u : 0u;
+    if (allows != 0u && s->partner_id != 0u && kernel_arg(0u) == FOLLOW_CHECK_RETURN)
+        recomp_runtime.registers.edx &= ~0xffu;
+    kernel_return_caller_cleanup(allows);
 }
 
 /* 0x101b80 (cdecl (stage id, collision area), bool): whether a hit on a danger

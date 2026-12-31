@@ -1807,11 +1807,14 @@ DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     # The street and the beach below it are two stages. A fall enters the beach's area 2 or 3 in the other slot
     # (doa4_collision.AREAS), without a shift: both have the same coordinates.
     "MK": {"name": "DOA4 Seaside Market", "shadow": 0.65, "partner": "doa4-mk2", "transitions": [
-        {"from_area": 1, "mode_override": 2}, {"from_area": 3, "swap_slot": 1, "land": [9.0, 33.0, -17.0, -16.0]},
+        {"from_area": 1, "mode_override": 2}, {"from_area": 3, "swap_slot": 1},
         # DOA2U's bodies roll past the stairs' side walls, which would land them behind the beach's.
-        {"from_area": 2, "swap_slot": 1, "land": [-8.5, 3.0, -27.0, -23.0]}]},
+        # Normal stairs drops already cross zone 7 south of z=-21.5 (inside the beach north wall).
+        {"from_area": 2, "swap_slot": 1, "land": [-8.5, 3.0, -27.0, -21.5]}]},
     "MK2": {"name": "DOA4 Seaside Market Beach", "shadow": 0.65, "lower": True,
-            "transitions": [{"from_area": 4, "mode_override": 2}]},
+            # Landing strip south of the beach north wall (-20.83) and protruding pillar (-23.41), north of the loungers (-27.8).
+            # Used by bounce_update's single-arc awning bounce and by railing ledge throws (mode_override 0).
+            "transitions": [{"from_area": 4, "mode_override": 0, "land": [9.5, 29.5, -26.2, -26.0]}]},
 }
 
 # DOA4 Stage Select thumbnails in spr.afs (spStgN.xpr 4:3, spStgW.xpr 16:9).

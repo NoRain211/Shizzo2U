@@ -873,7 +873,10 @@ static void test_partners(const char *root)
     static const char STREET[] =
         "{\"partner\": \"%s\", \"starts\": [{}, {\"x\": 3, \"z\": -4.5, \"yaw\": 49152, \"distance\": 1.5}], \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
         " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1,"
-        " \"next\": [{\"to\": 3, \"min_x\": 4}, {\"to\": 2, \"max_z\": -13}, {\"to\": 1}]}]}";
+        " \"next\": [{\"to\": 3, \"min_x\": 4}, {\"to\": 2, \"max_z\": -13}, {\"to\": 1}]},"
+        " {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+        " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1,"
+        " \"allow_fall\": true}]}";
     static const char SHORE[] =
         "{\"lower\": true, \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
         " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
@@ -911,6 +914,17 @@ static void test_partners(const char *root)
     }
     *u8(0x0087cfa4u) = 1u;
     CHECK(call(0x001441b0u, 0u, 0u) == 0x41b0u);
+
+    /* Paired pass-through areas clear DL for ledge_fall_follow_check (0x102816) so the follower waits for the
+       lower stage/area instead of jumping early toward the pass-through floor. */
+    recomp_runtime.registers.edx = 0x12340042u;
+    call_return = 0x00102816u;
+    CHECK(call(0x00101d60u, 66u, 1u) == 1u && recomp_runtime.registers.edx == 0x12340000u);
+    recomp_runtime.registers.edx = 0x12340042u;
+    CHECK(call(0x00101d60u, 66u, 0u) == 0u && recomp_runtime.registers.edx == 0x12340042u); /* non-pass-through */
+    CHECK(call(0x00101d60u, 67u, 1u) == 1u && recomp_runtime.registers.edx == 0x12340042u); /* unpaired */
+    call_return = 0x00123456u;
+    CHECK(call(0x00101d60u, 66u, 1u) == 1u && recomp_runtime.registers.edx == 0x12340042u); /* other caller */
 
     /* Fights start where the stage says. */
     CHECK(call(0x000c3db0u, 68u, 0u) == 0x3db0u && call(0x000c3db0u, 1u, 0u) == 0x3db0u);

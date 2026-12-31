@@ -105,6 +105,13 @@ class TestDoa4Collision(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not fit"):
             collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), _level(0)._replace(height_scale=8192.0))
 
+    def test_seaside_market_awning_covers_north_railing(self) -> None:
+        awning = collision.AREAS["MK2"][3]
+        self.assertTrue(awning.allow_fall)
+        self.assertGreater(awning.bounce_damage, 0)
+        # Railing #49 sits at z=-9.65; the awning grid must extend north of it.
+        self.assertGreaterEqual(awning.box[3], -9)
+
 
 if __name__ == "__main__":
     unittest.main()

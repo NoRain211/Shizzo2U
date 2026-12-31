@@ -55,7 +55,7 @@ static Region regions[] = {
     {0x00300000u, 0x100u, NULL},  /* model pointers */
     {0x00500000u, 0x400u, NULL},  /* a cloth's models, their buffers and vertices */
     {0x0087ae30u, 0x128u, NULL},  /* the fighters' state */
-    {0x008a9740u, 0x1a0u, NULL},  /* the fighters' flight */
+    {0x008a9740u, 0x1c0u, NULL},  /* the fighters' flight and landing targets */
     {0x008a61ccu, 40u, NULL},     /* the damage dealt */
     {0x00df3a90u, 2u, NULL},      /* hit kinds */
     {0x00df3de0u, 2u, NULL},      /* and their damage */
@@ -67,9 +67,10 @@ static Region regions[] = {
     {0x00877cb4u, 1u, NULL},      /* KO kind */
     {0x0087ae07u, 1u, NULL},      /* KO cause */
     {0x008a5768u, 4u, NULL},      /* the fight's random state */
-    {0x0087d570u, 1u, NULL},      /* area */
+    {0x0087d570u, 2u, NULL},      /* area and previous area */
     {0x0087d225u, 1u, NULL},      /* fall state */
     {0x00df3bc4u, 1u, NULL},      /* and whose */
+    {0x006473dcu, 8u, NULL},      /* fall camera default script end */
     {0x00e0d690u, 0x28u, NULL},   /* g_stage_ground */
 };
 enum { REGION_COUNT = sizeof regions / sizeof regions[0] };
@@ -90,6 +91,8 @@ static void put_f32(uint32_t address, float value) { memcpy(recomp_memory(addres
 typedef struct Call { uint32_t address, ecx, edx, arg; } Call;
 static Call calls[256];
 static unsigned call_count;
+static bool rebind_ground_enabled;
+static float rebind_ground_base_y;
 void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, const char *member, int line)
 {
     (void)saved_esp;
@@ -108,6 +111,7 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         memcpy(recomp_memory(state + 0x32u, 2u), &move, 2u);
         *recomp_memory(state + 0x37u, 1u) = move == 0x27cu ? 7u : 9u;
     }
+    if (guest_address == 0x00144f70u && rebind_ground_enabled) put_f32(0x00e0d690u + 8u, rebind_ground_base_y);
     if (guest_address == 0x002836c0u) recomp_runtime.registers.eax = 0xffff4000u;
 }
 
@@ -1028,6 +1032,83 @@ static void test_bounce(CustomStage *stages)
     *recomp_memory(0x0087d225u, 1u) = 1u;
     custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
     CHECK(get_f32(0x008a98d4u) > 0.0f);
+
+    /* Two-area awning-to-beach bounce: rebinds directly into the lower area and launches one continuous arc into
+       its landing strip, even from an oblique incoming knockback and slow downward speed. */
+    const uint32_t side0 = 0x0087ae30u;
+    *recomp_memory(0x0087d225u, 1u) = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    s->area_count = 5u;
+    memset(s->areas, 0, sizeof s->areas);
+    s->areas[3].allow_fall = true;
+    s->areas[3].bounce_damage = 20u;
+    s->areas[3].next_count = 1u;
+    s->areas[3].next[0].to = 4u;
+    s->areas[4].allow_fall = false;
+    s->transition_count = 1u;
+    memset(&s->transitions[0], 0, sizeof s->transitions[0]);
+    s->transitions[0].from_area = 4u;
+    s->transitions[0].land[0] = 9.5f;
+    s->transitions[0].land[1] = 29.5f;
+    s->transitions[0].land[2] = -26.2f;
+    s->transitions[0].land[3] = -26.0f;
+    rebind_ground_enabled = true;
+    rebind_ground_base_y = -16.9f; /* beach floor at world y = -15.9 */
+
+    stand(0u, 17.5f, -9.5f, 0u, 240u); /* attacker still on the street */
+    put_f32(side0 + 8u, -3.8f);
+    *recomp_memory(side0 + 0x54u, 1u) = 0u;
+    put_f32(0x008a97e8u, 0.0f); put_f32(0x008a9774u, 0.0f); put_f32(0x008a98d0u, 0.0f);
+    stand(1u, 17.5f, -12.0f, 9u, 240u); /* victim falling onto awning at y=-6.67 with oblique +X drift */
+    put_f32(side1 + 8u, -6.665f);
+    *recomp_memory(side1 + 0x54u, 1u) = 1u;
+    put_f32(0x00e0d690u + 8u, -7.67f); /* awning floor at world y = -6.67 */
+    put_f32(0x008a97ecu, 0.2f);        /* oblique +X */
+    put_f32(0x008a9778u, -0.02f);
+    put_f32(0x008a98d4u, -0.002f);     /* slow downward vy caught by gravity margin */
+    put_f32(0x008a9838u, 0.006f);
+    *recomp_memory(0x0087d570u, 1u) = 3u;
+    *recomp_memory(0x0087d571u, 1u) = 0u;
+    *recomp_memory(0x006473dcu, 1u) = 2u;
+    put_f32(0x006473e0u, -1000.0f);
+    *recomp_memory(0x0087d225u, 1u) = 1u;
+    *recomp_memory(0x00df3bc4u, 1u) = 1u;
+    call_count = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(*recomp_memory(0x0087d570u, 1u) == 4u && *recomp_memory(0x0087d571u, 1u) == 3u);
+    CHECK(count_calls(0x00144f70u) == 1u && count_calls(0x000fe450u) == 1u);
+    CHECK(*recomp_memory(0x006473dcu, 1u) == 0u && NEAR(get_f32(0x006473e0u), 0.0f));
+    CHECK(NEAR(get_f32(0x008a9838u), 0.006f) && NEAR(get_f32(0x008a9868u), 0.006f));
+    CHECK(get_f32(0x008a98d4u) > 0.1f && get_f32(0x008a9778u) < -0.1f);
+    /* Attacker on street was untouched; victim landing target was updated inside land[]. */
+    CHECK(NEAR(get_f32(0x008a98d0u), 0.0f) && NEAR(get_f32(0x008a9774u), 0.0f));
+    CHECK(get_f32(0x008a98ecu) >= 9.5f && get_f32(0x008a98ecu) <= 29.5f);
+    CHECK(NEAR(get_f32(0x008a98f0u), -15.9f) && NEAR(get_f32(0x008a98f4u), -26.0f));
+    /* Step DOA2U's drag-free stage-fall integrator (0xf6a20): must land squarely at FLIGHT_LANDING. */
+    float px = 17.5f, py = -6.665f, pz = -12.0f;
+    float pvx = get_f32(0x008a97ecu), pvy = get_f32(0x008a98d4u), pvz = get_f32(0x008a9778u);
+    for (unsigned step = 0u; step < 120u && py > -15.9f; ++step) {
+        px += pvx; py += pvy; pz += pvz;
+        pvy -= 0.006f;
+    }
+    CHECK(py <= -15.9f && fabsf(px - get_f32(0x008a98ecu)) < 0.25f && fabsf(pz - (-26.0f)) < 0.25f);
+
+    /* When both fighters fall together onto the awning, both are aimed onto open beach sand. */
+    *recomp_memory(0x0087d225u, 1u) = 0u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    stand(0u, 17.5f, -11.0f, 9u, 240u);
+    put_f32(side0 + 8u, -6.6f);
+    *recomp_memory(side0 + 0x54u, 1u) = 1u;
+    stand(1u, 17.5f, -12.0f, 9u, 240u);
+    put_f32(side1 + 8u, -6.7f);
+    *recomp_memory(side1 + 0x54u, 1u) = 1u;
+    put_f32(0x00e0d690u + 8u, -7.67f);
+    put_f32(0x008a98d4u, -0.2f);
+    *recomp_memory(0x0087d570u, 1u) = 3u;
+    *recomp_memory(0x0087d225u, 1u) = 1u;
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(get_f32(0x008a98d0u) > 0.1f && NEAR(get_f32(0x008a98e4u), -24.5f));
+    rebind_ground_enabled = false;
 }
 
 int main(void)

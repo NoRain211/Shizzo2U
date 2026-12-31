@@ -1042,9 +1042,10 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
 holds both, so no fall shifts anything (`0x82c2a3e0`).
 - Four levels: the street (area 0), the stairs below the open ledge (area 1), the
   beach (area 2, 4, 5) and the awning under the three railings (area 3): `converted`.
-  A fighter knocked over the ledge tumbles down the stairs to the beach; one knocked over a
-  railing falls on the awning, bounces off it (`0x824ea228`: up 1.1 m, 3 m on, 20 damage) and
-  falls on. A ledge throw (wall types `0x16` and `0x21`) takes both down. The fight goes on there, and so does the next round.
+  A fighter knocked over the ledge tumbles down the stairs to the beach (the follower waits on the street until the
+  beach binds); one knocked over a railing falls onto the awning, rebinds directly to the beach, and bounces off in
+  one continuous arc onto open sand (`0x824ea228`, 20 non-lethal damage) without a second awning landing. A ledge
+  throw (wall types `0x16` and `0x21`) takes both down. The fight goes on there, and so does the next round.
   DOA4's next areas are at `0x82633148` and `0x82661028`, its walls' types as in
   `tools/doa4_collision.py`.
 - The stairs' floor goes on beside the stairs and past their end, down to where the fall goes on: DOA2U's

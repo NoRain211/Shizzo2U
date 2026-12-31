@@ -261,7 +261,7 @@ def _has_doa4_costumes(root):
 
 
 DOA4_STAGES_RECEIPT = ".doa4-stages.json"  # beside the stages' folder, so a player who deletes that stays without them
-DOA4_STAGES_LAYOUT = 3  # raise it when convert_doa4_stage.py makes something new of the disc
+DOA4_STAGES_LAYOUT = 4  # raise it when convert_doa4_stage.py makes something new of the disc
 
 
 def _doa4_stages_available(root):

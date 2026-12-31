@@ -51,8 +51,8 @@ _BEACH_NEXT = ({"to": 4},)
 # The palms are 0x82f4e850.
 _BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),), next=_BEACH_NEXT, lift=0.08, poles=(
     (22.573, -26.425, 0.25), (10.324, -26.441, 0.25), (-0.15, -26.88, 0.25), (-9.55, -27.961, 0.25)))
-# The awning has no zone in DOA4, whose fighters bounce on from it, past its edge.
-_AWNING = Level(1, 4, 2, 0, (6, 36, -21, -10), 1024.0, allow_fall=True, bounce_damage=20, zones={0: 7}, next=_BEACH_NEXT,
+# The awning has no zone in DOA4, whose fighters bounce on from it, past its edge. North bound -9 covers railing #49 (z=-9.65).
+_AWNING = Level(1, 4, 2, 0, (6, 36, -21, -9), 1024.0, allow_fall=True, bounce_damage=20, zones={0: 7}, next=_BEACH_NEXT,
                 downhill=(0.0, -1.0))
 AREAS: Dict[str, Tuple[Level, ...]] = {
     "MK": (

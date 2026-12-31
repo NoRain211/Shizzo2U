@@ -59,7 +59,8 @@ enum {
     SIDE_EVENT = 0x3du,             /* u8: 1 in the live frames of a strike or a hold */
     SIDE_REACTION_KIND = 0x49u,     /* u8: 0 hit from the front, 1 from the back */
     SIDE_FLIGHT = 0x4au,            /* u8: 1 to launch, 2 rising, 3 falling, 4 landed */
-    /* A launched fighter's flight, a float a side (0xf5f10 moves by it). */
+    SIDE_FALL_FLAG = 0x54u,         /* u8: 1 while falling to another stage area (0x87ae84) */
+    /* A launched fighter's flight, a float a side (0xf5f10 / 0xf6a20 move by it). */
     FLIGHT_DRAG = 0x008a9740u,
     FLIGHT_Z = 0x008a9774u,
     FLIGHT_X = 0x008a97e8u,
@@ -69,6 +70,7 @@ enum {
     FLIGHT_BRAKE_Z = 0x008a9840u,
     FLIGHT_GRAVITY_FALLING = 0x008a9864u,
     FLIGHT_Y = 0x008a98d0u,
+    FLIGHT_LANDING = 0x008a98dcu,   /* vec4 a side: predicted landing target read by 0x1027b0 and 0xf39e0 */
     HIT_KIND = 0x00df3a90u,         /* u8 a side, g_fighter_hit_kind: 5 takes the damage at HIT_KIND_DAMAGE */
     HIT_KIND_DAMAGE = 0x00df3de0u,  /* u8 a side */
     INFO_DAMAGE = 0x008a61ccu,      /* u16, g_fighter_info_damage: what a side has dealt */
@@ -80,10 +82,14 @@ enum {
     BATTLE_GAME_MODE = 0x0087cfa0u, /* u8, g_battle_game_mode: 0xd..0x10 are watch/saved replay modes */
     FIGHT_RANDOM = 0x008a5768u,     /* the fight's Mersenne Twister, the same for both online players */
     FIGHT_AREA = 0x0087d570u,       /* u8 */
+    FIGHT_AREA_PREV = 0x0087d571u,  /* u8 */
     FALL_STATE = 0x0087d225u,       /* u8: 1 during a fall to another area */
     FALLING_SIDE = 0x00df3bc4u,     /* u8 */
+    FALL_SCRIPT_END = 0x006473dcu,  /* u8: end condition of the fall camera's default script */
+    FALL_SCRIPT_END_Y = 0x006473e0u,
     KO_KIND = 0x00877cb4u,          /* u8, and 0x87ae07: how a hazard ends a round (0x107170) */
     KO_CAUSE = 0x0087ae07u,
+    GROUND_BIND = 0x00144f70u,      /* void (void): rebinds collision for the active stage area */
     REACTION_START = 0x0010ce00u,   /* cdecl (move, side) */
     SOUND_PLAY = 0x000fe450u,       /* cdecl (sound, 0), game_sfx_play_ex */
     ATAN2_U16 = 0x002836c0u,        /* cdecl (y, x) */
@@ -907,8 +913,34 @@ void custom_stage_hurt(uint32_t side, uint32_t reaction, uint32_t damage)
     take_damage(side, damage);
 }
 
-/* DOA4's awning (0x824ea228): the falling body bounces off it, up by 1.1 m and 3 m on, and loses some life, but never
-   the last of it. DOA2U's own flight carries it on. */
+/* Launches one falling fighter in a single drag-free arc (0xf6a20) from the bounce surface into the lower area's
+   landing rectangle, updating FLIGHT_LANDING so the follower (0x1027b0 / 0xf39e0) aims at the same landing spot. */
+static void bounce_aim(uint32_t side, float x, float y, float z, float vx, float tz_target, const CustomTransition *t)
+{
+    const float g = 0.006f, vy_up = 0.135f; /* DOA2U fall gravity (0x43e7f8); apex +1.52 m clears the awning lip */
+    const float tx0 = fminf(fmaxf(x, t->land[0]), t->land[1]);
+    const float land_y = custom_stage_floor_y(tx0, tz_target);
+    const float drop = y - land_y;
+    if (drop <= 0.5f) return;
+    const float vy_eff = vy_up + 0.5f * g;
+    const float frames = (vy_eff + sqrtf(vy_eff * vy_eff + 2.0f * g * drop)) / g;
+    const float drift = fminf(fmaxf(vx, -0.03f), 0.03f);
+    const float tx = fminf(fmaxf(x + drift * frames, t->land[0]), t->land[1]);
+    const float final_y = custom_stage_floor_y(tx, tz_target);
+    const float final_drop = y - final_y;
+    const float final_frames = final_drop > 0.5f ? (vy_eff + sqrtf(vy_eff * vy_eff + 2.0f * g * final_drop)) / g : frames;
+    set_guest_float(FLIGHT_X + side * 4u, (tx - x) / final_frames);
+    set_guest_float(FLIGHT_Y + side * 4u, vy_up);
+    set_guest_float(FLIGHT_Z + side * 4u, (tz_target - z) / final_frames);
+    set_guest_float(FLIGHT_GRAVITY + side * 4u, g);
+    set_guest_float(FLIGHT_GRAVITY_FALLING + side * 4u, g);
+    const float land[3] = {tx, final_y, tz_target};
+    memcpy(recomp_memory(FLIGHT_LANDING + side * 16u, sizeof land), land, sizeof land);
+}
+
+/* DOA4's awning (0x824ea228): the falling body bounces off it into the lower area in one continuous arc, taking
+   non-lethal damage. Rebinding to the next area here avoids a second landing on the invisible awning plane and lets
+   the follower jump down cleanly to the lower area's landing spot. */
 static void bounce_update(const CustomStage *s, EffectState *st)
 {
     const uint8_t area = *recomp_memory(FIGHT_AREA, 1u);
@@ -918,14 +950,47 @@ static void bounce_update(const CustomStage *s, EffectState *st)
         const float x = guest_float(state + SIDE_POSITION), y = guest_float(state + SIDE_POSITION + 4u);
         const float z = guest_float(state + SIDE_POSITION + 8u), vy = guest_float(FLIGHT_Y + side * 4u);
         const float vx = guest_float(FLIGHT_X + side * 4u), vz = guest_float(FLIGHT_Z + side * 4u), speed = sqrtf(vx * vx + vz * vz);
-        /* An update before the game would let it land. */
-        if (vy >= 0.0f || y + 1.1f * vy > custom_stage_floor_y(x, z)) return;
+        const float g_cur = guest_float(FLIGHT_GRAVITY + side * 4u);
+        /* An update before the game would let it land (including one gravity step for slow falls). */
+        if (vy >= 0.0f || y + 1.1f * vy - (g_cur > 0.0f ? g_cur : 0.0f) > custom_stage_floor_y(x, z)) return;
         st->bounced = 1u;
-        set_guest_float(FLIGHT_X + side * 4u, speed > 0.0f ? vx / speed * 0.064f : 0.0f);
-        set_guest_float(FLIGHT_Y + side * 4u, 0.0917f);
-        set_guest_float(FLIGHT_Z + side * 4u, speed > 0.0f ? vz / speed * 0.064f : -0.064f);
-        set_guest_float(FLIGHT_GRAVITY + side * 4u, 0.00382f);
-        set_guest_float(FLIGHT_GRAVITY_FALLING + side * 4u, 0.00382f);
+        const CustomTransition *land = NULL;
+        if (s->areas[area].next_count > 0u) {
+            const uint8_t next_area = s->areas[area].next[0].to;
+            *recomp_memory(FIGHT_AREA_PREV, 1u) = area;
+            *recomp_memory(FIGHT_AREA, 1u) = next_area;
+            kernel_call_guest(GROUND_BIND, NULL, 0u);
+            const bool passes = next_area < s->area_count && s->areas[next_area].allow_fall;
+            const float end_y = passes ? -1000.0f : 0.0f;
+            *recomp_memory(FALL_SCRIPT_END, 1u) = passes ? 2u : 0u;
+            memcpy(recomp_memory(FALL_SCRIPT_END_Y, 4u), &end_y, 4u);
+            for (unsigned i = 0u; i < s->transition_count; ++i)
+                if (s->transitions[i].from_area == next_area &&
+                    s->transitions[i].land[0] < s->transitions[i].land[1] &&
+                    s->transitions[i].land[2] < s->transitions[i].land[3]) {
+                    land = &s->transitions[i];
+                    break;
+                }
+        }
+        const float tz = land != NULL ? fminf(fmaxf(z, land->land[2]), land->land[3]) : z;
+        const float tx0 = land != NULL ? fminf(fmaxf(x, land->land[0]), land->land[1]) : x;
+        if (land != NULL && y - custom_stage_floor_y(tx0, tz) > 0.5f) {
+            bounce_aim(side, x, y, z, vx, tz, land);
+            const uint32_t other = side ^ 1u, other_state = SIDE_STATE + other * SIDE_STRIDE;
+            if (*recomp_memory(other_state + SIDE_FALL_FLAG, 1u) == 1u) {
+                const float ox = guest_float(other_state + SIDE_POSITION);
+                const float oy = guest_float(other_state + SIDE_POSITION + 4u);
+                const float oz = guest_float(other_state + SIDE_POSITION + 8u);
+                const float ovx = guest_float(FLIGHT_X + other * 4u);
+                bounce_aim(other, ox, oy, oz, ovx, tz + 1.5f, land);
+            }
+        } else {
+            set_guest_float(FLIGHT_X + side * 4u, speed > 0.0f ? vx / speed * 0.064f : 0.0f);
+            set_guest_float(FLIGHT_Y + side * 4u, 0.0917f);
+            set_guest_float(FLIGHT_Z + side * 4u, speed > 0.0f ? vz / speed * 0.064f : -0.064f);
+            set_guest_float(FLIGHT_GRAVITY + side * 4u, 0.00382f);
+            set_guest_float(FLIGHT_GRAVITY_FALLING + side * 4u, 0.00382f);
+        }
         const uint32_t left = guest_u16(state + SIDE_LIFE), gone = guest_u16(state + SIDE_DAMAGE) + 1u;
         const uint32_t most = left > gone ? left - gone : 0u, damage = s->areas[area].bounce_damage;
         take_damage(side, damage < most ? damage : most);

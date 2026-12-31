@@ -692,6 +692,15 @@ class TestConvertDoa4Stage(unittest.TestCase):
             # Every area that a fall leads to has a way in.
             entered = {way["to"] for level in conv.doa4_collision.AREAS[code] for way in level.next}
             self.assertEqual(entered, {way["from_area"] for way in m["transitions"]})
+            by_area = {way["from_area"]: way for way in m["transitions"]}
+            if code == "MK":
+                # Area 3 (awning) must not shift fighters/camera on slot swap; area 2 keeps normal stairs drops unshifted.
+                self.assertNotIn("land", by_area[3])
+                self.assertEqual(by_area[2]["land"], [-8.5, 3.0, -27.0, -21.5])
+            else:
+                # Area 4 (beach) carries the open-sand landing strip for awning bounces and railing ledge throws.
+                self.assertEqual(by_area[4]["mode_override"], 0)
+                self.assertEqual(by_area[4]["land"], [9.5, 29.5, -26.2, -26.0])
         self.assertEqual(len(m.get("starts", ())), 0)
 
     def test_fade_volumes(self) -> None:
