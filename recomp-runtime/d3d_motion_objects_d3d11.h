@@ -289,6 +289,8 @@ bool ensureMotionObjects(RecompD3dPresenter *presenter)
    depth at t0. Without the shaders every object keeps the camera's motion. */
 void drawObjectMotion(RecompD3dPresenter *presenter)
 {
+    // The capture buffers leave the stream output before they are read as vertices or replaced.
+    presenter->context->SOSetTargets(0u, nullptr, nullptr);
     const MotionFrame &frame = presenter->motion_frames[presenter->motion_write];
     const MotionFrame &last = presenter->motion_frames[presenter->motion_write ^ 1u];
     if (frame.indices.empty() || !recomp_motion_continues(presenter->motion_camera, presenter->motion_previous) ||
@@ -302,8 +304,6 @@ void drawObjectMotion(RecompD3dPresenter *presenter)
     std::memcpy(mapped.pData, frame.indices.data(), index_bytes);
     context->Unmap(presenter->motion_index_buffer, 0u);
 
-    // The capture buffers leave the stream output before they are read as vertices.
-    context->SOSetTargets(0u, nullptr, nullptr);
     context->IASetInputLayout(presenter->motion_object_layout);
     context->IASetIndexBuffer(presenter->motion_index_buffer, DXGI_FORMAT_R16_UINT, 0u);
     context->VSSetShader(presenter->motion_object_vs, nullptr, 0u);

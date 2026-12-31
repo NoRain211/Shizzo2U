@@ -241,12 +241,12 @@ void recomp_dlaa_configure(const std::string &folder, bool (*verify)(const wchar
 
 bool recomp_dlaa_start(ID3D11Device *device, IDXGISwapChain **swap_chain)
 {
-    if (streamline.running) return true;
     {
         std::lock_guard<std::mutex> lock(log_lock);
         last_problem.clear();
     }
     evaluation_failed = false;
+    if (streamline.running) return true;
     if (!loadInterposer()) return false;
     const wchar_t *folders[] = {streamline.folder.c_str()};
     const sl::Feature features[] = {sl::kFeatureDLSS};

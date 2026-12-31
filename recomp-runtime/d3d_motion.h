@@ -268,7 +268,8 @@ inline void recompD3dMotionDrawBoundary(
     if (!vectors_enabled) return;
     if (recompD3dSceneDraw(draw, layout)) {
         motion_scene = true;
-        if (!draw.has_transform || draw.program_count != 0u) return;
+        // The next frame's vectors start from the camera this one's were written with.
+        if (motion_done || !draw.has_transform || draw.program_count != 0u) return;
         /* The camera's viewport in host pixels of the main target, which may
            not be bound yet, so its scale comes from its size. */
         const float width = static_cast<float>(main_width);

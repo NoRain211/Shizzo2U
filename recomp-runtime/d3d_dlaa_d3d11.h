@@ -46,6 +46,20 @@ bool ensureDlaa(RecompD3dPresenter *presenter)
     return false;
 }
 
+/* Streamline frees what an evaluation may still read on the GPU, so that ends first.
+   A hung GPU is given up on after a second. */
+void finishDlaa(RecompD3dPresenter *presenter)
+{
+    const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0u};
+    ID3D11Query *query = nullptr;
+    if (presenter->context == nullptr || FAILED(presenter->device->CreateQuery(&desc, &query))) return;
+    presenter->context->End(query);
+    presenter->context->Flush();
+    const ULONGLONG end = GetTickCount64() + 1000u;
+    while (presenter->context->GetData(query, nullptr, 0u, 0u) == S_FALSE && GetTickCount64() < end) Sleep(1);
+    releaseCom(query);
+}
+
 /* Turns the jitter, the vectors and the mip bias on or off with DLAA. The
    caller makes the main target single-sampled for it. */
 void setDlaa(RecompD3dPresenter *presenter, bool on)
@@ -62,6 +76,7 @@ void setDlaa(RecompD3dPresenter *presenter, bool on)
     if (!on) {
         releaseDlaa(presenter);
         releaseMotion(presenter);
+        finishDlaa(presenter);
         recomp_dlaa_release();
     }
     ++resource_generation;  // resolved draws hold samplers with or without the bias
@@ -112,6 +127,7 @@ void runDlaa(RecompD3dPresenter *presenter)
     presenter->render_target_view->GetResource(&frame.color);
     const bool evaluated = recomp_dlaa_evaluate(frame);
     releaseCom(frame.color);
+    presenter->context->ClearState();  // Streamline does not put back what it bound
     invalidateBoundState(presenter);
     if (!evaluated) {
         failDlaa(presenter);

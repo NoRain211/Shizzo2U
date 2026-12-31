@@ -303,6 +303,11 @@ static void testEvaluation(FakeStreamline &fake)
     fake.network_error = false;
     const unsigned failed = fake.evaluations;
     expect("stays off", frame(presenter, {}) && frame(presenter, {}) && fake.evaluations == failed);
+    d3d_backend_set_quality(1.0f, 4u, false, 0.0f, false);
+    frame(presenter, {});
+    d3d_backend_set_quality(1.0f, 4u, false, 0.0f, true);
+    frame(presenter, {});
+    expect("off and on tries again", frame(presenter, {}) && d3d_backend_dlaa_active(presenter));
     d3d_backend_destroy(&presenter);
     expect("destroy shuts down", fake.shutdowns == fake.inits);
 

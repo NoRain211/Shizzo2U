@@ -687,6 +687,7 @@ void endMotionObjects(RecompD3dPresenter *presenter, bool keep);
 void releaseMotionObjects(RecompD3dPresenter *presenter);
 void resetMotionFrame(RecompD3dPresenter *presenter, unsigned index);
 void releaseDlaa(RecompD3dPresenter *presenter);
+void finishDlaa(RecompD3dPresenter *presenter);
 void setDlaa(RecompD3dPresenter *presenter, bool on);
 bool startDlaa(RecompD3dPresenter *presenter);
 void failDlaa(RecompD3dPresenter *presenter);
@@ -1250,6 +1251,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
        game's mode with the desktop unpainted. */
     leaveExclusive(presenter);
     releaseCom(presenter->swap_chain);
+    if (presenter->dlaa_on) finishDlaa(presenter);
     recomp_dlaa_stop();
     /* A window takes a new flip swap chain only once the old one is really gone.
        Final teardown skips this: after many presenters it hung an NVIDIA GPU. */

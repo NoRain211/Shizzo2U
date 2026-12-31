@@ -160,6 +160,7 @@ FAKE_EXPORT sl::Result slEvaluateFeature(sl::Feature, const sl::FrameToken &, co
     if (SUCCEEDED(device->CreateUnorderedAccessView(output, nullptr, &view))) {
         const float green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
         context->ClearUnorderedAccessViewFloat(view, green);
+        context->CSSetUnorderedAccessViews(0u, 1u, &view, nullptr);  // left bound, as Streamline may
         view->Release();
     }
     device->Release();
