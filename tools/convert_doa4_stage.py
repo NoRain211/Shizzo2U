@@ -439,13 +439,16 @@ _NY_SCREENS = (
     ("x", ((101, 3.743, 14.87),)),
 )
 _NY_SCREEN_HALF = 0.75
+# Half of the box around a screen. The game pushes a fighter out by the nearest side, and one runs 0.13 m in an update, so one of
+# 0.07, which is what DOA4 has, lets a runner out at its back.
+_NY_SCREEN_THICK = 0.25
 
 
 def _screen_box(axis: str, screens) -> Tuple[float, float, float, float, int]:
     xs, zs = [x for _, x, _ in screens], [z for _, _, z in screens]
     along, across = (xs, zs) if axis == "x" else (zs, xs)
     middle = sum(across) / len(across)
-    a0, a1, c0, c1 = min(along) - _NY_SCREEN_HALF, max(along) + _NY_SCREEN_HALF, middle - 0.07, middle + 0.07
+    a0, a1, c0, c1 = min(along) - _NY_SCREEN_HALF, max(along) + _NY_SCREEN_HALF, middle - _NY_SCREEN_THICK, middle + _NY_SCREEN_THICK
     return (a0, c0, a1, c1, PLAIN_STOP_TYPE) if axis == "x" else (c0, a0, c1, a1, PLAIN_STOP_TYPE)
 
 
@@ -541,6 +544,9 @@ def build_heightmap(code: str, ground=()) -> bytes:
             cell = round((drawn.get((ix, iz), _floor_height(code, x, z)) - grid.base_y) * 1024)
             if not _point_in_polygon(x, z, edges):
                 cell = 0xF000 | (cell if drawn else 0)
+            # The game tests walls in cells of zone 0xf alone (0x146a60). Such a cell keeps its height.
+            if any(x < x1 and x + 0.25 > x0 and z < z1 and z + 0.25 > z0 for x0, z0, x1, z1, _ in COLLISION_BOXES.get(code, ())):
+                cell |= 0xF000
             struct.pack_into("<H", out, 40 + 2 * (ix * grid.height + iz), cell)
     for i, (x, z) in enumerate(corners):
         struct.pack_into("<3f", out, 16 + vertices + i * 12, x, 4.0, z)

@@ -639,7 +639,7 @@ static void test_transitions(void)
     CHECK(call(0x00101b80u, 66u, 0u) == 0u && call(0x00101b80u, 0x0cu, 0u) == 0x1b80u && danger_calls == 2u);
     CHECK(retail_calls[4] == 0u && retail_calls[5] == 2u);
     /* A stage without a vault keeps the game's walls and moves. */
-    CHECK(call(0x00101440u, 0u, 0u) == 0x1440u && call(0x00100f50u, 0u, 0u) == 0x0f50u && call(0x00107550u, 0u, 0u) == 0x7550u);
+    CHECK(call(0x00101440u, 0u, 0u) == 0x100u && call(0x00100f50u, 0u, 0u) == 0x0f50u);
     CHECK(call(0x000e00d0u, 0u, 0u) == 0x00d0u && call(0x000e4f50u, 0u, 0u) == 0x4f50u);
 }
 

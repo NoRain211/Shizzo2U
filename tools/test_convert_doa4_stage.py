@@ -798,6 +798,12 @@ class TestConvertDoa4Stage(unittest.TestCase):
             for axis in (0, 2):
                 sides = [corner[axis] for corner in corners]
                 self.assertTrue(min(sides) - 0.03 <= prop["pos"][axis] <= max(sides) + 0.03)
+            # The game tests walls in cells of zone 0xf alone, and a runner is through a thin box in one update.
+            x, z = ((min(c[axis] for c in corners) + max(c[axis] for c in corners)) / 2 for axis in (0, 2))
+            grid = conv.COLLISION_GRIDS["NY"]
+            cell = int((x - grid.min_x) / 0.25) * grid.height + int((z - grid.min_z) / 0.25)
+            self.assertEqual(struct.unpack_from("<H", data, 40 + 2 * cell)[0] >> 12, 0xF)
+            self.assertGreaterEqual(min(max(c[axis] for c in corners) - min(c[axis] for c in corners) for axis in (0, 2)), 0.499)
         self.assertEqual(len(ny["lighting"]["scenery"]["light_sway"]), 4)
         self.assertIn("particles", nfx)
 

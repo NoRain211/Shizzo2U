@@ -439,6 +439,8 @@ Suggested `stage.json` schema (tiered by milestone):
     down. `lane` (`[x, z, min, max]`) keeps a falling body between two places along that direction. `next[]` (up to 4 of `{to, min_x, max_z}`)
     is the area a fall from here leads to: the first whose limits hold the
     fighter (`0x001441b0`). A fall starts at a wall of type `0x16`.
+    What stands on the floor inside the walls needs grid cells of zone `0xf`: the game tests no wall in
+    any other (`0x00146a60`).
   - `area_models[]`: for each area, the models that it alone draws. What none lists, all draw.
   - `starts[]` (up to 8 of `{x, z, yaw, distance}`): where a fight can start, the
     middle between the fighters (`battle_find_spawn_set` `0x000c3db0`). The game
@@ -1063,8 +1065,10 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   `0x82bbe530`: `14..44, 84..101`, paired low-poly proxies `0x82bbe590`:
   `15..45, 86..102`, SFX `141/142` and `138/139`): `converted` via
   `effects.props` (`break` with `walls`). They stand in 13 walls. Each is a box
-  in `collision.bin`: it stops a fighter who walks, and falls away from one who is
-  knocked into it, which opens the way until the next round. Both screens of a
+  in `collision.bin`: it stops a fighter who walks or runs, as in DOA4, and falls away from one who is
+  knocked into it, which opens the way until the next round. The box is 0.5 m thick, not DOA4's 0.14 m:
+  DOA2U pushes a fighter out by the nearest side, and a runner covers 0.13 m in an update.
+  `0x8265ffc0` only adds the floor of a fallen screen. Both screens of a
   wall fall together, and an unbroken wall hides while it is between the camera and
   a fighter. `obj 47..54, 85, 90, 95, 103..105` hold the same screens as unbroken
   pairs, so they are left out. The speed and angle of the fall are chosen, and
