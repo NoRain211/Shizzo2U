@@ -5001,6 +5001,7 @@ RecompD3dPresenterError d3d_backend_submit(
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     const RecompD3dPresenterError result = submitCommand(presenter, command);
+    presenter->replay_geometry = presenter->replay_packet_draw = false;  // d3d_backend_replay_draw named only this one
     // The command that found the device lost is dropped; a BEGIN is replayed so
     // its END matches, and the next frame draws on the new device.
     if (result != RECOMP_D3D_PRESENTER_OK && result != RECOMP_D3D_PRESENTER_CLOSED) {
