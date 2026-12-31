@@ -22,9 +22,13 @@ std::atomic<int> listening{0}; // the binding to give the next press
 std::atomic<int> resetting{0}; // the device to reset, as a request of binding 0
 std::atomic<bool> changed{false};
 std::atomic<bool> armed{false}; // the press that started listening is not the new one
-// Only where pads are sampled.
-bool settling;
-bool held[RECOMP_INPUT_PORT_COUNT];
+// Only where pads are sampled: each port's pad stays idle from a change until a sample of it holds nothing.
+bool settling[RECOMP_INPUT_PORT_COUNT];
+
+void settle()
+{
+    for (bool &port : settling) port = true;
+}
 
 bool anyHeld(const RecompInputGamepad &pad)
 {
@@ -46,8 +50,9 @@ void listen(int request)
         return;
     }
     const int source = device == 0u ? key : button, other = device == 0u ? button : key;
+    char id[RECOMP_INPUT_PAD_ID_MAX];
+    const bool unplugged = !anyPad && !recomp_input_host_pad_id(device - 1u, id); // no press can come
     if (source >= 0) {
-        char id[RECOMP_INPUT_PAD_ID_MAX];
         if (requestBinding(request) >= RECOMP_REBIND_MENU) {
             recomp_input_host_bind_menu_key(requestBinding(request) - RECOMP_REBIND_MENU, source);
             changed = true;
@@ -59,9 +64,9 @@ void listen(int request)
             changed = true;
         }
     }
-    if (source >= 0 || other >= 0) {
+    if (source >= 0 || other >= 0 || unplugged) {
         listening = 0;
-        settling = true;
+        settle();
         recomp_rebind_save(); // now: quitting from the screen never closes it
     }
 }
@@ -240,6 +245,8 @@ void recomp_rebind_save(void)
 void recomp_rebind_filter(uint32_t port, RecompInputGamepad *pad)
 {
     if (port >= RECOMP_INPUT_PORT_COUNT) return;
+    // First: this sample was read before any change below, so it cannot say the new binding is up.
+    settling[port] = settling[port] && anyHeld(*pad);
     if (const int reset = resetting.exchange(0); reset != 0) {
         const unsigned device = requestDevice(reset);
         char id[RECOMP_INPUT_PAD_ID_MAX];
@@ -254,19 +261,14 @@ void recomp_rebind_filter(uint32_t port, RecompInputGamepad *pad)
             changed = true;
         }
         recomp_rebind_save();
+        settle();
     }
-    held[port] = anyHeld(*pad);
     const int request = listening;
     if (request != 0 && port == 0u) listen(request);
-    if (settling) {
-        bool down = false;
-        for (const bool h : held) down = down || h;
-        settling = down;
-    }
-    if (request != 0 || settling) *pad = RecompInputGamepad{};
+    if (request != 0 || settling[port]) *pad = RecompInputGamepad{};
 }
 
 void recomp_rebind_release(uint32_t port)
 {
-    if (port < RECOMP_INPUT_PORT_COUNT) held[port] = false;
+    if (port < RECOMP_INPUT_PORT_COUNT) settling[port] = false;
 }

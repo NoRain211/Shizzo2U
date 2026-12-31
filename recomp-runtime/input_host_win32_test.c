@@ -577,6 +577,13 @@ static int menu_keys(void)
     CHECK(recomp_input_host_sample(0u, &pad));
     recomp_rebind_filter(0u, &pad);
     CHECK(!recomp_rebind_listening() && strstr(read_whole(keyboard), "\"y\": \"P\"") != NULL);
+    /* Its key, still held, presses nothing until released: the new binding is no new press. */
+    CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0xffu);
+    recomp_rebind_filter(0u, &pad);
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_Y] == 0u);
+    recomp_input_keyboard_event('P', false);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_rebind_filter(0u, &pad);
     recomp_input_host_bind(RECOMP_INPUT_BIND_Y, false, -1);
     /* Enter and A normally press Start and X. In a menu those would
        also start or refresh while trying to confirm or cancel. */
@@ -1306,6 +1313,39 @@ int main(int argc, char **argv)
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_MISC1, true);
     CHECK(recomp_input_host_sample(0u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_MISC1, false);
+    /* Player 2's own pad: the next sample has the new binding, with no restart or replug, but the
+       press that gave it stays off the game until released. */
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_rebind_filter(0u, &pad);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    recomp_rebind_filter(1u, &pad);
+    recomp_rebind_listen(RECOMP_INPUT_BIND_A, 2u);
+    recomp_rebind_filter(0u, &pad); /* the call that arms it */
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, true);
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_rebind_filter(0u, &pad);
+    CHECK(!recomp_rebind_listening() && recomp_input_host_pad_bound(RECOMP_INPUT_BIND_A, "054c:0ce6") == pad_source("B"));
+    for (unsigned held = 0u; held < 2u; ++held) {
+        CHECK(recomp_input_host_sample(1u, &pad) && pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+        recomp_rebind_filter(1u, &pad);
+        CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0u);
+    }
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, false);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    recomp_rebind_filter(1u, &pad);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, true);
+    CHECK(recomp_input_host_sample(1u, &pad));
+    recomp_rebind_filter(1u, &pad);
+    CHECK(pad.analog_buttons[RECOMP_INPUT_ANALOG_A] == 0xffu);
+    SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, false);
+    recomp_input_host_pad_reset("054c:0ce6");
+    /* A port with no pad cannot be pressed: listening for it ends. */
+    recomp_rebind_listen(RECOMP_INPUT_BIND_A, 3u);
+    recomp_rebind_filter(0u, &pad);
+    recomp_rebind_filter(0u, &pad);
+    CHECK(!recomp_rebind_listening());
+    CHECK(recomp_input_host_sample(0u, &pad));
+    recomp_rebind_filter(0u, &pad);
     SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true);
     /* The replugged pad starts with nothing pressed; give it what the rest of the test left on the second. */
     SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_BACK, true);
