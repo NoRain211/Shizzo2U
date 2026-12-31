@@ -379,6 +379,8 @@ static const StockMergeRule stock_merges[] = {
     { 12u, 20u, 47u, 11u, 2u }, { 12u, 20u, 47u, 7u, 5u }, { 12u, 20u, 47u, 12u, 5u }, { 12u, 20u, 47u, 13u, 9u },
     /* Ayane (13): butterfly dress, western school uniform, denim overalls */
     { 13u, 20u, 20u, 2u, 1u }, { 13u, 20u, 20u, 4u, 3u }, { 13u, 20u, 20u, 18u, 8u },
+    /* Christie (20), all five imported: pinstripe suit, leather coat-dress */
+    { 20u, 5u, 5u, 2u, 1u }, { 20u, 5u, 5u, 4u, 3u },
     /* Hitomi (21): lace-up corset, collared tennis/cheer, polka-dot bikini */
     { 21u, 14u, 14u, 5u, 4u }, { 21u, 14u, 14u, 9u, 8u }, { 21u, 14u, 14u, 13u, 12u },
     /* Bayman (24): tactical flak vest + camo */

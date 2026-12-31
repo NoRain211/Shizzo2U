@@ -30,12 +30,20 @@ enum {
 
 static bool earn;
 static RecompChristieAddedOpen added_hook;
+static bool grouped;
 static unsigned added_lines = 5u, stock_draws, formats, boxes;
 static uint32_t format_text[2][3], box_text[2];
 
 bool recomp_costume_unlocks_earn(void) { return earn; }
 void recomp_costume_unlocks_set_christie_hook(RecompChristieAddedOpen hook) { added_hook = hook; }
 unsigned recomp_extra_costumes_added_lines(unsigned character) { return character == CHRISTIE ? added_lines : 0u; }
+
+/* Grouped, as with added costumes installed: 0, 1 + 2 and 3 + 4 are her outfits. */
+unsigned recomp_extra_costumes_next_stock(unsigned character, unsigned unlocked)
+{
+    if (character != CHRISTIE || unlocked >= christie.costumes) return unlocked;
+    return !grouped ? unlocked + 1u : unlocked <= 3u ? 5u : unlocked;
+}
 
 /* The message id stands for its text's address. */
 void sub_0006A3E0(void) { recomp_runtime.registers.eax = kernel_arg(2u) == 0xffu ? kernel_arg(1u) : 0u; }
@@ -140,6 +148,29 @@ void test_unlocks(const char *folder)
     added_lines = 5u;
     *b(PROFILE_NAME) = 'A';
     expect("the first profile keeps its own", is_open(5, 5));
+
+    grouped = true;
+    static const uint8_t outfits[6][2] = {{5, 0}, {5, 1}, {5, 2}, {5, 3}, {5, 4}, {5, 5}};
+    for (unsigned earned = 0u; earned < 2u; ++earned) {
+        const uint8_t saved[8] = {1, 0, 0, 0, (uint8_t)earned, 0, 0, 0};
+        FILE *out = fopen(file_a, "wb");
+        if (out != NULL) { fwrite(saved, 1u, sizeof saved, out); fclose(out); }
+        christie_records_init();
+        *u(NOTICE_COUNT) = 0;
+        for (unsigned i = 0u; i < 6u; ++i) {
+            clear();
+            expect("each clear opens one outfit", is_open(outfits[i][0], outfits[i][1]) && *u(NOTICE_COUNT) == i + 1u);
+        }
+        clear();
+        expect("six open them all", is_open(5, 5) && *u(NOTICE_COUNT) == 6u);
+    }
+    const uint8_t whole[8] = {1, 0, 0, 0, 2, 0, 0, 0};
+    FILE *older = fopen(file_a, "wb");
+    if (older != NULL) { fwrite(whole, 1u, sizeof whole, older); fclose(older); }
+    christie_records_init();
+    clear();
+    expect("a recolor already free earns no clear", is_open(4, 1));
+    grouped = false;
 
     static const uint8_t damaged[][9] = {
         {2, 0, 0, 0, 1, 1, 0, 0}, {1, 0, 0, 0, 200, 1, 0, 0}, {1, 0, 0, 0, 1, 200, 0, 0},

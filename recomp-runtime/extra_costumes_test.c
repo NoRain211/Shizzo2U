@@ -1465,14 +1465,14 @@ int main(void)
     CHECK(offered(20u, 1u, 60u) && !offered(20u, 1u, 61u) && offered(20u, 3u, 61u) && !offered(20u, 3u, 60u));
     CHECK(offered(20u, RECOMP_COSTUME_STANDALONE, 60u) && !offered(20u, RECOMP_COSTUME_STANDALONE, 0u));
     recomp_extra_costumes_unshare(true);
-    /* Chained unlocked_groups_with_base: 5 Christie base + 2 extra = 7 offline, 5 online. */
+    /* Chained unlocked_groups_with_base: her 5 base costumes are 3 outfits, + 2 extra = 5. */
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 20u;
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-    CHECK(recomp_runtime.registers.eax == 7u);
+    CHECK(recomp_runtime.registers.eax == 5u);
     CHECK(strcmp(recomp_extra_costume_stem(20u, 80u), "00") == 0);
-    CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 6u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 4u && c_pos == 0u);
     /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback,
        and pre-zeroes size_out so a stale value cannot invalidate unrelated multi-cloth records. */
     recomp_runtime.registers.esp = 0x2000u;
@@ -1487,10 +1487,10 @@ int main(void)
     WORD(0x2004u) = 20u;
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-    CHECK(recomp_runtime.registers.eax == 7u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
+    CHECK(recomp_runtime.registers.eax == 5u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
     /* Regression: repeated unlocked-group queries for Christie across Random rolls,
        Versus rematch, Survival, and Earn mode (Kasumi unlocked=2 < 5) must keep her
-       5 base + 2 extra groups without hitting extra-costumes:count. */
+       3 base + 2 extra outfits without hitting extra-costumes:count. */
     recomp_extra_costumes_set_online(false);
     unlocked = 2u;
     unlocked_side1 = 2u;
@@ -1499,17 +1499,27 @@ int main(void)
         WORD(0x2004u) = 20u;
         WORD(0x2008u) = side;
         recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-        CHECK(recomp_runtime.registers.eax == 7u);
+        CHECK(recomp_runtime.registers.eax == 5u);
     }
     CHECK(ram[0x6e0f08u + 20u] == 5u && ram[0x6e0ee8u + 20u] == 7u);
-    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 5u, &g_pos, &c_pos) == 1 && g_pos == 4u && c_pos == 0u);
-    CHECK(recomp_extra_costume_resolve_stem(20u, "00", 5u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 5u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 2u, 5u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(20u, "00", 5u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 0u);
     {
         RecompCostumeEntry cri_list[16];
         CHECK(recomp_extra_costumes_list_entries(20u, 0u, cri_list, 16u) == 7u &&
             cri_list[4].raw_id == 4u && cri_list[4].source == RECOMP_COSTUME_SOURCE_DOA3 &&
             cri_list[5].raw_id == 80u && cri_list[6].raw_id == 81u);
     }
+    /* Under Earn her first two are whole outfits, and the next clear opens the third whole. */
+    earn = true;
+    CHECK(recomp_extra_costume_resolve_stock(20u, 0u, 2u, &g_pos, &c_pos) == 1 && g_pos == 0u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 2u, 2u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 3u, 3u, &g_pos, &c_pos) == 0);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 4u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
+    CHECK(recomp_extra_costumes_next_stock(20u, 2u) == 5u && recomp_extra_costumes_next_stock(20u, 3u) == 5u &&
+        recomp_extra_costumes_next_stock(20u, 4u) == 4u && recomp_extra_costumes_next_stock(20u, 5u) == 5u);
+    earn = false;
     unlocked = 8u;
     unlocked_side1 = 0u;
 
@@ -1528,9 +1538,9 @@ int main(void)
         const unsigned cri_n = recomp_extra_costumes_list_entries(20u, 0u, list, 32u);
         CHECK(cri_n == 7u);
         CHECK(list[0].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[0].label, "COS. 1") == 0);
-        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[4].label, "COS. 5") == 0);
-        CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[5].label, "COS. 6") == 0);
-        CHECK(list[6].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[6].label, "COS. 7") == 0);
+        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[4].label, "COS. 3 (2/2)") == 0);
+        CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[5].label, "COS. 4") == 0);
+        CHECK(list[6].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[6].label, "COS. 5") == 0);
 
         /* Set up 4 mod directories: DOA3 manifest, DOA4 manifest, unlabelled "kas06", and dual-manifest conflict. */
         test_mkdir("ec_src_test");

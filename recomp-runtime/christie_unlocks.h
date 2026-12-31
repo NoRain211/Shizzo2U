@@ -12,10 +12,10 @@ extern "C" {
 #endif
 
 /* Earn Added Costumes for Christie; otherwise all of hers are open and clears
-   earn nothing. The profile has no costume count for her, so a
-   file per profile holds it: two DOA3 costumes to start, then one costume for
-   each single Time Attack clear, a DOA3 one and an added one in turn as
-   costume_unlocks.c does for the others. */
+   earn nothing. The profile has no costume count for her, so a file per profile
+   holds it: two DOA3 outfits to start, then one outfit for each single Time
+   Attack clear, a DOA3 one and an added one in turn as costume_unlocks.c does
+   for the others. A recolor opens with its outfit. */
 
 /* Forgets the loaded profile and answers for her added lines; each boot. */
 void christie_unlocks_init(void);

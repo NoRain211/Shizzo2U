@@ -124,11 +124,13 @@ void christie_unlocks_clear(void)
 {
     if (online || !recomp_costume_unlocks_earn()) return;
     sync_profile();
-    const bool stock_left = STARTING_COSTUMES + (unsigned)progress.stock < christie.costumes;
+    const unsigned stock = STARTING_COSTUMES + progress.stock;
+    const unsigned next_stock = recomp_extra_costumes_next_stock(CHRISTIE, stock);
+    const bool stock_left = next_stock > stock && next_stock <= christie.costumes;
     const bool added_left = progress.added < recomp_extra_costumes_added_lines(CHRISTIE);
     if (!stock_left && !added_left) return;
     if (stock_left && (!added_left || progress.added_next == 0u)) {
-        ++progress.stock;
+        progress.stock = (uint8_t)(next_stock - STARTING_COSTUMES);
         progress.added_next = 1u;
     } else {
         ++progress.added;
