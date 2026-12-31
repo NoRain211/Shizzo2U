@@ -755,11 +755,14 @@ int main(void)
     hook(0x002928c0u, &none, 0u);
     expect("sparring: menu back", rd8(S_OPEN) == 1u && sparring_frames == 3u && rd8(S_ROW) == 9u);
 
-    /* B closes it from the runner's rows, as from the game's. */
+    /* B on the runner's rows is the game's own close, from CONTINUE: closing within this frame
+       would hand the press to the fight. */
     sound_count = 0u;
+    const unsigned frames_then = sparring_frames;
     press_on(1u, 0x200u);
-    expect("sparring: B closes", hook(0x002928c0u, &none, 0u) == 1u && rd8(S_OPEN) == 0u &&
-        sound_count == 1u && sounds[0] == 0x29u);
+    hook(0x002928c0u, &none, 0u);
+    expect("sparring: B closes through the game", sparring_frames == frames_then + 1u && rd8(S_ROW) == 0u &&
+        rd8(S_OPEN) == 1u && sound_count == 0u);
     release_all();
     *recomp_memory(BATTLE_MODE, 1u) = 0u;
 

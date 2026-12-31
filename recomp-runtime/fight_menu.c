@@ -132,11 +132,9 @@ enum {
     BTN_DOWN = 0x20002u,           /* d-pad or stick down */
     BTN_CONFIRM = 0x100u,          /* A */
     BTN_CONFIRM_ANY = 0x110u,      /* A or Start */
-    BTN_BACK = 0x220u,             /* B or Back */
     BTN_CLOSE = 0x230u,            /* Start, B or Back */
     SOUND_MOVE = 0x23,
     SOUND_CONFIRM = 0x24,
-    SOUND_BACK = 0x29,
 };
 
 /* The pause menu's two text and sprite descriptors, as its draw builds them.
@@ -741,10 +739,6 @@ static uint32_t sparring_close(void)
    and QUIT: its answer is the frame's. */
 static uint32_t sparring_input(unsigned row, uint32_t buttons)
 {
-    if (row > SPARRING_LAST && (buttons & BTN_CLOSE) != 0u) { /* Start or B closes, as on its rows */
-        if ((buttons & BTN_BACK) != 0u) recomp_fight_menu_sound(SOUND_BACK);
-        return sparring_close();
-    }
     if (row > SPARRING_LAST && (buttons & BTN_CONFIRM) != 0u)
         return choose_entry(sparring_entry(row)) ? sparring_close() : 0u;
     unsigned to = row;
@@ -787,6 +781,10 @@ static void sparring_frame(void)
     if (sparring_list() && sparring_extras() > 0u) {
         const uint32_t buttons = recomp_fight_menu_buttons();
         const bool nav_only = (buttons & (BTN_CONFIRM_ANY | BTN_CLOSE)) == 0u;
+        /* Start or B on the runner's rows closes as on CONTINUE: the game's own
+           close takes a second frame, so the fight does not read the press. */
+        if (row > SPARRING_LAST && (buttons & BTN_CLOSE) != 0u)
+            set_u8(SPARRING_ROW, (uint8_t)(row = 0u));
         if (row > SPARRING_LAST ||
             (nav_only && row == SPARRING_BEFORE_EXTRAS && (buttons & BTN_DOWN) != 0u) ||
             (nav_only && row == SPARRING_LAST && (buttons & BTN_UP) != 0u)) {
