@@ -73,7 +73,11 @@ enum {
     HIT_KIND_DAMAGE = 0x00df3de0u,  /* u8 a side */
     INFO_DAMAGE = 0x008a61ccu,      /* u16, g_fighter_info_damage: what a side has dealt */
     INFO_DAMAGE_STRIDE = 20u,
-    BATTLE_PHASE = 0x00878394u,     /* u8, g_battle_phase: 2 while the fighters fight */
+    GAME_MODE_STATE = 0x0087ab48u,  /* u8, g_game_mode_state_current: 4 frontend/Stage Select, 5 match */
+    BATTLE_STATE = 0x008a3968u,     /* u32, g_battle_state: 0 load, 1 intro, 2 fight, 3 KO, 4 replay, 5 result, 6 spectator */
+    BATTLE_PHASE = 0x00878394u,     /* u8, g_battle_phase: lags BATTLE_STATE by a frame and tracks tag/team swaps (1/3) */
+    SPECTATOR_PHASE = 0x00875c10u,  /* u8, g_spectator_view_mode: host's battle phase while BATTLE_STATE == 6 */
+    BATTLE_GAME_MODE = 0x0087cfa0u, /* u8, g_battle_game_mode: 0xd..0x10 are watch/saved replay modes */
     FIGHT_RANDOM = 0x008a5768u,     /* the fight's Mersenne Twister, the same for both online players */
     FIGHT_AREA = 0x0087d570u,       /* u8 */
     FALL_STATE = 0x0087d225u,       /* u8: 1 during a fall to another area */
@@ -697,18 +701,60 @@ static void store_traffic(uint32_t slot, const TrafficState *st)
     memcpy(recomp_memory(work_buffer(slot) + TRAFFIC_OFFSET, sizeof *st), st, sizeof *st);
 }
 
+typedef enum TrafficMode {
+    TRAFFIC_CLEAR, /* load, intro, Story cutscene, winpose, results: keep the road clear */
+    TRAFFIC_COAST, /* KO slow-motion, tag partner swap, KO replay: let active cars drive off without spawning */
+    TRAFFIC_DRIVE, /* live fight, saved replay, Stage Select preview: advance and spawn */
+} TrafficMode;
+
+/* Frontend (Stage Select) sets g_battle_phase to 2 with no fighters, and Story cutscenes set it to 2
+   while g_battle_state is 1 or 5; battle_round_transition_wait yields in winpose after g_battle_state
+   turns 5 while g_battle_phase is still 3 or 4. Checking both keeps the road alive in Stage Select and
+   live rounds, coasts through KO/tag swaps, and clears intros, cutscenes, winposes and results. */
+static TrafficMode traffic_mode(bool *can_hit)
+{
+    const uint8_t scene = *recomp_memory(GAME_MODE_STATE, 1u);
+    if (can_hit != NULL) *can_hit = false;
+    if (scene == 4u) return TRAFFIC_DRIVE;
+    if (scene != 5u) return TRAFFIC_CLEAR;
+    const uint32_t state = *recomp_memory_u32(BATTLE_STATE);
+    const uint8_t phase = *recomp_memory(BATTLE_PHASE, 1u);
+    if (state == 2u) {
+        if (phase == 2u) {
+            if (can_hit != NULL) *can_hit = true;
+            return TRAFFIC_DRIVE;
+        }
+        return phase == 3u ? TRAFFIC_COAST : TRAFFIC_CLEAR;
+    }
+    if (state == 3u) return TRAFFIC_COAST;
+    if (state == 4u) {
+        const uint8_t mode = *recomp_memory(BATTLE_GAME_MODE, 1u);
+        return mode >= 0xdu && mode <= 0x10u ? TRAFFIC_DRIVE : TRAFFIC_COAST;
+    }
+    if (state == 6u) {
+        const uint8_t view = *recomp_memory(SPECTATOR_PHASE, 1u);
+        if (view == 2u) return TRAFFIC_DRIVE;
+        return view == 3u || view == 4u ? TRAFFIC_COAST : TRAFFIC_CLEAR;
+    }
+    return TRAFFIC_CLEAR;
+}
+
+static void traffic_clear(TrafficState *st)
+{
+    memset(st->cars, 0, sizeof st->cars);
+    memset(st->struck, 0, sizeof st->struck);
+    st->since = 0u;
+}
+
 /* The stage's update count differs between two online players, who load at their own pace. Where the
    fight begins does not, so the vehicles start over there: from then on they can hit. */
 static void traffic_begin_fight(TrafficState *st)
 {
-    const uint8_t fighting = *recomp_memory(BATTLE_PHASE, 1u) == 2u;
-    if (fighting && !st->fighting) {
-        memset(st->cars, 0, sizeof st->cars);
-        memset(st->struck, 0, sizeof st->struck);
-        st->since = 0u;
+    if (!st->fighting) {
+        traffic_clear(st);
         st->rng = *recomp_memory_u32(FIGHT_RANDOM) | 1u;
+        st->fighting = 1u;
     }
-    st->fighting = fighting;
 }
 
 /* DOA4 0x825a81f0: the first of a fighter's bones in the box decides. */
@@ -958,7 +1004,7 @@ static float vehicle_place(const CustomTraffic *t, const TrafficCar *car, float 
 }
 
 /* As the DOA4 Casino's 0x825a9c18: at once on an empty road, else at random. */
-static void traffic_step(const CustomTraffic *t, TrafficState *st)
+static void traffic_step(const CustomTraffic *t, TrafficState *st, bool allow_spawn)
 {
     unsigned driving = 0u;
     for (unsigned i = 0u; i < t->vehicle_count; ++i) {
@@ -971,6 +1017,7 @@ static void traffic_step(const CustomTraffic *t, TrafficState *st)
         }
         driving += car->active;
     }
+    if (!allow_spawn) return;
     ++st->since;
     if (driving == t->vehicle_count) return;
     if (driving != 0u) {
@@ -1007,16 +1054,29 @@ static void traffic_update(const CustomStage *s, uint32_t slot)
     if (t->vehicle_count == 0u || *recomp_memory(STAGE_SUSPENDED, 1u) != 0u) return;
     TrafficState st;
     load_traffic(s, slot, &st);
-    traffic_begin_fight(&st);
-    for (uint32_t side = 0u; side < FIGHTER_COUNT; ++side) {
+    bool can_hit = false;
+    const TrafficMode mode = traffic_mode(&can_hit);
+    if (mode == TRAFFIC_CLEAR) {
+        traffic_clear(&st);
+        st.fighting = 0u;
+        store_traffic(slot, &st);
+        return;
+    }
+    if (can_hit) {
+        traffic_begin_fight(&st);
+    } else if (mode == TRAFFIC_DRIVE) {
+        st.fighting = 0u;
+        memset(st.struck, 0, sizeof st.struck);
+    }
+    for (uint32_t side = 0u; st.fighting && side < FIGHTER_COUNT; ++side) {
         const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
         const uint16_t move = guest_u16(state + SIDE_MOVE) & 0xfffeu;
         if (!is_reaction(*recomp_memory(state + SIDE_CLASS, 1u))) st.struck[side] = 0u;
         else if (st.struck[side] != 0u &&
             (move == VEHICLE_MOVE_LAUNCH || move == VEHICLE_MOVE_GLANCE || move == VEHICLE_MOVE_RECOIL)) vehicle_hit_no_more(side);
     }
-    traffic_step(t, &st);
-    for (unsigned i = 0u; st.fighting && i < t->vehicle_count; ++i) {
+    traffic_step(t, &st, mode == TRAFFIC_DRIVE);
+    for (unsigned i = 0u; can_hit && i < t->vehicle_count; ++i) {
         if (!st.cars[i].active) continue;
         float at[3], turn[9];
         const float speed = vehicle_place(t, &st.cars[i], at, turn);
@@ -1030,7 +1090,7 @@ static const float VEHICLE_EYE_GAP = 0.4f;
 static void traffic_draw(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t table_count)
 {
     const CustomTraffic *t = &s->effects.traffic;
-    if (t->vehicle_count == 0u) return;
+    if (t->vehicle_count == 0u || recomp_live_skip_hidden_draw() || traffic_mode(NULL) == TRAFFIC_CLEAR) return;
     TrafficState st;
     load_traffic(s, slot, &st);
     const float eye[1][3] = {{guest_float(CAMERA_EYE_X), guest_float(CAMERA_EYE_Y), guest_float(CAMERA_EYE_Z)}};

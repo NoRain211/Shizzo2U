@@ -59,7 +59,11 @@ static Region regions[] = {
     {0x008a61ccu, 40u, NULL},     /* the damage dealt */
     {0x00df3a90u, 2u, NULL},      /* hit kinds */
     {0x00df3de0u, 2u, NULL},      /* and their damage */
+    {0x00875c10u, 1u, NULL},      /* spectator view mode */
     {0x00878394u, 1u, NULL},      /* battle phase */
+    {0x008a3968u, 4u, NULL},      /* battle state */
+    {0x0087ab48u, 1u, NULL},      /* game mode state current */
+    {0x0087cfa0u, 1u, NULL},      /* battle game mode */
     {0x00877cb4u, 1u, NULL},      /* KO kind */
     {0x0087ae07u, 1u, NULL},      /* KO cause */
     {0x008a5768u, 4u, NULL},      /* the fight's random state */
@@ -605,8 +609,12 @@ static void stand(uint32_t side, float x, float z, uint8_t motion, uint16_t life
 /* Ends the fight, and drives six updates into a new one. */
 static void drive(const CustomStage *s, bool draw)
 {
+    *recomp_memory(0x0087ab48u, 1u) = 5u;
+    *recomp_memory(0x0087cfa0u, 1u) = 5u;
+    *recomp_memory_u32(0x008a3968u) = 1u;
     *recomp_memory(0x00878394u, 1u) = 1u;
     custom_stage_effects_begin(s, 0u);
+    *recomp_memory_u32(0x008a3968u) = 2u;
     *recomp_memory(0x00878394u, 1u) = 2u;
     call_count = 0u;
     for (unsigned i = 0u; i < 6u; ++i) {
@@ -648,15 +656,30 @@ static void test_traffic(CustomStage *stages)
     *recomp_memory_u32(0x00300000u + 12u) = 0x7000u;
     *recomp_memory(0x00e0d7b8u, 1u) = 0u;
     *recomp_memory(0x00877cb4u, 1u) = *recomp_memory(0x0087ae07u, 1u) = 0u;
+    *recomp_memory(0x0087ab48u, 1u) = 5u;
+    *recomp_memory(0x0087cfa0u, 1u) = 5u;
+    *recomp_memory(0x00875c10u, 1u) = 0u;
+    set_camera(10.0f, 2.0f, 10.0f);
 
-    /* Before the fight a vehicle drives through a fighter. */
+    /* During a match intro (state 1), Story intro cutscene (state 1, phase 2), and the pre-fight
+       boundary frame (state 2, phase 1), no vehicles spawn or drive through fighters. */
+    *recomp_memory_u32(0x008a3968u) = 1u;
     *recomp_memory(0x00878394u, 1u) = 1u;
     call_count = 0u;
-    for (unsigned i = 0u; i < 6u; ++i) {
+    for (unsigned i = 0u; i < 4u; ++i) {
         custom_stage_effects_begin(s, 0u);
         custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
     }
-    CHECK(count_calls(0x00288aa0u) == 6u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+    *recomp_memory(0x00878394u, 1u) = 2u; /* Story intro cutscene (FUN_000cd850) */
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 1u; /* boundary frame before battle_state_update case 2 */
+    custom_stage_effects_begin(s, 0u);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x00288aa0u) == 0u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
 
     /* In it, one hit in the back of a fighter with a yaw of 0: the launch along the vehicle's way and faster
        than its metre an update, the damage once, and the end of the round. Nothing need be drawn. */
@@ -684,6 +707,222 @@ static void test_traffic(CustomStage *stages)
     CHECK(memcmp(recomp_memory(side0, sizeof sides), sides, sizeof sides) == 0);
     CHECK(memcmp(recomp_memory(0x008a9740u, sizeof flight), flight, sizeof flight) == 0);
     CHECK(memcmp(recomp_memory(0x00400000u, sizeof work), work, sizeof work) == 0);
+
+    /* Rollback rewind across a hit and hidden-draw rerun produce byte-identical state and skip draws. */
+    memset(recomp_memory(0x00400000u, 0x1000u), 0, 0x1000u);
+    memset(recomp_memory(0x008a61ccu, 40u), 0, 40u);
+    *recomp_memory(0x00877cb4u, 1u) = *recomp_memory(0x0087ae07u, 1u) = 0u;
+    *recomp_memory_u32(0x008a5768u) = 0x12345678u;
+    stand(0u, 0.25f, 3.5f, 0u, 30u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
+    *recomp_memory_u32(0x008a3968u) = 1u;
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_effects_begin(s, 0u);
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    uint8_t snap_work[0x1000], snap_sides[0x128], snap_flight[0x1a0];
+    memcpy(snap_work, recomp_memory(0x00400000u, sizeof snap_work), sizeof snap_work);
+    memcpy(snap_sides, recomp_memory(side0, sizeof snap_sides), sizeof snap_sides);
+    memcpy(snap_flight, recomp_memory(0x008a9740u, sizeof snap_flight), sizeof snap_flight);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    uint8_t ref_work[0x1000], ref_sides[0x128], ref_flight[0x1a0];
+    memcpy(ref_work, recomp_memory(0x00400000u, sizeof ref_work), sizeof ref_work);
+    memcpy(ref_sides, recomp_memory(side0, sizeof ref_sides), sizeof ref_sides);
+    memcpy(ref_flight, recomp_memory(0x008a9740u, sizeof ref_flight), sizeof ref_flight);
+    /* Restore snapshot (as guest_snapshot.c rewinds [0, 64 MB)) and rerun hidden. */
+    memcpy(recomp_memory(0x00400000u, sizeof snap_work), snap_work, sizeof snap_work);
+    memcpy(recomp_memory(side0, sizeof snap_sides), snap_sides, sizeof snap_sides);
+    memcpy(recomp_memory(0x008a9740u, sizeof snap_flight), snap_flight, sizeof snap_flight);
+    skip_hidden_draw = true;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    skip_hidden_draw = false;
+    CHECK(count_calls(0x00288aa0u) == 0u && count_calls(0x0010ce00u) == 1u);
+    CHECK(memcmp(recomp_memory(0x00400000u, sizeof ref_work), ref_work, sizeof ref_work) == 0);
+    CHECK(memcmp(recomp_memory(side0, sizeof ref_sides), ref_sides, sizeof ref_sides) == 0);
+    CHECK(memcmp(recomp_memory(0x008a9740u, sizeof ref_flight), ref_flight, sizeof ref_flight) == 0);
+
+    /* Camera inside a car skips drawing that car without affecting TrafficState or fighter state. */
+    memcpy(recomp_memory(0x00400000u, sizeof snap_work), snap_work, sizeof snap_work);
+    memcpy(recomp_memory(side0, sizeof snap_sides), snap_sides, sizeof snap_sides);
+    memcpy(recomp_memory(0x008a9740u, sizeof snap_flight), snap_flight, sizeof snap_flight);
+    set_camera(0.0f, 1.5f, 2.0f); /* inside the car on frame 3 */
+    call_count = 0u;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    set_camera(10.0f, 2.0f, 10.0f);
+    CHECK(count_calls(0x00288aa0u) < 4u);
+    CHECK(memcmp(recomp_memory(0x00400000u, sizeof ref_work), ref_work, sizeof ref_work) == 0);
+    CHECK(memcmp(recomp_memory(side0, sizeof ref_sides), ref_sides, sizeof ref_sides) == 0);
+    CHECK(memcmp(recomp_memory(0x008a9740u, sizeof ref_flight), ref_flight, sizeof ref_flight) == 0);
+    *recomp_memory_u32(0x008a5768u) = 0u;
+
+    /* KO slow-motion (state 3, including the KO boundary frame while phase is still 2) and KO replay
+       (state 4, normal mode): an active car finishes driving off without hitting fighters or spawning
+       a replacement once it leaves the lane. */
+    stand(0u, 0.25f, 3.5f, 0u, 240u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
+    *recomp_memory_u32(0x008a3968u) = 1u;
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_effects_begin(s, 0u);
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    custom_stage_effects_begin(s, 0u); /* spawns car 0 at segment 0 frame 0 */
+    *recomp_memory_u32(0x008a3968u) = 3u; /* KO frame: phase is still 2 for one frame */
+    call_count = 0u;
+    custom_stage_effects_begin(s, 0u);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    *recomp_memory(0x00878394u, 1u) = 3u;
+    for (unsigned i = 0u; i < 3u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 4u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+    /* Still coasting in KO replay (state 4, mode 5), then leaves the lane at frame 14 and does not respawn. */
+    *recomp_memory_u32(0x008a3968u) = 4u;
+    *recomp_memory(0x00878394u, 1u) = 4u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 16u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 9u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+
+    /* Mid-fight Tag partner swap (state 2, phase 3 -> phase 2): car coasts past without hitting and
+       continues smoothly once the fight resumes instead of popping out. */
+    stand(0u, 0.25f, 3.5f, 0u, 240u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
+    *recomp_memory_u32(0x008a3968u) = 1u;
+    *recomp_memory(0x00878394u, 1u) = 1u;
+    custom_stage_effects_begin(s, 0u);
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    custom_stage_effects_begin(s, 0u); /* car spawns at frame 0 */
+    *recomp_memory(0x00878394u, 1u) = 3u; /* battle_tag_partner_enter */
+    call_count = 0u;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 4u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+    /* Resuming fight keeps the same car (frame 5, not reset to frame 0). */
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    stand(0u, 2.0f, 3.5f, 0u, 240u);
+    custom_stage_effects_begin(s, 0u); /* frame 5 */
+    CHECK(*recomp_memory_u32(0x00400700u + 20u + 4u) == 5u);
+
+    /* Saved replay playback (state 4, mode 0xf): spawns and drives without hitting fighters. */
+    stand(0u, 0.25f, 3.5f, 0u, 240u);
+    *recomp_memory_u32(0x008a3968u) = 4u;
+    *recomp_memory(0x00878394u, 1u) = 4u;
+    *recomp_memory(0x0087cfa0u, 1u) = 0xfu;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 6u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+    *recomp_memory(0x0087cfa0u, 1u) = 5u;
+
+    /* Winpose / transition wait / result screen (state 5, even while phase is still 4 during
+       battle_round_transition_wait or 2 during Story ending cutscene FUN_000cdd80) clears any active
+       car immediately (including on a suspended draw) and spawns nothing; post-match scene 6/7 too. */
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    custom_stage_effects_begin(s, 0u); /* active car on the road */
+    *recomp_memory_u32(0x008a3968u) = 5u;
+    *recomp_memory(0x00878394u, 1u) = 4u; /* transition wait before battle_state_round_result sets phase 5 */
+    *recomp_memory(0x00e0d7b8u, 1u) = 1u; /* suspended boundary frame */
+    call_count = 0u;
+    custom_stage_effects_begin(s, 0u);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x00288aa0u) == 0u);
+    *recomp_memory(0x00e0d7b8u, 1u) = 0u;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    *recomp_memory(0x00878394u, 1u) = 2u; /* Story post-match cutscene (FUN_000cdd80) */
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    *recomp_memory(0x00878394u, 1u) = 5u; /* standard winpose/result */
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 0u && count_calls(0x0010ce00u) == 0u);
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    *recomp_memory(0x0087ab48u, 1u) = 6u; /* post-match result scene */
+    call_count = 0u;
+    for (unsigned i = 0u; i < 4u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 0u);
+
+    /* Stage Select preview (scene 4, phase 2): cars drive with no hits, and entering a match directly
+       into state 2 / phase 2 (e.g. Sparring on a cached stage) still resets traffic and reseeds. */
+    stand(0u, 0.25f, 3.5f, 0u, 30u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
+    *recomp_memory(0x0087ab48u, 1u) = 4u;
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 6u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+    *recomp_memory(0x0087ab48u, 1u) = 5u;
+    *recomp_memory_u32(0x008a3968u) = 2u;
+    *recomp_memory(0x00878394u, 1u) = 2u;
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(memcmp(recomp_memory(0x00400000u, sizeof work), work, sizeof work) == 0);
+    CHECK(memcmp(recomp_memory(side0, sizeof sides), sides, sizeof sides) == 0);
+
+    /* Online spectator (state 6) follows g_spectator_view_mode visually and never applies local hits. */
+    stand(0u, 0.25f, 3.5f, 0u, 240u);
+    stand(1u, 2.0f, 3.5f, 0u, 240u);
+    *recomp_memory(0x0087ab48u, 1u) = 5u;
+    *recomp_memory_u32(0x008a3968u) = 6u;
+    *recomp_memory(0x00878394u, 1u) = 6u;
+    *recomp_memory(0x00875c10u, 1u) = 1u; /* host intro */
+    call_count = 0u;
+    custom_stage_effects_begin(s, 0u);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x00288aa0u) == 0u);
+    *recomp_memory(0x00875c10u, 1u) = 2u; /* host fight */
+    call_count = 0u;
+    for (unsigned i = 0u; i < 6u; ++i) {
+        custom_stage_effects_begin(s, 0u);
+        custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    }
+    CHECK(count_calls(0x00288aa0u) == 6u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
+    *recomp_memory(0x00875c10u, 1u) = 5u; /* host winpose */
+    call_count = 0u;
+    custom_stage_effects_begin(s, 0u);
+    custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
+    CHECK(count_calls(0x00288aa0u) == 0u);
+    *recomp_memory(0x00875c10u, 1u) = 0u;
 
     /* One who faces the vehicle is hit from the front, and lives on. */
     *recomp_memory(0x00877cb4u, 1u) = 0u;
