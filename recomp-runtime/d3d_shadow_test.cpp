@@ -504,6 +504,58 @@ int main()
         if (!presenter.shadow_failed || presenter.shadow_packet_prepared || presenter.shadow_map_ready) return 95;
     }
 
+    // Moving to another area of the stage (White Storm's cave, or back) leaves the first one's walls
+    // and light behind, however near the fighters land.
+    {
+        RecompShadowScene cache;
+        auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        auto fighter = make_fighter(skinned_at_origin);
+        fighter.fighter = RECOMP_D3D_FIGHTER_DRAW;
+        const RecompShadowPacketDraw both[] = {{&stage, layout}, {&fighter, blended_layout}};
+        recomp_shadow_collect_casters(cache, both, 2u);
+        recomp_shadow_collect_casters(cache, both + 1, 1u);
+        if (cache.stage_cache.size() != 1u || !cache.has_last_sun) return 99;
+        cache.has_last_map = true;
+        fighter.stage_area = 0x100u;
+        fighter.directional.directions[0][0] = -fighter.directional.directions[0][0];
+        recomp_shadow_collect_casters(cache, both + 1, 1u);
+        if (!cache.stage_cache.empty() || cache.has_last_map || cache.indices.size() != 3u ||
+            std::memcmp(cache.last_sun_true, cache.sun_dir, sizeof cache.sun_dir) != 0) return 100;
+        recomp_shadow_collect_casters(cache, both, 2u);
+        if (cache.stage_cache.size() != 1u) return 101;
+    }
+
+    // A smashed prop's shadow goes some time after it stops being drawn in full view, and
+    // debris's sooner. Off screen, partly in view, before the fighters or drawn again, it keeps casting.
+    const struct { float size; uint32_t drawn, limit; } props[] = {
+        {0.4f, 1u, kRecompShadowDebrisGoneFrames}, {0.4f, 20u, kRecompShadowGoneFrames},
+        {3.0f, 1u, kRecompShadowGoneFrames}};
+    for (const auto &prop : props) {
+        RecompShadowScene cache;
+        auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        auto fighter = make_fighter(skinned_at_origin);
+        // Looking along +z from z = -10, with w = z + 10.
+        const float view[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 9.5f, 10};
+        std::memcpy(fighter.view_projection, view, sizeof view);
+        fighter.has_transform = true;
+        for (int i = 0; i < 3; ++i) stage.interp_world[0][i * 5] = prop.size;
+        stage.interp_world[0][14] = 2.0f;
+        const RecompShadowPacketDraw both[] = {{&stage, layout}, {&fighter, blended_layout}};
+        const auto frames = [&](uint32_t count, float x, float side = 1.0f) {
+            fighter.view_projection[12] = x;
+            fighter.view_projection[10] = fighter.view_projection[11] = side;  // -1 looks from beyond the prop
+            for (uint32_t i = 0u; i < count; ++i) recomp_shadow_collect_casters(cache, both + 1, 1u);
+            return cache.stage_cache.size();
+        };
+        for (uint32_t i = 0u; i < prop.drawn; ++i) recomp_shadow_collect_casters(cache, both, 2u);
+        if (frames(300u, 30.0f) != 1u || frames(300u, 12.0f) != 1u ||
+            frames(300u, 0.0f, -1.0f) != 1u) return 96;
+        if (frames(prop.limit - 1u, 0.0f) != 1u) return 97;
+        recomp_shadow_collect_casters(cache, both, 2u);
+        if (frames(prop.limit - 1u, 0.0f) != 1u || frames(1u, 0.0f) != 0u || cache.stage_cache_vertices != 0u ||
+            cache.indices.size() != 3u) return 98;
+    }
+
     /* Persistent static stage cache: off-screen stage casters stay near the fighters,
        and a focus jump or a released range drops them. */
     {
