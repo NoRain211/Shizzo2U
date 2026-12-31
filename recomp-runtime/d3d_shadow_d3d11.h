@@ -246,7 +246,6 @@ bool rasterizeShadow(RecompD3dPresenter *presenter, const RecompShadowConstants 
     context->IASetIndexBuffer(presenter->shadow_ib, DXGI_FORMAT_R32_UINT, 0u);
     context->VSSetShader(presenter->shadow_caster_vs, nullptr, 0u);
     context->GSSetShader(nullptr, nullptr, 0u);
-    context->PSSetShader(presenter->shadow_caster_ps, nullptr, 0u);
     context->VSSetConstantBuffers(0u, 1u, &presenter->shadow_cb);
     for (uint32_t tile = 0u; tile < kRecompShadowTiles; ++tile) {
         D3D11_VIEWPORT map_vp = fullViewport(kRecompShadowMapSize, kRecompShadowMapSize);
@@ -254,6 +253,8 @@ bool rasterizeShadow(RecompD3dPresenter *presenter, const RecompShadowConstants 
         context->RSSetViewports(1u, &map_vp);
         const RecompShadowConstants tile_constants = recomp_shadow_tile_constants(constants, tile);
         context->UpdateSubresource(presenter->shadow_cb, 0u, nullptr, &tile_constants, 0u, 0u);
+        // The first tile clips nothing, and is faster with depth alone.
+        context->PSSetShader(tile == 0u ? nullptr : presenter->shadow_caster_ps, nullptr, 0u);
         context->DrawIndexed(static_cast<UINT>(scene.indices.size()), 0u, 0);
     }
     invalidateBoundState(presenter);
