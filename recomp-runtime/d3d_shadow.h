@@ -141,6 +141,7 @@ struct RecompShadowScene {
     uint32_t stage_cache_vertices = 0u, stage_cache_indices = 0u;
     float stage_anchor[3]{};
     bool has_stage_anchor = false;
+    uint16_t stage_area = 0u;  // the fighters' (RecompD3dPresenterDrawCommand::stage_area)
     uint32_t caster_frame = 0u;
     std::vector<RecompShadowPacketDraw> packet_draws;
     // The packet predicts the final scene's boundary. A main clear restarts the replay count.
@@ -889,6 +890,17 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         return draw.fighter == RECOMP_D3D_FIGHTER_DRAW ||
             (draw.fighter == RECOMP_D3D_FIGHTER_QUEUE && near_fighters(draw.directional.world_transforms[0] + 12));
     };
+    // Another area's walls would stand anywhere in this one, under another light.
+    for (size_t i = 0u; i < count; ++i) {
+        const auto &draw = *draws[i].draw;
+        if (draw.fighter != RECOMP_D3D_FIGHTER_DRAW) continue;
+        if (draw.stage_area != scene.stage_area) {
+            scene.clearStageCache();
+            scene.has_last_map = scene.has_last_sun = false;
+            scene.stage_area = draw.stage_area;
+        }
+        break;
+    }
     const float *view_projection = nullptr;
     for (size_t i = 0u; i < count; ++i) {
         if (!fighter(i)) continue;

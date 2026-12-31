@@ -210,6 +210,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     bool has_transform;
     /* RECOMP_D3D_FIGHTER_*, or 0 for the stage and everything else. */
     uint8_t fighter;
+    /* Fighter draws: the area of the stage they are in. Each has its own world coordinates. */
+    uint16_t stage_area;
     /* Depth, stencil, and alpha-test state for this draw, already decoded by
        the render-state model so the presenter never sees a method number. */
     RecompD3dDepthState depth;

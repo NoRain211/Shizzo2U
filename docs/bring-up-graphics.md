@@ -114,7 +114,9 @@ screen. Only the model draws skip the view-cone test: a thrown accessory uses
 the same test to come to rest, which is fight state. The hook also marks the
 fighters' draws; every other caster is stage and stays cached off screen.
 A cached caster the guest stops drawing in plain view beyond the fighters (smashed
-props, landed debris) is dropped.
+props, landed debris) is dropped. All of them are dropped when the fighters
+enter another area of the stage (`0x8783a9`, `0x87d570`): each area has its own
+coordinates, and a round reset can go back to the first with no blank frame.
 Interpolated frames reuse 60 Hz shadow maps.
 See [development.md](development.md) for settings and diagnostics.
 

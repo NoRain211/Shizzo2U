@@ -504,6 +504,27 @@ int main()
         if (!presenter.shadow_failed || presenter.shadow_packet_prepared || presenter.shadow_map_ready) return 95;
     }
 
+    // Moving to another area of the stage (White Storm's cave, or back) leaves the first one's walls
+    // and light behind, however near the fighters land.
+    {
+        RecompShadowScene cache;
+        auto stage = make_stage(cube, 4u, indices, 6u, 0x80123400u);
+        auto fighter = make_fighter(skinned_at_origin);
+        fighter.fighter = RECOMP_D3D_FIGHTER_DRAW;
+        const RecompShadowPacketDraw both[] = {{&stage, layout}, {&fighter, blended_layout}};
+        recomp_shadow_collect_casters(cache, both, 2u);
+        recomp_shadow_collect_casters(cache, both + 1, 1u);
+        if (cache.stage_cache.size() != 1u || !cache.has_last_sun) return 99;
+        cache.has_last_map = true;
+        fighter.stage_area = 0x100u;
+        fighter.directional.directions[0][0] = -fighter.directional.directions[0][0];
+        recomp_shadow_collect_casters(cache, both + 1, 1u);
+        if (!cache.stage_cache.empty() || cache.has_last_map || cache.indices.size() != 3u ||
+            std::memcmp(cache.last_sun_true, cache.sun_dir, sizeof cache.sun_dir) != 0) return 100;
+        recomp_shadow_collect_casters(cache, both, 2u);
+        if (cache.stage_cache.size() != 1u) return 101;
+    }
+
     // A smashed prop's shadow goes some time after it stops being drawn in full view, and
     // debris's sooner. Off screen, partly in view, before the fighters or drawn again, it keeps casting.
     const struct { float size; uint32_t drawn, limit; } props[] = {
