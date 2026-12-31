@@ -251,6 +251,7 @@ static void test_burst(void)
     CHECK(count_calls(0x002890f0u) == 2u + 10u && sound_count == 2u && strcmp(last_sound, "floor_burst") == 0);
     CHECK(st.bursts[3].age == 0 && st.bursts[3].pos[1] < 1.1f && st.bursts[3].out[0] == 0.0f && st.bursts[3].out[1] == 0.0f);
     CHECK(st.hits[1] == 0u && st.bursts[1].age == -1);
+    CHECK(custom_stage_burst_floor_age(&b, 66u, 0u) == 0 && custom_stage_burst_floor_age(&b, 67u, 0u) == -1);
     unsigned left = 0u, right = 0u;
     for (unsigned i = 0u; i < 96u; ++i) {
         float at[3], basis[9], alpha;

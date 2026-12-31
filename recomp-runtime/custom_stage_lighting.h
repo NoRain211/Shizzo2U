@@ -47,10 +47,13 @@ typedef struct CustomSceneryKeyframe {
 
 /* Secondary ambient-only scenery rig (DOA4 0x82686e80 / 0x82687680):
    sky = (r, g, b), ground = swap_ground_rb ? (b, g, r) : (r, g, b). */
+enum { CUSTOM_RIG_PULSE_MAX = 64 };
 typedef struct CustomSceneryRigSpec {
     float base[3], amp[3];
     uint32_t period; /* 0: constant base */
     bool swap_ground_rb;
+    float pulse[CUSTOM_RIG_PULSE_MAX]; /* its strength in each update after a slam on the danger floor, then full */
+    unsigned pulse_count;
 } CustomSceneryRigSpec;
 
 typedef struct CustomProjectorLight {

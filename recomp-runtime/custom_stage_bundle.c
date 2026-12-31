@@ -670,6 +670,7 @@ static void parse_scenery_rig(Json *j, CustomSceneryRigSpec *r)
         else if (strcmp(key, "amp") == 0) json_floats(j, r->amp, 3u, 3u);
         else if (strcmp(key, "period") == 0) r->period = json_uint(j, 0x7fffffffu);
         else if (strcmp(key, "swap_ground_rb") == 0) r->swap_ground_rb = json_bool(j);
+        else if (strcmp(key, "pulse") == 0) r->pulse_count = json_floats(j, r->pulse, 1u, CUSTOM_RIG_PULSE_MAX);
         else json_skip(j, 0u);
     }
 }

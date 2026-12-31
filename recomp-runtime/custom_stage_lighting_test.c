@@ -31,6 +31,15 @@ static bool skip_hidden;
 
 bool recomp_live_skip_hidden_draw(void) { return skip_hidden; }
 
+static int32_t floor_age = -1;
+int32_t custom_stage_burst_floor_age(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot)
+{
+    (void)b;
+    (void)stage_id;
+    (void)slot;
+    return floor_age;
+}
+
 static float projector_alpha = 1.0f;
 float custom_stage_burst_projector_alpha(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot)
 {
@@ -223,6 +232,8 @@ static void test_projectors_and_rollback(void)
     set_row_point(stage.lights[3], 0.0f, 3.0f, 5.0f, 0.25f, 0.15f, 0.4f, 10.0f);
     stage.light_motion[3] = (CustomLightMotion){.has_orbit = true, .orbit_center = {0.0f, 3.0f, 0.0f}, .orbit_radius = 5.0f, .orbit_period = 240u};
     stage.effects.projectors = p;
+    stage.scenery.rigs[0] = (CustomSceneryRigSpec){.base = {1.0f, 2.0f, 4.0f}, .swap_ground_rb = true, .pulse = {0.0f, 0.5f}, .pulse_count = 2u};
+    stage.scenery.rig_count = 1u;
 
     *recomp_memory_u32(0x0087d094u) = 0x00400000u; /* slot 0 work buffer */
     memcpy(recomp_memory(0x00877eb0u, sizeof cam), cam, sizeof cam);
@@ -253,6 +264,13 @@ static void test_projectors_and_rollback(void)
     CHECK(recomp_stage_scenery.projectors[0].enabled && recomp_stage_scenery.projectors[0].color[3] == 0.0f);
     projector_alpha = 1.0f;
     CHECK(recomp_stage_scenery.frames == 70u);
+    /* A slam on the danger floor puts the neon out, and its table brings it back. */
+    static const float shown[4] = {1.0f, 0.0f, 0.5f, 1.0f};
+    for (floor_age = -1; floor_age < 3; ++floor_age) {
+        custom_stage_lighting_begin(&stage, 0u);
+        CHECK(NEAR(recomp_stage_scenery.rigs[0].sky[0], shown[floor_age + 1]) && NEAR(recomp_stage_scenery.rigs[0].ground[0], 4.0f * shown[floor_age + 1]));
+    }
+    floor_age = -1;
     memcpy(recomp_memory(0x00400000u + CUSTOM_LIGHTING_WORK_OFFSET, sizeof snap), snap, sizeof snap);
     *recomp_memory(0x00e0d7b8u, 1u) = 1u; /* suspended: publishes frame 60 without advancing */
     custom_stage_lighting_begin(&stage, 0u);

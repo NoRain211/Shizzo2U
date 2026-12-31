@@ -102,6 +102,8 @@ void custom_stage_burst_update_and_draw(const CustomWallBurst *b, uint8_t stage_
     uint32_t model_count, bool suspended);
 /* A burst that no wall state tells of: a throw's own slam into the wall, or a slam on the danger floor. */
 void custom_stage_burst_hit(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot, unsigned fighter, uint8_t hit);
+/* Updates since a fighter was last slammed on the danger floor; -1: none that still shows. */
+int32_t custom_stage_burst_floor_age(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot);
 /* How much of the projected dancers shows: none for 10 updates after a burst starts, all after 25
    (DOA4 0x82684ed8, 0x82689a70). */
 float custom_stage_burst_projector_alpha(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot);

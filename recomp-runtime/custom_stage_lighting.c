@@ -400,6 +400,17 @@ void custom_stage_lighting_begin(const CustomStage *s, uint32_t slot)
     memcpy(camera, recomp_memory(CAMERA_MATRIX, sizeof camera), sizeof camera);
     custom_lighting_eval_scenery(&s->scenery, has_state ? st.frames : 0u, camera, &recomp_stage_scenery);
 
+    /* The neon goes out at a slam on the danger floor and flickers back (DOA4 0x82687680). */
+    const int32_t slammed = custom_stage_burst_floor_age(&s->effects.wall_burst, s->id, slot);
+    for (unsigned r = 0u; r < s->scenery.rig_count && slammed >= 0; ++r) {
+        const CustomSceneryRigSpec *spec = &s->scenery.rigs[r];
+        if ((uint32_t)slammed >= spec->pulse_count) continue;
+        for (unsigned c = 0u; c < 3u; ++c) {
+            recomp_stage_scenery.rigs[r].sky[c] *= spec->pulse[slammed];
+            recomp_stage_scenery.rigs[r].ground[c] *= spec->pulse[slammed];
+        }
+    }
+
     const CustomProjectors *p = &s->effects.projectors;
     if (has_state && p->enabled && p->sequence_count != 0u && !recomp_live_skip_hidden_draw()) {
         const float shown = custom_stage_burst_projector_alpha(&s->effects.wall_burst, s->id, slot);

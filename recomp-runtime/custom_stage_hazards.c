@@ -472,6 +472,18 @@ void custom_stage_burst_hit(const CustomWallBurst *b, uint8_t stage_id, uint32_t
     burst_state_store(slot, &st);
 }
 
+int32_t custom_stage_burst_floor_age(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot)
+{
+    CustomBurstState st;
+    int32_t latest = -1;
+    if (!burst_state_load(b, stage_id, slot, &st)) return latest;
+    for (unsigned f = 0u; f < CUSTOM_SHOCK_FIGHTERS; ++f) {
+        const int32_t age = st.bursts[CUSTOM_SHOCK_FIGHTERS + f].age;
+        if (age >= 0 && (latest < 0 || age < latest)) latest = age;
+    }
+    return latest;
+}
+
 float custom_stage_burst_projector_alpha(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot)
 {
     CustomBurstState st;

@@ -1716,7 +1716,11 @@ def _ray_lighting() -> Dict[str, object]:
         {"hold": 420, "blend": 120, **mood_a},
         {"hold": 720, "blend": 120, **mood_c},
     ]
-    scenery["rigs"] = [{"base": (0.5, 1.0, 4.0), "amp": (0.5, 1.2, 0.5), "period": 240, "swap_ground_rb": True}]
+    # Its strength in the 45 updates after a slam on the danger floor (0x82bb7d28): it flickers, then comes back.
+    pulse = (0, 0.7, 0, 0.35, *[0.1] * 5, 0.3, *[0.1] * 3, 0.4, 0, 0.3, 0.1, 0.4, 0.1, 0, 0.05, 0.05, 0.1, 0.1,
+             0.15, 0.15, 0.2, 0.2, 0.25, 0.25, *(round(0.3 + 0.05 * i, 2) for i in range(15)))
+    scenery["rigs"] = [{"base": (0.5, 1.0, 4.0), "amp": (0.5, 1.2, 0.5), "period": 240, "swap_ground_rb": True,
+                        "pulse": pulse}]
     return base
 
 

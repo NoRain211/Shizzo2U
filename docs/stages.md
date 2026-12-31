@@ -417,8 +417,9 @@ Suggested `stage.json` schema (tiered by milestone):
     above, `fog` `{far, far_color, middle, middle_color, near, amount}`,
     optional `keyframes[]` (`{hold, blend, sky, ground, lights, fog}` looped
     over unsuspended updates, holding then linearly interpolating into the next
-    state), and optional `rigs[]` (`{base, amp, period, swap_ground_rb}`,
-    secondary ambient-only oscillating rigs selected per surface).
+    state), and optional `rigs[]` (`{base, amp, period, swap_ground_rb, pulse}`,
+    secondary ambient-only oscillating rigs selected per surface; `pulse` is a rig's
+    strength in each update after a slam inside `danger_floor`).
     `glow` adds bloom (section 4.1): `threshold` RGB, `gain` RGB (default
     1, all `0` off) and `radius` (blur deviation in 120ths of the screen's width,
     default `4.0`). Only stage materials glow, not the fighters.
@@ -949,7 +950,8 @@ U (`0x82686268`); and overhead structures `193`, `203`, `153`, and `141` spin at
 `±0.1°`/update (`0x826866d0`). The floor hurts a fighter slammed on it within 3.6 m of the middle (`0x82685258`,
 `0x822a9f98`; areas' `danger_floor`): a script's event 1 costs 0.1601 of the damage and 4 more, event 4 costs 10
 (`0x82c2a6b8`). DOA2U has the same events on its stages `0x37` and `0x18` (`0x00107b60`) at twice the price
-(`0x006a8030`), so `custom_stages.c` changes the price on this stage.
+(`0x006a8030`), so `custom_stages.c` changes the price on this stage. Such a slam also puts the neon rig out: it flickers back
+over 45 updates (`0x82bb7d28`, `rigs[0].pulse`).
 
 **Kyoto Room (`KYR`) scripts.** Stage ID `41` (vtable `0x8228b318`): init
 `0x82622f18`, pre-draw `0x82623068` (`0x826230e0` shadow map), draw `0x82623070`;
@@ -1227,8 +1229,7 @@ engine, siren (the police car), passing and crash sounds (bank `68` of `snd.afs`
 - The Crash Club's distant corridor orbs (`173`) and corridor drones (`204`) are not
   converted. Its wall burst (`0x8268c650`, `effects.wall_burst`) has DOA4's discs
   with their sizes and times (`0x82ecc788`), but the paths of the glass are chosen to look
-  like DOA4's. Its hum (cues `ray_ambience_stereo` and `ray_ambience_back_stereo`) and the restart of the neon pulse
-  at a slam on the floor (`0x82687680`) are left out.
+  like DOA4's. Its hum (cues `ray_ambience_stereo` and `ray_ambience_back_stereo`) is left out.
 - Stage-transition areas (Temple Hall upper-balcony drop, the garden below the
   Dojo) and cutscene-only props (Opera House cutscene overlays) remain
   unconverted.

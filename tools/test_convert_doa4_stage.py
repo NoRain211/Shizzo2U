@@ -519,6 +519,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(scenery["lights"][2]["pitch"], 0x7400)
         self.assertEqual(len(scenery["rigs"]), 1)
         self.assertTrue(scenery["rigs"][0]["swap_ground_rb"])
+        self.assertEqual((len(scenery["rigs"][0]["pulse"]), scenery["rigs"][0]["pulse"][-1]), (45, 1.0))
         self.assertEqual(lighting["lights"][3]["orbit"], {"center": (0.0, 3.0, 0.0), "radius": 5.0, "period": 240})
 
         # Verify RAY manifest builds spinning flipbooks and dual projectors cleanly without traffic.
