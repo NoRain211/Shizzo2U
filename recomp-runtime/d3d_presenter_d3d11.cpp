@@ -610,7 +610,7 @@ void releaseRtgi(RecompD3dPresenter *presenter);
 void resetRtgiCapture(RecompD3dPresenter *presenter, bool frame_end);
 bool runRtgiOrFallback(RecompD3dPresenter *presenter);
 void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
-    ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask);
+    ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask, bool stable);
 void reportRtgiStats(RecompD3dPresenter *presenter);
 void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);

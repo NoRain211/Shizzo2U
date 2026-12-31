@@ -85,6 +85,15 @@ RecompD3dPresenterDrawCommand meshDraw(const Vertex *vertices, uint32_t vertexCo
     return d;
 }
 
+// Adds a draw and waits for the helper thread, so that the scene can be looked at.
+bool addDraw(D3dRtgi *r, const RecompD3dPresenterDrawCommand &draw, ID3D11ShaderResourceView *texture,
+    ID3D11ShaderResourceView *mask, bool colorMaterial = false, bool reuse = false, bool stable = false)
+{
+    const bool added = d3d_rtgi_add_draw(r, draw, texture, mask, colorMaterial, reuse, stable);
+    r->helper.finish();
+    return added;
+}
+
 void apply(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
 {
     d3d_rtgi_apply(r, context, t.target.Get(), d3d_rtgi_is_reusing(r) ? nullptr : t.color.Get(), t.depth.Get(), 1);
@@ -94,7 +103,7 @@ void apply(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
 bool cameraCuts(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
 {
     const auto open = [&](float eyeX) {
-        return d3d_rtgi_add_draw(r, meshDraw(kWall, 4, kQuad, 6, eyeX), nullptr, nullptr, false, true);
+        return addDraw(r, meshDraw(kWall, 4, kQuad, 6, eyeX), nullptr, nullptr, false, true);
     };
     CHECK(open(0) && !d3d_rtgi_is_reusing(r));  // no history yet
     apply(r, context, t);
@@ -111,11 +120,11 @@ bool cameraCuts(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
     // A later larger draw chooses the camera: if it cuts while the first draw stays put,
     // reuse must be rejected instead of reprojecting across the cut.
     const uint16_t twoQuads[] = {0, 1, 2, 2, 1, 3, 0, 1, 2, 2, 1, 3};
-    CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, kQuad, 6, 0), nullptr, nullptr, false, false));
-    CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, twoQuads, 12, 0), nullptr, nullptr, false, false));
+    CHECK(addDraw(r, meshDraw(kWall, 4, kQuad, 6, 0), nullptr, nullptr, false, false));
+    CHECK(addDraw(r, meshDraw(kWall, 4, twoQuads, 12, 0), nullptr, nullptr, false, false));
     CHECK(d3d_rtgi_apply(r, context, t.target.Get(), t.color.Get(), t.depth.Get(), 1));
-    CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, kQuad, 6, 0), nullptr, nullptr, false, true));
-    CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, twoQuads, 12, 20), nullptr, nullptr, false, true));
+    CHECK(addDraw(r, meshDraw(kWall, 4, kQuad, 6, 0), nullptr, nullptr, false, true));
+    CHECK(addDraw(r, meshDraw(kWall, 4, twoQuads, 12, 20), nullptr, nullptr, false, true));
     CHECK(!d3d_rtgi_apply(r, context, t.target.Get(), nullptr, t.depth.Get(), 1));
     CHECK(!r->failed && !r->historyValid && r->stats.traced == 3 && r->stats.reused == 3);
     return true;
@@ -126,20 +135,20 @@ bool viewports(D3dRtgi *r)
 {
     auto draw = meshDraw(kWall, 4, kQuad, 6);
     draw.target.no_depth = true;
-    CHECK(!d3d_rtgi_add_draw(r, draw, nullptr, nullptr));
+    CHECK(!addDraw(r, draw, nullptr, nullptr));
     draw.target.no_depth = false;
     draw.target.custom_depth = true;
-    CHECK(!d3d_rtgi_add_draw(r, draw, nullptr, nullptr));
+    CHECK(!addDraw(r, draw, nullptr, nullptr));
     draw.target.custom_depth = false;
     const float whole[6] = {0, 0, 640, 480, 0, 1};
     std::memcpy(draw.viewport, whole, sizeof whole);
-    CHECK(d3d_rtgi_add_draw(r, draw, nullptr, nullptr));
+    CHECK(addDraw(r, draw, nullptr, nullptr));
     CHECK(std::memcmp(&r->camera, draw.view_projection, sizeof r->camera) == 0);
     d3d_rtgi_discard(r);
     // The view's centre axis lands on pixel (160, 360), and depth 0..1 on 0.5..1.
     const float quarter[6] = {0, 240, 320, 240, 0.5f, 1};
     std::memcpy(draw.viewport, quarter, sizeof quarter);
-    CHECK(d3d_rtgi_add_draw(r, draw, nullptr, nullptr));
+    CHECK(addDraw(r, draw, nullptr, nullptr));
     float camera[16];
     std::memcpy(camera, &r->camera, sizeof camera);
     const float z = 5, w = z * camera[11] + camera[15];
@@ -163,7 +172,7 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
             buffer[used[i]] = kWall[i];
             buffer[used[i]].x += 0.25f * frame;
         }
-        CHECK(d3d_rtgi_add_draw(r, meshDraw(buffer.data(), 1000, indices, 6), nullptr, nullptr));
+        CHECK(addDraw(r, meshDraw(buffer.data(), 1000, indices, 6), nullptr, nullptr));
         CHECK(r->positions.size() == 4 && r->normals.size() == 4 && r->motions.size() == 4);
         for (int i = 0; i < 4; ++i) {
             CHECK(r->positions[i].x == buffer[used[i]].x && r->positions[i].y == kWall[i].y);
@@ -178,7 +187,7 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
     // The same number of other vertices is another mesh, not one that moved.
     indices[0] = 5;
     buffer[5] = kWall[0];
-    CHECK(d3d_rtgi_add_draw(r, meshDraw(buffer.data(), 1000, indices, 6), nullptr, nullptr));
+    CHECK(addDraw(r, meshDraw(buffer.data(), 1000, indices, 6), nullptr, nullptr));
     CHECK(r->positions.size() == 4 && r->motions[0].x == 0 && r->motions[3].x == 0);
     apply(r, context, t);
     // So is a draw from another index buffer.
@@ -188,7 +197,7 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
         for (Vertex &vertex : moved) vertex.x += 0.25f;
         auto draw = meshDraw(moved.data(), 4, kQuad, 6);
         draw.interp_source.index_address = frame.indices;
-        CHECK(d3d_rtgi_add_draw(r, draw, nullptr, nullptr));
+        CHECK(addDraw(r, draw, nullptr, nullptr));
         CHECK(std::fabs(r->motions[0].x - frame.motion) < 1e-6f);
         apply(r, context, t);
     }
@@ -198,10 +207,10 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
     auto copyB = meshDraw(kWall, 4, kQuad, 6);
     copyA.interp_source.vertex_address = copyB.interp_source.vertex_address = 0x2000;
     copyB.interp_world[0][12] = 10.0f;
-    CHECK(d3d_rtgi_add_draw(r, copyA, nullptr, nullptr));
-    CHECK(d3d_rtgi_add_draw(r, copyB, nullptr, nullptr));
+    CHECK(addDraw(r, copyA, nullptr, nullptr));
+    CHECK(addDraw(r, copyB, nullptr, nullptr));
     apply(r, context, t);
-    CHECK(d3d_rtgi_add_draw(r, copyB, nullptr, nullptr));
+    CHECK(addDraw(r, copyB, nullptr, nullptr));
     CHECK(std::fabs(r->motions[0].x) < 1e-6f);
     apply(r, context, t);
     // Compacted draws from one buffer with distinct vertex_set IDs are distinct meshes
@@ -217,8 +226,8 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
         dA.interp_source.vertex_address = dB.interp_source.vertex_address = 0x3000;
         dA.interp_source.vertex_set = 1u;
         dB.interp_source.vertex_set = 2u;
-        CHECK(d3d_rtgi_add_draw(r, dA, nullptr, nullptr));
-        CHECK(d3d_rtgi_add_draw(r, dB, nullptr, nullptr));
+        CHECK(addDraw(r, dA, nullptr, nullptr));
+        CHECK(addDraw(r, dB, nullptr, nullptr));
         CHECK(std::fabs(r->motions[0].x - 0.25f * frame) < 1e-6f);
         CHECK(std::fabs(r->motions[4].x - 0.5f * frame) < 1e-6f);
         apply(r, context, t);
@@ -242,7 +251,7 @@ bool repeatedMeshes(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
             for (int i = 0; i < 16; i += 5) draw.directional.world_transforms[0][i] = 1;
             draw.directional.world_transforms[0][12] = worldX;
             for (float &ambient : draw.directional.ambient_emissive) ambient = light;
-            if (!d3d_rtgi_add_draw(r, draw, t.color.Get(), nullptr, true)) return false;
+            if (!addDraw(r, draw, t.color.Get(), nullptr, true)) return false;
         }
         return true;
     };
@@ -279,7 +288,7 @@ bool repeatedMeshes(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
     }
     // Out of sight for long enough, they are forgotten.
     for (int frame = 0; frame < 256; ++frame) {
-        CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, kQuad, 6), nullptr, nullptr));
+        CHECK(addDraw(r, meshDraw(kWall, 4, kQuad, 6), nullptr, nullptr));
         apply(r, context, t);
     }
     CHECK(!r->failed && r->meshCache.size() == 1);
@@ -287,9 +296,43 @@ bool repeatedMeshes(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
     auto fighter = meshDraw(kWall, 4, kQuad, 6, 0);
     fighter.fighter = RECOMP_D3D_FIGHTER_DRAW;
     fighter.interp_source.vertex_address = 0x4000;
-    CHECK(d3d_rtgi_add_draw(r, fighter, nullptr, nullptr));
+    CHECK(addDraw(r, fighter, nullptr, nullptr));
     CHECK(r->positions.size() == 4 && r->meshCache.size() == 1);
     d3d_rtgi_discard(r);
+    return true;
+}
+
+/* Many draws at once, as the game sends them, keep their order and pair with the last frame's. The caller's
+   buffer is reused at once unless it said that it lasts. */
+bool helperThread(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
+{
+    constexpr int meshes = 500;
+    std::vector<Vertex> lasting(meshes * 4);
+    for (const bool stable : {false, true}) for (int frame = 0; frame < 3; ++frame) {
+        for (int m = 0; m < meshes; ++m) {
+            Vertex scratch[4], *vertices = stable ? &lasting[m * 4] : scratch;
+            for (int i = 0; i < 4; ++i) {
+                vertices[i] = kWall[i];
+                vertices[i].x += 10.0f * m + 0.25f * frame;
+            }
+            auto draw = meshDraw(vertices, 4, kQuad, 6);
+            draw.interp_source.vertex_address = 0x1000 * (m + 1) + stable;
+            CHECK(d3d_rtgi_add_draw(r, draw, nullptr, nullptr, false, false, stable));
+            if (!stable) std::memset(scratch, 0, sizeof scratch);
+        }
+        r->helper.finish();
+        CHECK(r->positions.size() == meshes * 4 && r->indices.size() == meshes * 12);
+        for (int m = 0; m < meshes; ++m) {
+            CHECK(r->positions[m * 4].x == kWall[0].x + 10.0f * m + 0.25f * frame);
+            CHECK(std::fabs(r->motions[m * 4].x - (frame ? 0.25f : 0.0f)) < 1e-3f);
+        }
+        apply(r, context, t);
+        CHECK(!r->failed && r->positions.empty());
+    }
+    // Leaving a frame out must not leave work behind either.
+    CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, kQuad, 6), nullptr, nullptr));
+    d3d_rtgi_discard(r);
+    CHECK(r->positions.empty() && r->helper.jobs.empty());
     return true;
 }
 
@@ -317,7 +360,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
         draw.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
         draw.depth.alpha_ref = 128;
         for (int frame = 0; frame < 2; ++frame) {
-            CHECK(d3d_rtgi_add_draw(r, draw, view, nullptr, true));
+            CHECK(addDraw(r, draw, view, nullptr, true));
             CHECK(r->materials.size() == 1);
             const RtgiMaterial material = r->materials[0];
             CHECK(material.slice != opaqueMaterial && material.colorSlice != opaqueMaterial);
@@ -333,7 +376,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
     for (const float diffuse : {1.0f, 0.0f}) {
         const float stage[4] = {1, diffuse, 1, 1};
         std::memcpy(selected.directional.stage, stage, sizeof stage);
-        CHECK(d3d_rtgi_add_draw(r, selected, bc7View.Get(), nullptr, true));
+        CHECK(addDraw(r, selected, bc7View.Get(), nullptr, true));
         CHECK(r->materials.size() == (diffuse != 0 ? 1u : 0u));  // an opaque draw without colour records none
         d3d_rtgi_discard(r);
     }
@@ -343,7 +386,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
     faded.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
     faded.depth.alpha_ref = 128;
     faded.texture_factor = 0x00ffffffu;
-    CHECK(d3d_rtgi_add_draw(r, faded, bc7View.Get(), nullptr));
+    CHECK(addDraw(r, faded, bc7View.Get(), nullptr));
     CHECK(r->materials.size() == 1 && r->materials[0].factor == 0);
     d3d_rtgi_discard(r);
     // Bounce colour excludes RGB texture-factor modes that capture does not evaluate.
@@ -353,7 +396,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
         tf.texture_factor = 0xffff0000u;
         if (mode == 0) tf.texture_factor_modulate = true;
         else tf.texture_factor_color_scale = 2u;
-        CHECK(d3d_rtgi_add_draw(r, tf, bc7View.Get(), nullptr, true));
+        CHECK(addDraw(r, tf, bc7View.Get(), nullptr, true));
         CHECK(r->materials.empty());
         d3d_rtgi_discard(r);
     }
@@ -363,7 +406,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
         kill.has_texture = kill.alpha_kill = true;
         kill.depth.alpha_test_enable = alwaysTest;
         kill.depth.alpha_func = RECOMP_D3D_COMPARE_ALWAYS;
-        CHECK(d3d_rtgi_add_draw(r, kill, bc7View.Get(), nullptr));
+        CHECK(addDraw(r, kill, bc7View.Get(), nullptr));
         CHECK(r->materials.size() == 1 && r->materials[0].slice != opaqueMaterial &&
             (r->materials[0].test & (1u << 17)) != 0 &&
             (r->materials[0].test & 7u) == RECOMP_D3D_COMPARE_ALWAYS);
@@ -381,7 +424,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
         std::memcpy(lit.directional.stage, stage, sizeof stage);
         lit.directional.material_diffuse[3] = 0.25f;
         for (int i = 0; i < 16; i += 5) lit.directional.world_transforms[0][i] = 1;
-        CHECK(d3d_rtgi_add_draw(r, lit, bc7View.Get(), nullptr));
+        CHECK(addDraw(r, lit, bc7View.Get(), nullptr));
         CHECK(r->materials.size() == 1 && r->materials[0].factor == (alphaSrc > 1.5f ? 0.0f : 1.0f) &&
             r->materials[0].alpha == (alphaSrc > 1.5f ? 1.0f : 0.25f) &&
             ((r->materials[0].test >> 15) & 1u) == (textureAlpha == 0));
@@ -394,7 +437,7 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
         selected.depth.alpha_func = RECOMP_D3D_COMPARE_GREATER;
         selected.material_alpha_mode = mode;
         selected.material_alpha = 0;
-        CHECK(d3d_rtgi_add_draw(r, selected, bc7View.Get(), nullptr));
+        CHECK(addDraw(r, selected, bc7View.Get(), nullptr));
         CHECK(r->materials.size() == 1 && r->materials[0].alpha == 1 &&
             ((r->materials[0].test >> 15) & 1u) == (mode == RECOMP_D3D_MATERIAL_ALPHA_SELECT_VERTEX_DIFFUSE));
         d3d_rtgi_discard(r);
@@ -444,7 +487,9 @@ int main()
     rtgi = create();
     passed &= rtgi && repeatedMeshes(rtgi.get(), context.Get(), targets);
     rtgi = create();
+    passed &= rtgi && helperThread(rtgi.get(), context.Get(), targets);
+    rtgi = create();
     passed &= rtgi && packCutouts(rtgi.get(), device.Get(), context.Get(), targets);
-    if (passed) std::puts("PASS RTGI capture: camera cuts, viewports, scattered vertices, repeated meshes and texture pack cutouts");
+    if (passed) std::puts("PASS RTGI capture: camera cuts, viewports, scattered vertices, repeated meshes, the helper thread and texture pack cutouts");
     return passed ? 0 : 1;
 }

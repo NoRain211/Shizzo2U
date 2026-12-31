@@ -31,13 +31,15 @@ void d3d_rtgi_destroy(D3dRtgi *rtgi);
 struct D3dRtgiStats {
     uint32_t traced = 0, refitted = 0, reused = 0;
     uint64_t triangles = 0;
-    double collectMs = 0, waitMs = 0;
+    double collectMs = 0, waitMs = 0;  // the render thread's; helperMs is the scene thread's
+    double helperMs = 0;
     double buildMs = 0, traceMs = 0, temporalMs = 0, spatialMs = 0, compositeMs = 0, syncMs = 0;
 };
 D3dRtgiStats d3d_rtgi_take_stats(D3dRtgi *rtgi);
 
 /* Adds one draw to this frame's scene. Keeps only main-target, depth-writing,
-   transformed triangle draws and copies what it needs before returning.
+   transformed triangle draws. A helper thread builds the scene from them. stable:
+   the vertices and indices last until the next apply or discard; otherwise they are copied.
    Returns true when the draw joined the scene. */
 /* texture: the stage-0 view the D3D11 path sampled for this draw, or null when it
    had none or the view holds render-target/backbuffer content. alphaMask: the
@@ -51,7 +53,7 @@ D3dRtgiStats d3d_rtgi_take_stats(D3dRtgi *rtgi);
    traced GI when the camera allows it, as display passes between 60 Hz ticks do. */
 bool d3d_rtgi_add_draw(D3dRtgi *rtgi, const RecompD3dPresenterDrawCommand &draw,
     ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *alphaMask,
-    bool colorMaterial = false, bool reuse = false);
+    bool colorMaterial = false, bool reuse = false, bool stable = false);
 
 /* Drops the draws recorded since the last d3d_rtgi_apply without tracing them,
    for a scene that restarts or ends with no apply. GI history is kept unless

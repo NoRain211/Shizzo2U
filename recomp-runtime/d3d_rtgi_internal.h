@@ -16,9 +16,13 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -99,6 +103,58 @@ inline constexpr UINT stampsPerSlot = 5, timers11 = 6;
 // Guest vertex buffer, compacted vertex_set, vertex count, stride and the vertices used.
 using RtgiMeshKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
 
+/* All that shapes a draw's scene geometry besides its vertices and indices. The
+   skinning and index loops read only this, so equal inputs give an equal
+   RtgiMesh. Zeroed before it is filled, as it is hashed as bytes. */
+struct MeshInputs {
+    uint32_t vertexAddress, vertexSet, indexAddress;
+    uint32_t vertexCount, stride, indexCount, triangles, primitive, cull, weights;
+    uint32_t normalOffset, texcoordOffset, diffuseOffset;
+    uint32_t alphaTest, colorMaterial;
+    Float2 uvScale;
+    float world[4][16];
+    // The rest only shapes a color material's tints.
+    uint32_t lit, normalize, lights, black, factor;
+    float normalMatrix[16], ambient[3], diffuse[3], directions[8][4], colors[8][4];
+};
+static_assert(sizeof(MeshInputs) ==
+    20 * 4 + 2 * 4 + (4 * 16 + 16 + 3 + 3 + 32 + 32) * 4, "MeshInputs must have no hidden padding");
+
+// What a draw adds to the scene, handed to the helper thread.
+struct RtgiJob {
+    MeshInputs inputs;
+    const unsigned char *vertices = nullptr, *indices = nullptr;
+    std::vector<unsigned char> copy;  // behind them, when the caller's own do not last
+    RtgiMaterial material{opaqueMaterial, 0, 1, 1};
+    ComPtr<ID3D11ShaderResourceView> alphaTexture, colorTexture;
+    bool fighter = false;
+};
+
+/* Builds the scene beside the render thread, which submits the same draws meanwhile. Everything addMesh
+   touches belongs to the helper from the first add until finish returns. */
+struct RtgiHelper {
+    static constexpr size_t batchSize = 32;
+    std::mutex mutex;
+    std::condition_variable wake, idle;
+    std::vector<RtgiJob> jobs;
+    bool busy = false, stop = false;
+    double workMs = 0;  // read after finish
+    std::thread thread;
+    void start(D3dRtgi &r);
+    void add(RtgiJob &&job);
+    void finish();
+    ~RtgiHelper();
+};
+
+// Which of a draw's vertices its triangles use, and the triangles between those. A mesh keeps its own while
+// its vertices move, so this is worked out once.
+struct RtgiTopology {
+    std::vector<uint16_t> vertices;
+    std::vector<uint32_t> indices;  // into vertices
+    uint32_t usedHash = 0;
+    UINT64 used = 0;  // the trace it was last seen in
+};
+
 /* A draw's finished scene geometry, kept so that a draw repeated from the same
    inputs copies it instead of skinning again. Empty until its second sight: a
    moving mesh has new inputs every frame, and would only fill the cache. */
@@ -106,7 +162,6 @@ struct RtgiMesh {
     std::vector<Float3> positions, normals, tints;
     std::vector<Float2> uvs;
     std::vector<uint32_t> indices;  // from its own first vertex
-    uint32_t usedHash = 0;
     bool alphaTest = false, colorMaterial = false;
     uint32_t alphaSlice = 0, colorSlice = 0;  // where its textures were last cached
     UINT64 used = 0;  // the trace it was last seen in
@@ -139,7 +194,7 @@ struct D3dRtgi {
     std::vector<Float3> motions, previousPositions;
     std::map<RtgiMeshKey, size_t> meshes, previousMeshes;
     std::unordered_map<uint64_t, RtgiMesh> meshCache;  // by the hash of everything it is made from
-    uint16_t usedVertices[65536], vertexRemap[65536];  // of the draw being added, each other's inverse
+    std::unordered_map<uint64_t, RtgiTopology> topologies;  // by the hash of everything it is made from
     std::vector<uint32_t> indices;
     // A frame whose triangles match the last traced frame's refits that BLAS.
     std::vector<uint32_t> previousIndices;
@@ -162,7 +217,8 @@ struct D3dRtgi {
     float strength = 1;
     bool split = false;
     bool hitColor = true;
-    bool failed = false, unawaitedWork = false, historyValid = false, alphaFullLogged = false, colorFullLogged = false;
+    std::atomic<bool> failed{false};
+    bool unawaitedWork = false, historyValid = false, alphaFullLogged = false, colorFullLogged = false;
     bool timing = false;
     // reuse: a display pass between 60 Hz ticks reprojects the last traced GI.
     bool captureOpen = false, reuse = false;
@@ -173,14 +229,14 @@ struct D3dRtgi {
     RtgiTimer11 timer11[timers11];
     UINT64 passes = 0;
     D3dRtgiStats stats;
+    RtgiHelper helper;  // last, so that its thread ends before what it works on
 };
 
 inline void fail(D3dRtgi &r, const char *operation, HRESULT result = E_FAIL)
 {
-    if (!r.failed)
+    if (!r.failed.exchange(true))
         std::fprintf(stderr, "recomp rtgi: %s (0x%08lX)\n", operation,
             static_cast<unsigned long>(result));
-    r.failed = true;
 }
 
 #endif

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <utility>
 
 #include "d3d_rtgi_internal.h"
 #include "d3d_rtgi_composite.h"
@@ -353,6 +354,7 @@ D3dRtgi *d3d_rtgi_create(ID3D11Device *device, uint32_t width, uint32_t height,
         const char *hitColor = std::getenv("RECOMP_D3D_RTGI_HITCOLOR");
         r->hitColor = !hitColor || std::strcmp(hitColor, "0") != 0;
         initialize(*r, device);
+        r->helper.start(*r);
         std::fprintf(stderr, "recomp rtgi: tracing %ux%u (1/%u scale)\n",
             r->traceWidth, r->traceHeight, r->scale);
         return r.release();
@@ -390,7 +392,9 @@ void d3d_rtgi_destroy(D3dRtgi *r)
 D3dRtgiStats d3d_rtgi_take_stats(D3dRtgi *r)
 {
     if (!r) return {};
-    const D3dRtgiStats stats = r->stats;
+    r->helper.finish();
+    D3dRtgiStats stats = r->stats;
+    stats.helperMs = std::exchange(r->helper.workMs, 0.0);
     r->stats = {};
     return stats;
 }
@@ -810,10 +814,14 @@ static void closeCapture(D3dRtgi &r)
         for (UINT i = 0; i < alphaSlices; ++i)
             if (cache[i].source && r.capture - cache[i].used > 600) cache[i].source.Reset();
     // Forget meshes that moved on at once, and ones out of sight for a few seconds.
-    if (r.frame % 8 == 0)
+    if (r.frame % 8 == 0) {
         for (auto mesh = r.meshCache.begin(); mesh != r.meshCache.end();)
             if (mesh->second.used + (mesh->second.positions.empty() ? 1 : 240) < r.frame) mesh = r.meshCache.erase(mesh);
             else ++mesh;
+        for (auto topology = r.topologies.begin(); topology != r.topologies.end();)
+            if (topology->second.used + 240 < r.frame) topology = r.topologies.erase(topology);
+            else ++topology;
+    }
     ++r.capture;
     r.cameraTriangles = 0;
     r.captureOpen = r.reuse = false;
@@ -823,6 +831,7 @@ static void closeCapture(D3dRtgi &r)
 void d3d_rtgi_discard(D3dRtgi *r, bool forget)
 {
     if (r == nullptr) return;
+    r->helper.finish();
     if (r->captureOpen) closeCapture(*r);
     if (forget) r->historyValid = false;
 }
@@ -841,6 +850,10 @@ bool d3d_rtgi_apply(D3dRtgi *r, ID3D11DeviceContext *context, ID3D11RenderTarget
     ID3D11ShaderResourceView *color, ID3D11ShaderResourceView *depth, uint32_t depthSamples)
 {
     bool applied = false, wroteTarget = false;
+    if (r) {
+        const CpuClock clock(r->timing ? &r->stats.collectMs : nullptr);
+        r->helper.finish();
+    }
     const bool recorded = r && (r->reuse ? r->reuseDraws != 0 : !r->indices.empty());
     if (recorded && !r->failed && context && target && (color || r->reuse) && depth) {
         try {

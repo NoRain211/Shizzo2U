@@ -456,7 +456,8 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
        draw actually consumed, and only the latter can explain the frame. */
     recompD3dCountDrawTexture(draw_texture_tally, draw, resolved.has_texture);
     // views[3] is stage 0's volume, views[1] its mask.
-    collectRtgiDraw(presenter, draw, resolved.views[draw.texture.volume_depth != 0u ? 3u : 0u], resolved.views[1]);
+    collectRtgiDraw(presenter, draw, resolved.views[draw.texture.volume_depth != 0u ? 3u : 0u], resolved.views[1],
+        record != nullptr && presenter->replay_geometry);
 
     const D3D11_VIEWPORT whole = presenter->bound.viewport;
     const UINT index_count = draw.primitive_type == 7u ? draw.triangle_count * 3u : draw.index_count;

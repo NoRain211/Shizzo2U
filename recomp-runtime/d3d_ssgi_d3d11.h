@@ -419,7 +419,7 @@ void prepareRtgi(RecompD3dPresenter *presenter)
 
 // Adds a submitted draw to the DXR scene.
 void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
-    ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask)
+    ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask, bool stable)
 {
 #ifdef RECOMP_RTGI
     if (recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI &&
@@ -432,12 +432,12 @@ void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDraw
             // RTGI caches texture content, so it must not see what this frame renders.
             if (draw.texture_is_backbuffer || findRenderTarget(presenter, draw.texture) != nullptr) texture = nullptr;
             if (draw.has_alpha_mask && findRenderTarget(presenter, draw.alpha_mask) != nullptr) mask = nullptr;
-            if (d3d_rtgi_add_draw(presenter->rtgi, draw, texture, mask, plain, presenter->shadow_reuse_map))
+            if (d3d_rtgi_add_draw(presenter->rtgi, draw, texture, mask, plain, presenter->shadow_reuse_map, stable))
                 presenter->rtgi_has_draws = true;
         }
     }
 #else
-    (void)presenter; (void)draw; (void)texture; (void)mask;
+    (void)presenter; (void)draw; (void)texture; (void)mask; (void)stable;
 #endif
 }
 
@@ -449,10 +449,10 @@ void reportRtgiStats(RecompD3dPresenter *presenter)
         const D3dRtgiStats gi = d3d_rtgi_take_stats(presenter->rtgi);
         if (gi.traced || gi.reused) {
             std::fprintf(stderr, "recomp rtgi: traced=%u refitted=%u reused=%u tris=%llu "
-                "collect_ms=%.2f build_ms=%.2f trace_ms=%.2f temporal_ms=%.2f spatial_ms=%.2f "
+                "collect_ms=%.2f helper_ms=%.2f build_ms=%.2f trace_ms=%.2f temporal_ms=%.2f spatial_ms=%.2f "
                 "composite_ms=%.2f sync_ms=%.2f wait_ms=%.2f\n",
                 gi.traced, gi.refitted, gi.reused, static_cast<unsigned long long>(gi.triangles),
-                gi.collectMs, gi.buildMs, gi.traceMs, gi.temporalMs, gi.spatialMs,
+                gi.collectMs, gi.helperMs, gi.buildMs, gi.traceMs, gi.temporalMs, gi.spatialMs,
                 gi.compositeMs, gi.syncMs, gi.waitMs);
         }
     }
