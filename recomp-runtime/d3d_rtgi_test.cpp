@@ -320,7 +320,8 @@ bool helperThread(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
             CHECK(d3d_rtgi_add_draw(r, draw, nullptr, nullptr, false, false, stable));
             if (!stable) std::memset(scratch, 0, sizeof scratch);
         }
-        r->helper.finish();
+        d3d_rtgi_finish(r);
+        std::memset(lasting.data(), 0, lasting.size() * sizeof(Vertex));  // a finished draw's memory may go
         CHECK(r->positions.size() == meshes * 4 && r->indices.size() == meshes * 12);
         for (int m = 0; m < meshes; ++m) {
             CHECK(r->positions[m * 4].x == kWall[0].x + 10.0f * m + 0.25f * frame);

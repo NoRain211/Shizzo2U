@@ -370,6 +370,7 @@ D3dRtgi *d3d_rtgi_create(ID3D11Device *device, uint32_t width, uint32_t height,
 void d3d_rtgi_destroy(D3dRtgi *r)
 {
     if (!r) return;
+    r->helper.finish();  // also when the tracer is leaked below
     const auto removed12 = [r] { return FAILED(r->device12->GetDeviceRemovedReason()); };
     // ExecuteCommandLists ran without a following Signal; leaking beats freeing live GPU resources.
     if (r->unawaitedWork && !removed12()) return;
@@ -826,6 +827,11 @@ static void closeCapture(D3dRtgi &r)
     r.cameraTriangles = 0;
     r.captureOpen = r.reuse = false;
     r.reuseDraws = 0;
+}
+
+void d3d_rtgi_finish(D3dRtgi *r)
+{
+    if (r != nullptr) r->helper.finish();
 }
 
 void d3d_rtgi_discard(D3dRtgi *r, bool forget)
