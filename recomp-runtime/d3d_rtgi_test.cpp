@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RTGI scene capture on a DXR device: camera cuts, scattered vertices and texture pack cutouts.
+// RTGI scene capture on a DXR device: camera cuts, scattered vertices, repeated meshes and texture pack cutouts.
 #include "d3d_rtgi_internal.h"
 
 #include <cmath>
@@ -227,6 +227,72 @@ bool scatteredVertices(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &
     return true;
 }
 
+// A repeated draw copies its kept geometry, which must match a rebuilt one after any input changes.
+bool repeatedMeshes(D3dRtgi *r, ID3D11DeviceContext *context, const Targets &t)
+{
+    std::vector<Vertex> wall(kWall, kWall + 4);
+    uint16_t indices[6];
+    std::memcpy(indices, kQuad, sizeof indices);
+    float worldX = 0, light = 0.25f;
+    const auto add = [&] {
+        for (const uint32_t address : {0x1000u, 0x2000u}) {  // the second mesh starts at vertex 4
+            auto draw = meshDraw(wall.data(), 4, indices, 6);
+            draw.interp_source.vertex_address = address;
+            draw.has_texture = draw.directional.enabled = true;
+            for (int i = 0; i < 16; i += 5) draw.directional.world_transforms[0][i] = 1;
+            draw.directional.world_transforms[0][12] = worldX;
+            for (float &ambient : draw.directional.ambient_emissive) ambient = light;
+            if (!d3d_rtgi_add_draw(r, draw, t.color.Get(), nullptr, true)) return false;
+        }
+        return true;
+    };
+    const auto same = [](const auto &a, const auto &b) {
+        return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof a[0]) == 0;
+    };
+    for (int step = 0; step < 5; ++step) {
+        if (step == 1) wall[2].y -= 1;
+        if (step == 2) worldX = 0.5f;
+        if (step == 3) light = 0.75f;
+        if (step == 4) std::swap(indices[0], indices[1]);
+        for (int frame = 0; frame < 3; ++frame) {
+            CHECK(add());
+            if (step == 2) CHECK(std::fabs(r->motions[5].x - (frame == 0 ? 0.5f : 0.0f)) < 1e-6f);
+            apply(r, context, t);
+            CHECK(!r->failed);
+        }
+        size_t kept = 0;
+        for (const auto &mesh : r->meshCache) kept += !mesh.second.positions.empty();
+        CHECK(kept == size_t(step + 1) * 2);
+        CHECK(add());
+        const auto positions = r->positions, normals = r->normals, tints = r->tints;
+        const auto uvs = r->uvs;
+        const auto sceneIndices = r->indices;
+        d3d_rtgi_discard(r);
+        const auto cache = std::move(r->meshCache);
+        r->meshCache.clear();
+        CHECK(add());
+        CHECK(positions.size() == 8 && same(positions, r->positions) && same(normals, r->normals) &&
+            same(uvs, r->uvs) && same(tints, r->tints) && same(sceneIndices, r->indices));
+        CHECK(std::fabs(tints[4].x - light) < 1e-6f && positions[4].x == wall[0].x + worldX);
+        d3d_rtgi_discard(r);
+        r->meshCache = cache;
+    }
+    // Out of sight for long enough, they are forgotten.
+    for (int frame = 0; frame < 256; ++frame) {
+        CHECK(d3d_rtgi_add_draw(r, meshDraw(kWall, 4, kQuad, 6), nullptr, nullptr));
+        apply(r, context, t);
+    }
+    CHECK(!r->failed && r->meshCache.size() == 1);
+    // A fighter's parts are never kept.
+    auto fighter = meshDraw(kWall, 4, kQuad, 6, 0);
+    fighter.fighter = RECOMP_D3D_FIGHTER_DRAW;
+    fighter.interp_source.vertex_address = 0x4000;
+    CHECK(d3d_rtgi_add_draw(r, fighter, nullptr, nullptr));
+    CHECK(r->positions.size() == 4 && r->meshCache.size() == 1);
+    d3d_rtgi_discard(r);
+    return true;
+}
+
 // A texture pack image is a cutout like the guest's own: with generated mips, which makes it a render
 // target, and in BC7. Neither changes, so each is copied once.
 bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context, const Targets &t)
@@ -376,7 +442,9 @@ int main()
     rtgi = create();
     passed &= rtgi && scatteredVertices(rtgi.get(), context.Get(), targets);
     rtgi = create();
+    passed &= rtgi && repeatedMeshes(rtgi.get(), context.Get(), targets);
+    rtgi = create();
     passed &= rtgi && packCutouts(rtgi.get(), device.Get(), context.Get(), targets);
-    if (passed) std::puts("PASS RTGI capture: camera cuts, viewports, scattered vertices and texture pack cutouts");
+    if (passed) std::puts("PASS RTGI capture: camera cuts, viewports, scattered vertices, repeated meshes and texture pack cutouts");
     return passed ? 0 : 1;
 }

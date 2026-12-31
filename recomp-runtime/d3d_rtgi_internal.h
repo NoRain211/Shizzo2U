@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <map>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include "d3d_rtgi.h"
@@ -95,6 +96,22 @@ struct RtgiTimer11 {
 };
 inline constexpr UINT stampsPerSlot = 5, timers11 = 6;
 
+// Guest vertex buffer, compacted vertex_set, vertex count, stride and the vertices used.
+using RtgiMeshKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+
+/* A draw's finished scene geometry, kept so that a draw repeated from the same
+   inputs copies it instead of skinning again. Empty until its second sight: a
+   moving mesh has new inputs every frame, and would only fill the cache. */
+struct RtgiMesh {
+    std::vector<Float3> positions, normals, tints;
+    std::vector<Float2> uvs;
+    std::vector<uint32_t> indices;  // from its own first vertex
+    uint32_t usedHash = 0;
+    bool alphaTest = false, colorMaterial = false;
+    uint32_t alphaSlice = 0, colorSlice = 0;  // where its textures were last cached
+    UINT64 used = 0;  // the trace it was last seen in
+};
+
 struct D3dRtgi {
     ComPtr<ID3D11Device5> device11;
     ComPtr<ID3D11DeviceContext4> context11;
@@ -118,11 +135,10 @@ struct D3dRtgi {
     std::vector<Float3> positions;
     std::vector<Float3> normals;  // skinned vertex normals; zero when the draw has none
     // World motion since the previous frame, so moving meshes keep their GI history.
-    // A mesh is its guest vertex buffer, compacted vertex_set and the vertices it uses;
-    // repeated draws sharing a key are marked ambiguousMesh rather than paired by order.
-    using MeshKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+    // Repeated draws sharing a key are marked ambiguousMesh rather than paired by order.
     std::vector<Float3> motions, previousPositions;
-    std::map<MeshKey, size_t> meshes, previousMeshes;
+    std::map<RtgiMeshKey, size_t> meshes, previousMeshes;
+    std::unordered_map<uint64_t, RtgiMesh> meshCache;  // by the hash of everything it is made from
     uint16_t usedVertices[65536], vertexRemap[65536];  // of the draw being added, each other's inverse
     std::vector<uint32_t> indices;
     // A frame whose triangles match the last traced frame's refits that BLAS.

@@ -809,6 +809,11 @@ static void closeCapture(D3dRtgi &r)
     for (auto *cache : {r.alphaCache, r.colorCache})
         for (UINT i = 0; i < alphaSlices; ++i)
             if (cache[i].source && r.capture - cache[i].used > 600) cache[i].source.Reset();
+    // Forget meshes that moved on at once, and ones out of sight for a few seconds.
+    if (r.frame % 8 == 0)
+        for (auto mesh = r.meshCache.begin(); mesh != r.meshCache.end();)
+            if (mesh->second.used + (mesh->second.positions.empty() ? 1 : 240) < r.frame) mesh = r.meshCache.erase(mesh);
+            else ++mesh;
     ++r.capture;
     r.cameraTriangles = 0;
     r.captureOpen = r.reuse = false;
