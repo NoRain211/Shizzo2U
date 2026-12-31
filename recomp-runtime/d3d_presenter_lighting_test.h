@@ -342,6 +342,8 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
         {0.0f, 2.0f, 0.5f, 1.0f, 0xffffffffu}, {2.0f, 2.0f, 0.5f, 1.0f, 0xffffffffu},
     };
 
+    // A wall across the light, this far from the floor. Zero leaves it out.
+    float wall = 0.0f;
     /* use_packet replays the frame as D3dInterpRunner does: the shadow map is built from
        the packet first, and the lit floor takes it in its forward pixel shader. A serial
        names each draw's replay record. */
@@ -426,8 +428,15 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
                 submit(&floor_cmd) != RECOMP_D3D_PRESENTER_OK || submit(&fighter) != RECOMP_D3D_PRESENTER_OK)
                 return false;
         } else {
+            const float wx = 0.6f * wall, wy = 0.8f * wall;
+            const LitVertex wall_verts[] = {
+                {wx - 3.2f, wy + 2.4f,  4.0f, 0, 1, 0, 0, 0}, {wx + 3.2f, wy - 2.4f,  4.0f, 0, 1, 0, 1, 0},
+                {wx - 3.2f, wy + 2.4f, -4.0f, 0, 1, 0, 0, 1}, {wx + 3.2f, wy - 2.4f, -4.0f, 0, 1, 0, 1, 1},
+            };
+            auto wall_cmd = makeDraw(wall_verts, 4u, quad_idx, 6u);
             if (submit(&floor_cmd) != RECOMP_D3D_PRESENTER_OK) return false;
             if (submit(&caster_cmd) != RECOMP_D3D_PRESENTER_OK) return false;
+            if (wall > 0.0f && submit(&wall_cmd) != RECOMP_D3D_PRESENTER_OK) return false;
         }
 
         RecompD3dPresenterCommand hud{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
@@ -593,6 +602,19 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             passed = false;
         }
         passed &= expect("destroy replayed shadow presenter", d3d_backend_destroy(&presenter));
+    }
+    // A far wall must neither darken the floor nor hide the box's shadow behind its own. A near wall darkens it.
+    for (const float distance : {18.0f, 6.0f}) {
+        if (!passed || !(passed = expect("create far shadow presenter", d3d_backend_create(&config, &presenter)))) break;
+        wall = distance;
+        unsigned char shadowed[3]{}, lit_px[3]{};
+        const bool read = submitScene(presenter, 1u, true) &&
+            readPixel(0u, shadow_x, shadow_y, shadowed) && readPixel(0u, lit_x, lit_y, lit_px);
+        if (!read || shadowDarker(shadowed, lit_px) != (distance > 14.0f)) {
+            std::fprintf(stderr, "FAIL wall %.0f m away: under the box=%u beside it=%u\n", distance, shadowed[1], lit_px[1]);
+            passed = false;
+        }
+        passed &= expect("destroy far shadow presenter", d3d_backend_destroy(&presenter));
     }
 
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);

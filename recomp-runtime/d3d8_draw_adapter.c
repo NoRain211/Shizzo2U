@@ -1888,6 +1888,7 @@ static bool projected_add_stages(uint32_t device)
 
 static uint32_t draw_submitted;
 uint8_t recomp_d3d8_drawing_fighter;
+uint16_t recomp_d3d8_stage_area;
 
 /* 2D art at a larger size: the presenter keeps a draw's samples inside its
    texcoords' box (d3d_draw_shader.cpp), which only works when the draw is one
@@ -2399,6 +2400,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     zero_draw_command(draw);
     draw->target = target;
     draw->fighter = recomp_d3d8_drawing_fighter;
+    draw->stage_area = recomp_d3d8_stage_area;
     draw->fvf = *recomp_memory_u32(device + 0x798u);
     const bool program = (draw->fvf & 1u) != 0u;
     if (program) attach_program(device, draw, &draw_program_scratch);

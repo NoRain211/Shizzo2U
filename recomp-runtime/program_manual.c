@@ -205,6 +205,9 @@ static void fighter_draw(void)
 {
     game_render_draw_offscreen = recomp_d3d_presenter_shadow_active();
     recomp_d3d8_drawing_fighter = RECOMP_D3D_FIGHTER_DRAW;
+    /* stage_area_shift_fighters (0x102dc0) moves them into another area's coordinates:
+       g_stage_slot (0x8783a9) is the loaded half of the stage, 0x87d570 the area in it. */
+    recomp_d3d8_stage_area = (uint16_t)(*recomp_memory(0x008783a9u, 1u) << 8u | *recomp_memory(0x0087d570u, 1u));
     sub_0005B490();
     recomp_d3d8_drawing_fighter = 0u;
     game_render_draw_offscreen = false;

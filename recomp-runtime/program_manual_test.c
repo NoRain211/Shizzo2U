@@ -29,7 +29,7 @@ static float nine_sixteenths = 0.5625f, seen_shape; /* 0x3c2cec */
 static float back_buffer_shape = 1.5f, seen_reflection; /* 0x877ea0 */
 static uint32_t video_flags;
 static float screen_aspect = 16.0f / 9.0f;
-static uint8_t bgm_mode, bgm_players, bgm_stage_slot, bgm_stage_ids[4];
+static uint8_t bgm_mode, bgm_players, stage_area, bgm_stage_slot, bgm_stage_ids[4];
 static uint8_t bgm_side0_human, bgm_side0_char, bgm_side1_char;
 static uint8_t bgm_story_char, bgm_opp_index, bgm_online_active;
 static uint32_t bgm_frontend_mode, bgm_ret_eax;
@@ -56,6 +56,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087cfa0u && width == 1u) return &bgm_mode;
     if (address == 0x008783a8u && width == 1u) return &bgm_players;
     if (address == 0x008783a9u && width == 1u) return &bgm_stage_slot;
+    if (address == 0x0087d570u && width == 1u) return &stage_area;
     if (address >= 0x0087cfa4u && address + width <= 0x0087cfa8u && width == 1u)
         return &bgm_stage_ids[address - 0x0087cfa4u];
     if (address == 0x0087ae30u && width == 1u) return &bgm_side0_human;
@@ -472,6 +473,7 @@ bool game_render_draw_offscreen;
 static bool shadow_map_active, fighter_drawn_whole;
 bool recomp_d3d_presenter_shadow_active(void) { return shadow_map_active; }
 uint8_t recomp_d3d8_drawing_fighter;
+uint16_t recomp_d3d8_stage_area;
 static uint8_t seen_fighter;
 void sub_0005B490(void)
 {
@@ -495,6 +497,12 @@ static int test_fighter_draw(void)
         flush();
         if (seen_fighter != 0u) return 0;
     }
+    bgm_stage_slot = 1u;
+    stage_area = 3u;
+    recomp_lookup_manual(0x0005b490u)();
+    bgm_stage_slot = stage_area = 0u;
+    if (recomp_d3d8_stage_area != 0x103u) return 0;
+    flush();
     return 1;
 }
 

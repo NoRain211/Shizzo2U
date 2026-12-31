@@ -85,7 +85,7 @@ bool ensureShadow(RecompD3dPresenter *presenter)
     }
     presenter->shadow_map = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, map_format,
         SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-        kRecompShadowMapSize, kRecompShadowMapSize);
+        kRecompShadowMapSize * kRecompShadowTiles, kRecompShadowMapSize);
     if (presenter->shadow_map == nullptr) {
         std::fprintf(stderr, "recomp d3d presenter: shadow map create failed: %s\n", SDL_GetError());
         releaseShadow(presenter);
@@ -95,8 +95,9 @@ bool ensureShadow(RecompD3dPresenter *presenter)
     const std::string caster_hlsl =
         "[[vk::binding(0, RECOMP_UNIFORM_SET)]] cbuffer Shadow : register(b0) { " RECOMP_SHADOW_FIELDS " };\n"
         "struct VSIn { [[vk::location(0)]] float3 pos : POSITION; };\n"
-        "float4 vs_main(VSIn input) : SV_Position { return mul(float4(input.pos, 1.0), sh_light_vp); }\n"
-        "void ps_main() {}\n";
+        RECOMP_SHADOW_CASTER_HLSL
+        "CasterOut vs_main(VSIn input) { return recompShadowCaster(input.pos); }\n"
+        "void ps_main(CasterOut input) { clip(input.inside); }\n";
     SDL_GPUShader *caster_vs = createShader(presenter, caster_hlsl, true, {}, 0u, 1u, "vs_main");
     SDL_GPUShader *caster_ps = createShader(presenter, caster_hlsl, false, {}, 0u, 0u, "ps_main");
     if (caster_vs != nullptr && caster_ps != nullptr) {
@@ -227,16 +228,19 @@ bool rasterizeShadow(RecompD3dPresenter *presenter, const RecompShadowConstants 
     ds.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, nullptr, 0u, &ds);
     if (pass == nullptr) return false;
-    SDL_GPUViewport vp{0.0f, 0.0f, static_cast<float>(kRecompShadowMapSize),
-        static_cast<float>(kRecompShadowMapSize), 0.0f, 1.0f};
-    SDL_SetGPUViewport(pass, &vp);
     SDL_BindGPUGraphicsPipeline(pass, presenter->shadow_caster_pipeline);
-    SDL_PushGPUVertexUniformData(commands, 0u, &constants, sizeof constants);
     SDL_GPUBufferBinding vbind{presenter->shadow_vb, 0u};
     SDL_GPUBufferBinding ibind{presenter->shadow_ib, 0u};
     SDL_BindGPUVertexBuffers(pass, 0u, &vbind, 1u);
     SDL_BindGPUIndexBuffer(pass, &ibind, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    SDL_DrawGPUIndexedPrimitives(pass, static_cast<uint32_t>(scene.indices.size()), 1u, 0u, 0, 0u);
+    for (uint32_t tile = 0u; tile < kRecompShadowTiles; ++tile) {
+        const float size = static_cast<float>(kRecompShadowMapSize);
+        const SDL_GPUViewport vp{size * static_cast<float>(tile), 0.0f, size, size, 0.0f, 1.0f};
+        const RecompShadowConstants tile_constants = recomp_shadow_tile_constants(constants, tile);
+        SDL_SetGPUViewport(pass, &vp);
+        SDL_PushGPUVertexUniformData(commands, 0u, &tile_constants, sizeof tile_constants);
+        SDL_DrawGPUIndexedPrimitives(pass, static_cast<uint32_t>(scene.indices.size()), 1u, 0u, 0, 0u);
+    }
     SDL_EndGPURenderPass(pass);
     return true;
 }

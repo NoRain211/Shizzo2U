@@ -2,10 +2,11 @@
 /* Opt-in dynamic directional shadow map (RECOMP_D3D_SHADOWS=map), shared by
    the SDL_GPU (Vulkan, Direct3D 12, Metal) and Direct3D 11 presenters: caster
    collection, light and frustum choice, scene-lighting boundaries, constants
-   and HLSL. The map is a 2048x2048 depth target with a texel-snapped frustum
-   on the fighters, built once per authentic 60 Hz frame; interpolated
-   sub-frames reuse it. Lit fighters sample it in their forward pixel shader
-   (recomp_char_shadow). The screen-space stage pass uses the same 3x3 PCF. */
+   and HLSL. The map is a depth target of two 2048x2048 tiles, all casters and
+   those near the fighters, with a texel-snapped frustum on the fighters, built
+   once per authentic 60 Hz frame; interpolated sub-frames reuse it. Lit fighters
+   sample it in their forward pixel shader (recomp_char_shadow). The screen-space
+   stage pass uses the same 3x3 PCF. */
 #ifndef DOA2U_RECOMP_D3D_SHADOW_H
 #define DOA2U_RECOMP_D3D_SHADOW_H
 
@@ -30,6 +31,13 @@ constexpr uint32_t kRecompShadowMapSize = 2048u;
 constexpr float kRecompShadowDist = 24.0f;
 constexpr float kRecompShadowNear = 1.0f;
 constexpr float kRecompShadowFar = 49.0f;
+/* A shadow fades out between these distances (metres) from its caster (RECOMP_SHADOW_PCF_HLSL). The
+   guest's light on a fighter can be level and blocked by nothing: without a limit the house beside
+   Koku An's yard shades all of it from the moment the camera has seen it. */
+constexpr float kRecompShadowFadeNear = 8.0f, kRecompShadowFadeFar = 14.0f;
+/* The map's first tile holds every caster. The second leaves out those over kRecompShadowFadeNear from
+   the fighters towards the light, so a faded wall cannot hide a nearer caster's shadow. */
+constexpr uint32_t kRecompShadowTiles = 2u;
 // Unlit stage casters: vertex cap and largest extent (sky domes and shells are bigger).
 constexpr uint32_t kRecompShadowStageMaxVertices = 12288u;
 constexpr float kRecompShadowStageMaxExtent = 45.0f;
@@ -45,6 +53,11 @@ constexpr uint32_t kRecompShadowMaxIndices = kRecompShadowLitIndices + kRecompSh
 constexpr float kRecompShadowCacheJump = 15.0f;
 // A mesh reappearing this close (metres) to a cached copy is that copy, moved.
 constexpr float kRecompShadowPropStep = 0.5f;
+// A mesh undrawn for this many frames in plain view is gone (recomp_shadow_gone). Debris, small
+// (metres) and drawn for few frames, is given less time.
+constexpr uint32_t kRecompShadowGoneFrames = 120u, kRecompShadowDebrisGoneFrames = 30u;
+constexpr uint32_t kRecompShadowDebrisDrawnFrames = 10u;
+constexpr float kRecompShadowDebrisSize = 1.0f;
 // Shadow frustum half extents; a smaller tier waits this many frames before it shrinks.
 constexpr float kRecompShadowHalfExtTiers[] = {8.0f, 12.0f, 16.0f, 24.0f};
 constexpr uint32_t kRecompShadowShrinkFrames = 30u;
@@ -67,7 +80,7 @@ struct RecompShadowConstants {
     float inv_vp[16];
     float light_vp[16];
     float sun_dir[4];    // xyz toward light, w shadow floor brightness
-    float screen[4];     // x, y unused; z 1/map size, w world units per shadow texel
+    float screen[4];     // x least depth in the tile, y unused; z 1/map size, w world units per shadow texel
     float depth_map[4];  // x, y unused; depth size (z, w)
     float fog[4];        // RecompSceneFog encoding
     float fog_depth[4];  // x fog_depth[1], y 1/(far - near) bias scale, z P22, w 1/P32 (for linear z)
@@ -82,6 +95,7 @@ struct RecompShadowStageEntry {
     float pivot[3]{};
     uint32_t superseded_frame = 0u;
     uint32_t drawn_frames = 1u;  // authentic frames the guest drew this pose in
+    uint32_t missing_frames = 0u;  // frames since then with it wholly in view
     float bmin[3]{}, bmax[3]{};
     std::vector<float> vertices;    // xyz world positions
     std::vector<uint32_t> indices;  // triangle list, 0-based
@@ -135,6 +149,7 @@ struct RecompShadowScene {
     uint32_t stage_cache_vertices = 0u, stage_cache_indices = 0u;
     float stage_anchor[3]{};
     bool has_stage_anchor = false;
+    uint16_t stage_area = 0u;  // the fighters' (RecompD3dPresenterDrawCommand::stage_area)
     uint32_t caster_frame = 0u;
     std::vector<RecompShadowPacketDraw> packet_draws;
     // The packet predicts the final scene's boundary. A main clear restarts the replay count.
@@ -454,12 +469,38 @@ inline void recomp_shadow_grow_box(float lo[3], float hi[3], bool &has, const fl
    be another copy (Koku An's pillars) coming into view, and the first must keep
    casting. A prop takes short steps, or shows each pose for a frame or two.
    shortcut: a prop that rests, then moves further than that while off screen
-   leaves its old shadow until the cache clears; tell copies apart by the
-   guest's object if a stage shows one. */
+   leaves its old shadow until its old place is in view (recomp_shadow_gone);
+   tell copies apart by the guest's object if a stage shows one. */
 inline bool recomp_shadow_prop_moved(const RecompShadowStageEntry &entry, const float pivot[3])
 {
     const float dx = pivot[0] - entry.pivot[0], dy = pivot[1] - entry.pivot[1], dz = pivot[2] - entry.pivot[2];
     return entry.drawn_frames <= 2u || dx * dx + dy * dy + dz * dz < kRecompShadowPropStep * kRecompShadowPropStep;
+}
+
+/* Notes a frame that did not draw a cached entry; true once it must be gone (smashed,
+   or debris that has landed), not just off screen. The guest also hides walls, and what
+   hangs on them, between the camera and the fighters; those still cast, so only frames
+   with the entry beyond the fighters count. */
+inline bool recomp_shadow_gone(RecompShadowStageEntry &entry, const float view_projection[16], const float focus[3])
+{
+    const float fighters = focus[0] * view_projection[3] + focus[1] * view_projection[7] +
+        focus[2] * view_projection[11] + view_projection[15];
+    for (uint32_t c = 0u; c < 8u; ++c) {
+        const float x = (c & 1u) ? entry.bmax[0] : entry.bmin[0];
+        const float y = (c & 2u) ? entry.bmax[1] : entry.bmin[1];
+        const float z = (c & 4u) ? entry.bmax[2] : entry.bmin[2];
+        float clip[4];
+        for (int a = 0; a < 4; ++a)
+            clip[a] = x * view_projection[a] + y * view_projection[4 + a] + z * view_projection[8 + a] +
+                view_projection[12 + a];
+        // A little inside the edges, as the guest culls by its own bounds.
+        if (!(std::max(std::fabs(clip[0]), std::fabs(clip[1])) < 0.95f * clip[3] &&
+                clip[2] > 0.0f && clip[2] < clip[3] && clip[3] > fighters)) return false;
+    }
+    const bool debris = entry.drawn_frames <= kRecompShadowDebrisDrawnFrames &&
+        std::max({entry.bmax[0] - entry.bmin[0], entry.bmax[1] - entry.bmin[1],
+            entry.bmax[2] - entry.bmin[2]}) < kRecompShadowDebrisSize;
+    return ++entry.missing_frames >= (debris ? kRecompShadowDebrisGoneFrames : kRecompShadowGoneFrames);
 }
 
 // Appends a cached stage entry's casters when the batch has room.
@@ -570,6 +611,7 @@ inline void recomp_shadow_collect_caster(
                 note_compact(entry.bmin, entry.bmax);
                 if (entry.emitted_frame != scene.caster_frame) {
                     ++entry.drawn_frames;
+                    entry.missing_frames = 0u;
                     recomp_shadow_emit_cached(scene, entry);
                 }
                 return;
@@ -856,8 +898,23 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         return draw.fighter == RECOMP_D3D_FIGHTER_DRAW ||
             (draw.fighter == RECOMP_D3D_FIGHTER_QUEUE && near_fighters(draw.directional.world_transforms[0] + 12));
     };
-    for (size_t i = 0u; i < count; ++i)
-        if (fighter(i)) recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
+    // Another area's walls would stand anywhere in this one, under another light.
+    for (size_t i = 0u; i < count; ++i) {
+        const auto &draw = *draws[i].draw;
+        if (draw.fighter != RECOMP_D3D_FIGHTER_DRAW) continue;
+        if (draw.stage_area != scene.stage_area) {
+            scene.clearStageCache();
+            scene.has_last_map = scene.has_last_sun = false;
+            scene.stage_area = draw.stage_area;
+        }
+        break;
+    }
+    const float *view_projection = nullptr;
+    for (size_t i = 0u; i < count; ++i) {
+        if (!fighter(i)) continue;
+        if (draws[i].draw->has_transform) view_projection = draws[i].draw->view_projection;
+        recomp_shadow_collect_caster(scene, *draws[i].draw, draws[i].layout);
+    }
     float focus[3];
     float span = 0.0f;
     const bool has_focus = recomp_shadow_focus(scene, focus, span);
@@ -875,6 +932,11 @@ inline void recomp_shadow_collect_casters(RecompShadowScene &scene, const Recomp
         const bool translucent = draw.fighter == RECOMP_D3D_FIGHTER_QUEUE && draw.directional.enabled;
         if (!fighter(i) && !translucent)
             recomp_shadow_collect_caster(scene, draw, draws[i].layout, draw.directional.enabled);
+    }
+    if (view_projection != nullptr && has_focus) {
+        for (RecompShadowStageEntry &entry : scene.stage_cache)
+            if (entry.emitted_frame != scene.caster_frame && recomp_shadow_gone(entry, view_projection, focus))
+                entry.superseded_frame = scene.caster_frame;
     }
     const auto stale = [&](const RecompShadowStageEntry &entry) {
         if (entry.superseded_frame != scene.caster_frame || entry.emitted_frame == scene.caster_frame) return false;
@@ -1000,6 +1062,18 @@ inline bool recomp_shadow_prepare_map(RecompShadowScene &scene)
     scene.has_last_map = true;
     return true;
 }
+
+// The caster pass's constants for one of the map's tiles (kRecompShadowTiles).
+inline RecompShadowConstants recomp_shadow_tile_constants(RecompShadowConstants constants, uint32_t tile)
+{
+    constants.screen[0] = tile == 0u ? -1e6f
+        : (kRecompShadowDist - kRecompShadowFadeNear - kRecompShadowNear) / (kRecompShadowFar - kRecompShadowNear);
+    return constants;
+}
+
+// RECOMP_SHADOW_PCF_HLSL has these as numbers.
+static_assert(kRecompShadowFar - kRecompShadowNear == 48.0f && kRecompShadowFadeFar == 14.0f &&
+    kRecompShadowFadeFar - kRecompShadowFadeNear == 6.0f && kRecompShadowTiles == 2u);
 
 // The light a full shadow keeps, raised towards 1 (no shadow) while the shadows fade.
 inline float recomp_shadow_faded_floor(const RecompShadowScene &scene, float floor)
@@ -1215,6 +1289,12 @@ void recompSceneLightingReset(P &p, bool frame_end)
 #define RECOMP_SHADOW_FIELDS \
     "row_major float4x4 sh_inv_vp; row_major float4x4 sh_light_vp; " \
     "float4 sh_sun; float4 sh_screen; float4 sh_depth_map; float4 sh_fog; float4 sh_fog_depth;"
+
+#define RECOMP_SHADOW_CASTER_HLSL \
+    "struct CasterOut { float4 pos : SV_Position; float inside : TEXCOORD0; };\n" \
+    "CasterOut recompShadowCaster(float3 pos) {\n" \
+    " CasterOut o; o.pos = mul(float4(pos, 1.0), sh_light_vp);\n" \
+    " o.inside = o.pos.z - sh_screen.x; return o; }\n"
 
 #define RECOMP_SHADOW_APPLY_HLSL \
     RECOMP_SHADOW_PCF_HLSL \

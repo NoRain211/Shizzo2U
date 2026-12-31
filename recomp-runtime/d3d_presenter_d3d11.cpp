@@ -421,6 +421,7 @@ struct RecompD3dPresenter {
     /* Opt-in dynamic directional shadow map (d3d_shadow.h / d3d_shadow_d3d11.h). */
     RecompShadowScene shadow_scene;
     ID3D11VertexShader *shadow_caster_vs = nullptr;
+    ID3D11PixelShader *shadow_caster_ps = nullptr;
     ID3D11InputLayout *shadow_caster_layout = nullptr;
     ID3D11RasterizerState *shadow_caster_raster = nullptr;
     ID3D11DepthStencilState *shadow_caster_depth = nullptr;
