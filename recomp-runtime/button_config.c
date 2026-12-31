@@ -8,6 +8,7 @@
 #include "runner_assets.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The Controller page (4, frontend_options_controller_update at 0x11c330)
@@ -33,7 +34,10 @@
    Controllers (the shared set), then each connected controller by name, which
    the host's draw buffer clears after. A controller's item rebinds its
    model's own set. With four controllers there are six items, and the rows
-   scroll as the cursor leaves them. */
+   scroll as the cursor leaves them.
+
+   QUICK SETTINGS opens the same devices and rows over the paused fight
+   (quick_* below): the scene's sprites are not loaded there. */
 enum {
     CONTROLLER_PAGE = 4,
     REBIND_ROW = 3,
@@ -117,6 +121,7 @@ typedef struct RebindText {
        rows, listening) and the listening row. */
     const recomp_utf16 *devices[3], *labels[LABELS], *helps[3], *press[2];
     const recomp_utf16 *menu[RECOMP_INPUT_MENU_COUNT]; /* the keyboard's menu keys' rows */
+    const recomp_utf16 *reset; /* the last row over a fight, where the game's DEFAULT text is not used */
 } RebindText;
 
 /* English, French, German, Italian and Spanish; Japanese shows English. */
@@ -125,27 +130,27 @@ static const RebindText REBIND_LANGUAGES[5] = {
      {u"Keyboard", u"Controller", u"All Controllers"}, {u"Up", u"Down", u"Left", u"Right", u"Start", u"Back"},
      {u"Choose the keyboard or the controllers.", u"A: change.",
       u"Press the new key or button. The other device cancels."},
-     {u"Press a key", u"Press a button"}, {u"Confirm", u"Cancel"}},
+     {u"Press a key", u"Press a button"}, {u"Confirm", u"Cancel"}, u"Default"},
     {u"R\u00e9assigner", u"Modifier les touches du clavier et les boutons de manette en combat.",
      {u"Clavier", u"Manette", u"Toutes les manettes"}, {u"Haut", u"Bas", u"Gauche", u"Droite", u"Start", u"Back"},
      {u"Choisissez le clavier ou les manettes.", u"A : modifier.",
       u"Appuyez sur la nouvelle touche ou le nouveau bouton. L'autre appareil annule."},
-     {u"Une touche...", u"Un bouton..."}, {u"Valider", u"Annuler"}},
+     {u"Une touche...", u"Un bouton..."}, {u"Valider", u"Annuler"}, u"Par d\u00e9faut"},
     {u"Tastenbelegung", u"Tastaturtasten und Controller-Tasten im Kampf \u00e4ndern.",
      {u"Tastatur", u"Controller", u"Alle Controller"}, {u"Hoch", u"Runter", u"Links", u"Rechts", u"Start", u"Back"},
      {u"W\u00e4hle die Tastatur oder die Controller.", u"A: \u00e4ndern.",
       u"Dr\u00fccke die neue Taste. Das andere Ger\u00e4t bricht ab."},
-     {u"Taste...", u"Knopf..."}, {u"Best\u00e4tigen", u"Abbrechen"}},
+     {u"Taste...", u"Knopf..."}, {u"Best\u00e4tigen", u"Abbrechen"}, u"Standard"},
     {u"Riassegna", u"Cambia i tasti della tastiera e i pulsanti del controller in lotta.",
      {u"Tastiera", u"Controller", u"Tutti i controller"}, {u"Su", u"Gi\u00f9", u"Sinistra", u"Destra", u"Start", u"Back"},
      {u"Scegli la tastiera o i controller.", u"A: cambia.",
       u"Premi il nuovo tasto o pulsante. L'altro dispositivo annulla."},
-     {u"Un tasto...", u"Un pulsante..."}, {u"Conferma", u"Annulla"}},
+     {u"Un tasto...", u"Un pulsante..."}, {u"Conferma", u"Annulla"}, u"Predefinito"},
     {u"Reasignar", u"Cambia las teclas y los botones del mando en combate.",
      {u"Teclado", u"Mando", u"Todos los mandos"}, {u"Arriba", u"Abajo", u"Izquierda", u"Derecha", u"Start", u"Back"},
      {u"Elige el teclado o los mandos.", u"A: cambiar.",
       u"Pulsa la nueva tecla o bot\u00f3n. El otro dispositivo cancela."},
-     {u"Una tecla...", u"Un bot\u00f3n..."}, {u"Confirmar", u"Cancelar"}},
+     {u"Una tecla...", u"Un bot\u00f3n..."}, {u"Confirmar", u"Cancelar"}, u"Predeterminado"},
 };
 
 /* The messages this screen adds after PC SETTINGS': the Controller page's
@@ -156,7 +161,8 @@ enum {
     MSG_REBIND = 0, MSG_REBIND_HELP, MSG_DEVICES,
     MSG_LABELS = MSG_DEVICES + 3, MSG_HELPS = MSG_LABELS + LABELS,
     MSG_PRESS = MSG_HELPS + 3, MSG_LETTERS = MSG_PRESS + 2, MSG_PLUS = MSG_LETTERS + 3, MSG_MENU = MSG_PLUS + 1,
-    MSG_COUNT = MSG_MENU + RECOMP_INPUT_MENU_COUNT
+    MSG_DEFAULT = MSG_MENU + RECOMP_INPUT_MENU_COUNT,
+    MSG_COUNT
 };
 enum { HELP_DEVICES, HELP_PLATES, HELP_LISTEN };
 _Static_assert(RECOMP_RUNNER_TEXT_BUTTON_CONFIG + MSG_COUNT <= RECOMP_RUNNER_TEXT_QUIT,
@@ -176,10 +182,13 @@ static uint32_t sprite_descriptor; /* guest scratch for the sprite draw */
 static unsigned scroll;            /* the binding list's item on the top row */
 static uint32_t help_text;         /* guest UTF-16, HELP_PLATES with the pad's own button name */
 
-static void update_rebind_help(void);
+static void update_rebind_help(unsigned device);
+static unsigned shown_device(void);
 static uint32_t device_names;      /* guest UTF-16, DEVICE_TEXT per list row, clear but while the list draws */
 static unsigned list_top;          /* the device list's first item on its top row */
 static unsigned chosen;            /* the device whose plates are showing */
+static bool quick, quick_rows;     /* open over a paused fight; its cursor is in the bindings */
+static unsigned quick_device, quick_item; /* ... the device list's cursor and the bindings' */
 
 /* ---- Guest helpers --------------------------------------------------- */
 
@@ -204,7 +213,7 @@ static uint32_t text_for(unsigned message)
 void recomp_button_config_install(const RecompButtonConfigHost *with)
 {
     host = *with;
-    rebinding = from_pc_settings = drawing_config = drawing_list = drawing_labels = false;
+    rebinding = from_pc_settings = drawing_config = drawing_list = drawing_labels = quick = false;
     controller_layout = recomp_runner_alloc(28u * CONTROLLER_RECORDS + 4u, 4u);
     glyph_names = recomp_runner_alloc(2u * NAME_CHARS * VISIBLE, 4u);
     sprite_descriptor = recomp_runner_alloc(0x20u, 4u);
@@ -239,6 +248,7 @@ void recomp_button_config_install(const RecompButtonConfigHost *with)
         texts[l][m++] = u"K";
         texts[l][m++] = u"+";
         for (unsigned i = 0u; i < RECOMP_INPUT_MENU_COUNT; ++i) texts[l][m++] = t->menu[i];
+        texts[l][m++] = t->reset;
     }
     for (unsigned m = 0u; m < MSG_COUNT; ++m) {
         const recomp_utf16 *text[6];
@@ -324,7 +334,7 @@ unsigned recomp_button_config_help(uint16_t page, uint16_t row, uint32_t args[3]
         args[0] = 0u;
         args[1] = 0u;
         const unsigned help = page == DEVICE_PAGE ? HELP_DEVICES : host.listening() ? HELP_LISTEN : HELP_PLATES;
-        if (help == HELP_PLATES) update_rebind_help();
+        if (help == HELP_PLATES) update_rebind_help(shown_device());
         return RECOMP_RUNNER_TEXT_BUTTON_CONFIG + MSG_HELPS + help;
     }
     return 0u;
@@ -415,14 +425,13 @@ static void move_list(void)
 /* The plate help's "A: ..." names the confirm button in each language; a
    PlayStation pad prints its own name there. The keyboard's line stays as
    the game has it. */
-static void update_rebind_help(void)
+static void update_rebind_help(unsigned device)
 {
     const unsigned language = game_language();
     const RebindText *t = &REBIND_LANGUAGES[language >= 2u && language <= 5u ? language - 1u : 0u];
     const recomp_utf16 *source = t->helps[HELP_PLATES];
     unsigned out = 0u;
     bool substituted = false;
-    const unsigned device = shown_device();
     if (device != 0u && device != NO_DEVICE && host.confirm_label != NULL) {
         const char *label = host.confirm_label();
         if (label != NULL) {
@@ -472,6 +481,22 @@ static unsigned plate_action(unsigned row, unsigned device)
     return ACTION_OF_CODE[code < 8u ? code : 0u];
 }
 
+/* Confirm on a row of the shown device's list. */
+static void change_item(unsigned item)
+{
+    const unsigned device = live_chosen(), first = menu_items(device);
+    if (item < first) host.listen(RECOMP_REBIND_MENU + item, device);
+    else if (item - first == DEFAULT_ITEM) host.reset(device);
+    else host.listen(ITEM_BINDINGS[item - first], device);
+}
+
+/* The rows follow the cursor, wrapping with it. */
+static void follow(unsigned item)
+{
+    if (item < scroll) scroll = item;
+    else if (item >= scroll + VISIBLE) scroll = item - (VISIBLE - 1u);
+}
+
 static void config_update(void)
 {
     if (!rebinding) {
@@ -497,17 +522,13 @@ static void config_update(void)
         if (u16(cursor) >= total) set_u16(cursor, 0u);
         const uint32_t navigate[2] = {cursor, total};
         kernel_call_lifted(sub_0011B8D0, navigate, 2u);
-        /* The rows follow the cursor, wrapping with it. */
         const unsigned item = u16(cursor);
-        if (item < scroll) scroll = item;
-        else if (item >= scroll + VISIBLE) scroll = item - (VISIBLE - 1u);
+        follow(item);
         if ((kernel_call_lifted(sub_0011BCA0, back, 2u) & 0xffu) != 0u) {
             set_u16(DEPTH, DEVICE_DEPTH);
             set_u16(PAGE, DEVICE_PAGE);
         } else if ((call1(sub_0011BDA0, 1u) & 0xffu) != 0u) {
-            if (item < first) host.listen(RECOMP_REBIND_MENU + item, live_chosen());
-            else if (item - first == DEFAULT_ITEM) host.reset(live_chosen());
-            else host.listen(ITEM_BINDINGS[item - first], live_chosen());
+            change_item(item);
         }
     }
     kernel_return_caller_cleanup(1u);
@@ -689,6 +710,135 @@ static void draw_rows(float alpha)
     draw_bar(ROW_TOP, SCROLL_H, alpha * 0.8f, 0x404040u, 3u);
     const float thumb = SCROLL_H * (float)VISIBLE / total;
     draw_bar(ROW_TOP + (SCROLL_H - thumb) * top / (total - VISIBLE), thumb, alpha, WHITE, 2u);
+}
+
+/* ---- Over a paused fight --------------------------------------------- */
+
+bool recomp_button_config_quick_open(void)
+{
+    if (host.listen == NULL) return false;
+    quick = true;
+    quick_rows = false;
+    quick_device = 0u;
+    return true;
+}
+
+bool recomp_button_config_quick_active(void) { return quick; }
+
+void recomp_button_config_quick_close(void)
+{
+    if (quick) host.closed();
+    quick = false;
+}
+
+uint32_t recomp_button_config_label(void) { return text_for(MSG_REBIND); }
+
+void recomp_button_config_quick_input(uint32_t pressed, void (*sound)(unsigned id))
+{
+    enum { UP = 0x10001u, DOWN = 0x20002u, LEFT = 0x40004u, RIGHT = 0x80008u, CONFIRM = 0x110u, BACK = 0x220u,
+        MOVED = 0x23, CONFIRMED = 0x24, WENT_BACK = 0x29 };
+    if (!quick || host.listening()) return;
+    const unsigned items = item_count(), first = quick_rows ? menu_items(live_chosen()) : 0u;
+    const unsigned count = quick_rows ? first + ITEMS : items;
+    unsigned *cursor = quick_rows ? &quick_item : &quick_device;
+    if (*cursor >= count) *cursor = count - 1u;
+    if ((pressed & (UP | DOWN)) != 0u) {
+        *cursor = (*cursor + ((pressed & UP) != 0u ? count - 1u : 1u)) % count;
+        sound(MOVED);
+    }
+    if (quick_rows) follow(quick_item);
+    if ((pressed & BACK) != 0u || (quick_rows && (pressed & LEFT) != 0u)) {
+        if (quick_rows) quick_rows = false;
+        else recomp_button_config_quick_close();
+        sound(WENT_BACK);
+    } else if (!quick_rows && (pressed & (CONFIRM | RIGHT)) != 0u) {
+        chosen = item_device(quick_device);
+        quick_rows = true;
+        quick_item = scroll = 0u;
+        sound(CONFIRMED);
+    } else if (quick_rows && (pressed & CONFIRM) != 0u) {
+        change_item(quick_item);
+        sound(CONFIRMED);
+    }
+}
+
+/* Appends to guest UTF-16 of HELP_CHARS; returns the new length. */
+static unsigned append(uint32_t buffer, unsigned n, const char *text)
+{
+    for (; *text != '\0' && n + 1u < HELP_CHARS; ++text) set_u16(buffer + 2u * n++, (uint8_t)*text);
+    set_u16(buffer + 2u * n, 0u);
+    return n;
+}
+
+/* A row's name. The eight buttons read "A: F+P", what they do in the fighter's
+   own button config. */
+static uint32_t row_label(unsigned shown, unsigned device, uint32_t scratch)
+{
+    static const char *const BUTTONS[PLATES] = {"A", "B", "X", "Y", "White", "Black", "LT", "RT"};
+    static const char *const MOVES[8] = {"F", "P", "K", "F+P", "F+K", "P+K", "F+P+K", "-"};
+    const unsigned first = menu_items(device), item = shown - first;
+    if (shown < first) return text_for(MSG_MENU + shown);
+    if (item == DEFAULT_ITEM) return text_for(MSG_DEFAULT);
+    if (item >= PLATES) return text_for(MSG_LABELS + item - PLATES);
+    unsigned n = append(scratch, 0u, BUTTONS[item]);
+    const unsigned action = plate_action(item, device);
+    if (action != NO_ACTION) {
+        n = append(scratch, n, ": ");
+        append(scratch, n, MOVES[action]);
+    }
+    return scratch;
+}
+
+void recomp_button_config_quick_draw(const RecompButtonConfigCanvas *canvas)
+{
+    if (!quick) return;
+    const unsigned device = quick_rows ? live_chosen() : item_device(quick_device < item_count() ? quick_device : 0u);
+    const unsigned first = menu_items(device), total = first + ITEMS;
+    /* The canvas reads each text as it takes it, so a buffer serves every row; the help is written last.
+       glyph_names holds NAME_CHARS * VISIBLE units, more than HELP_CHARS. */
+    const uint32_t scratch = glyph_names, source_text = help_text;
+
+    /* The title counts the rows: more than fit. */
+    const uint32_t title = text_for(MSG_REBIND);
+    unsigned n = 0u;
+    for (uint16_t c; n + 1u < HELP_CHARS && (c = u16(title + 2u * n)) != 0u; ++n) set_u16(scratch + 2u * n, c);
+    set_u16(scratch + 2u * n, 0u);
+    if (quick_rows) {
+        char place[16];
+        snprintf(place, sizeof place, "  %u/%u", quick_item + 1u, total);
+        append(scratch, n, place);
+    }
+    canvas->title(scratch);
+
+    for (unsigned item = 0u; item < item_count(); ++item) {
+        const unsigned which = item_device(item);
+        canvas->device(item, device_label(which, item < 2u ? 0u : item - 2u), !quick_rows && which == device,
+            which == device);
+    }
+    memset(recomp_memory(device_names, 2u * DEVICE_TEXT * LIST_ROWS), 0, 2u * DEVICE_TEXT * LIST_ROWS);
+
+    const unsigned top = quick_rows ? scroll : 0u;
+    for (unsigned row = 0u; row < VISIBLE && top + row < total; ++row) {
+        const unsigned shown = top + row, item = shown - first;
+        const bool here = quick_rows && shown == quick_item;
+        const uint32_t label = row_label(shown, device, scratch);
+        uint32_t value = 0u;
+        if (here && host.listening()) {
+            value = text_for(MSG_PRESS + (device > 0u));
+        } else if (shown < first || item != DEFAULT_ITEM) {
+            const unsigned binding = shown < first ? RECOMP_REBIND_MENU + shown : ITEM_BINDINGS[item];
+            const char *source = host.label != NULL ? host.label(binding, device) : host.bound(binding, device);
+            append(source_text, 0u, source != NULL ? source : "-");
+            value = source_text;
+        }
+        canvas->binding(row, label, value, here);
+    }
+
+    const unsigned help = !quick_rows ? HELP_DEVICES : host.listening() ? HELP_LISTEN : HELP_PLATES;
+    if (help == HELP_PLATES) update_rebind_help(device);
+    uint32_t text = 0u;
+    recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_BUTTON_CONFIG + MSG_HELPS + help, game_language(), &text);
+    canvas->help(text);
 }
 
 static void config_leave(void)

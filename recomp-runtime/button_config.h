@@ -44,6 +44,29 @@ typedef struct RecompButtonConfigHost {
 void recomp_button_config_install(const RecompButtonConfigHost *host);
 RecompFunction recomp_button_config_lookup_manual(uint32_t guest_address);
 
+/* The same screen over a paused fight, for QUICK SETTINGS (pc_settings.c): a
+   fight loads neither scene 0x19 nor its sprites, so the devices and the rows
+   go on the pause menu's plates, which the canvas draws. */
+typedef struct RecompButtonConfigCanvas {
+    void (*title)(uint32_t text);
+    /* A plate of the device list: chosen has the cursor, current is the shown device. */
+    void (*device)(unsigned row, uint32_t text, bool chosen, bool current);
+    /* A plate of the bindings, with its label and what presses it (0 for none). */
+    void (*binding)(unsigned row, uint32_t label, uint32_t value, bool chosen);
+    void (*help)(uint32_t text);
+} RecompButtonConfigCanvas;
+/* False when no host is installed. */
+bool recomp_button_config_quick_open(void);
+bool recomp_button_config_quick_active(void);
+/* The pause menu's pad, as recomp_pc_settings_quick_input reads it; B or Back
+   on the device list closes. */
+void recomp_button_config_quick_input(uint32_t pressed, void (*sound)(unsigned id));
+void recomp_button_config_quick_draw(const RecompButtonConfigCanvas *canvas);
+/* Closes it, as the screen's own leave does. */
+void recomp_button_config_quick_close(void);
+/* The Rebind row's label. */
+uint32_t recomp_button_config_label(void);
+
 /* True when it handled the call, so the caller leaves it to the game. */
 bool recomp_button_config_input(void);          /* Options update: the Rebind row */
 /* Opens the Button Config rebind screen from PC SETTINGS -> Controllers,

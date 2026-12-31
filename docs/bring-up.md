@@ -257,6 +257,12 @@ bubbles, arrows, keycaps, scroll bar and PlayStation symbols are greyscale
 pieces drawn at start into one runner sprite atlas (`rebind_art.c`) and
 tinted as they are drawn. The Sparring art (group 0x1a2) is not loaded on
 this screen. The pad picture moves under the list at 0.55 of its size.
+A fight loads neither scene 0x19 nor its sprites, so QUICK SETTINGS draws the
+same devices and rows on the pause menu's plates (`recomp_button_config_quick_*`),
+and Back returns to the page. Offline only: an online list has no QUICK
+SETTINGS. After a change each port's pad stays idle until a sample of it holds
+nothing, so the press that gave a binding reaches neither the menu nor the
+fight, whichever player's pad or keyboard it came from.
 The controller file keeps the shared set at the
 top and the models' under `"controllers"`; an older runner skips that key with
 a log line. A model's set starts as a copy of the shared set and is saved

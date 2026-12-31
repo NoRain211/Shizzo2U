@@ -1636,10 +1636,10 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
     quick_press(0x1u);   /* Up: back to the first */
-    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has seven in Quick Settings */
+    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has eight in Quick Settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("up wraps", sounds == 3u && plates == 6u + 7u);
+    expect("up wraps", sounds == 3u && plates == 6u + 8u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
     right_x_max = 0;
@@ -1754,7 +1754,8 @@ int main(void)
     left_texts = right_texts = 0u;
     quick_desc[0] = '\0';
     recomp_pc_settings_quick_draw();
-    expect("quick controller rows", left_texts == 7u && right_texts == 7u &&
+    expect("quick controller rows", left_texts == 8u && right_texts == 7u &&
+        strcmp(quick_left[7], "Rebind") == 0 &&
         strcmp(quick_left[0], "P1") == 0 && strcmp(quick_left[3], "P4") == 0 &&
         strcmp(quick_left[4], "Keyboard") == 0 &&
         strcmp(quick_right[0], "Keyboard") == 0 && strcmp(quick_right[1], "Xbox Wireless Controller") == 0 &&
@@ -1772,6 +1773,48 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("quick category help", strcmp(quick_desc,
         "Controller ports, keyboard port, SOCD cleaning, stick deadzone and rebinding.") == 0);
+    recomp_pc_settings_quick_close();
+
+    /* Rebind, over the fight: the device list, then the shown device's rows, and Back out to Quick
+       Settings. */
+    recomp_pc_settings_quick_open();
+    quick_press(0x1u), quick_press(0x8u), quick_press(0x1u); /* Controllers, its last row */
+    rebind_saves = rebinds = 0u;
+    quick_press(0x110u);
+    titles = plates = chosen_plates = left_texts = right_texts = centred_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    /* The keyboard, All Controllers and port 2's pad; the keyboard's nine rows of Confirm, Cancel and on. */
+    expect("quick rebind devices", titles == 1u && centred_texts == 3u && plates == 3u + 9u && chosen_plates == 1u &&
+        left_texts == 9u && strcmp(quick_left[0], "Confirm") == 0 && strcmp(quick_left[2], "A: F+P") == 0 &&
+        strcmp(quick_right[2], "Space") == 0);
+    quick_press(0x2u), quick_press(0x2u), quick_press(0x110u); /* port 2's pad, its rows */
+    left_texts = right_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("quick rebind pad rows", strcmp(quick_left[0], "A: FREE") != 0 && strcmp(quick_left[0], "A: F") == 0 &&
+        strcmp(quick_right[0], "L1") == 0 && strcmp(quick_desc, "Cross: change.") == 0);
+    quick_press(0x110u);
+    expect("quick rebind listens", rebinds == 1u && listened == RECOMP_INPUT_BIND_A && listened_device == 2u);
+    listening_now = true;
+    quick_press(0x2u), quick_press(0x20u); /* the press being given moves nothing */
+    right_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("quick rebind waits", strcmp(quick_right[0], "Press a button") == 0 &&
+        recomp_pc_settings_quick_active());
+    listening_now = false;
+    quick_press(0x1u), quick_press(0x110u); /* up wraps to Default */
+    expect("quick rebind default", reset_device == 2u && rebinds == 1u);
+    quick_press(0x20u); /* back to the devices */
+    expect("quick rebind stays", rebind_saves == 0u);
+    quick_press(0x20u); /* and out of Rebind, to the Controllers rows */
+    left_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("quick rebind returns", rebind_saves == 1u && recomp_pc_settings_quick_active() && left_texts == 8u);
+    quick_press(0x110u);
+    recomp_pc_settings_quick_close(); /* the pause menu closing closes Rebind too */
+    left_texts = 0u;
+    recomp_pc_settings_quick_open();
+    recomp_pc_settings_quick_draw();
+    expect("quick rebind closed with the page", rebind_saves == 2u && left_texts == 6u); /* Display again */
     recomp_pc_settings_quick_close();
 
     /* Every row's help in every language fits the one-line help bar, even

@@ -462,7 +462,7 @@ static unsigned category_rows(unsigned which)
 {
     unsigned rows = 0u;
     while (rows < SHOWN && CATEGORY_SETTINGS[which][rows] >= 0) {
-        if (quick && CATEGORY_SETTINGS[which][rows] >= REBIND_ROW_PC) break;
+        if (quick && CATEGORY_SETTINGS[which][rows] > REBIND_ROW_PC) break; /* the import and the shortcut list */
         ++rows;
     }
     return rows;
@@ -603,6 +603,7 @@ bool recomp_pc_settings_quick_active(void) { return quick; }
 void recomp_pc_settings_quick_close(void)
 {
     if (quick && quick_dirty && host.closed != NULL) host.closed(host.context);
+    recomp_button_config_quick_close();
     quick = false;
     quick_dirty = false;
 }
@@ -614,6 +615,7 @@ bool recomp_pc_settings_quick_open(void)
        Options starts again; a fight can come first. */
     jukebox_mode = false;
     jukebox_titles(false);
+    recomp_button_config_quick_close();
     quick = true;
     quick_dirty = false;
     category = 0u;
@@ -634,6 +636,10 @@ void recomp_pc_settings_quick_input(void)
 {
     if (!quick || host.buttons == NULL) return;
     const uint32_t pressed = host.buttons();
+    if (recomp_button_config_quick_active()) {
+        recomp_button_config_quick_input(pressed, play_sound);
+        return;
+    }
     uint16_t *cursor = recomp_memory_u16(CURSORS + 2u);
     const unsigned rows = on_categories ? CATEGORIES : category_rows(category);
     if (rows == 0u) return;
@@ -674,6 +680,7 @@ void recomp_pc_settings_quick_input(void)
         return;
     }
     const int setting = setting_at(*cursor);
+    if (setting == REBIND_ROW_PC && (pressed & 0x110u) != 0u && recomp_button_config_quick_open()) play_sound(0x24u);
     if (setting < 0 || setting >= PC_ROWS) return; /* the controller rows only show: a swap could take the paused player's pad */
     uint16_t *value = recomp_memory_u16(values + 2u * (unsigned)setting);
     const uint16_t before = *value;
@@ -693,65 +700,78 @@ void recomp_pc_settings_quick_input(void)
 }
 
 /* The page drawn with the pause menu's own plates and text (fight_menu.c), so
-   it keeps the game's look over the frozen fight. */
+   it keeps the game's look over the frozen fight: a title over two columns. */
+enum {
+    CAT_W = 0xC80,        /* the category column's plate, 200 px */
+    ROW_W = 0x17C0,       /* the settings column's plate, 380 px */
+    GAP = 0x180,          /* between the columns, 24 px */
+    ROW_H = 0x1a0,        /* its row height, 26 px */
+    BAR_Y = 0xa90,
+    TEXT_Y = 0xae0,
+    TITLE_Y = 0x8f0,      /* the PAUSED plate */
+    LEFT_TEXT = 0x640,    /* the category plate's middle */
+    RIGHT_LABEL = 0x100,   /* a label starts 16 px in, and a value ends 16 px before the edge */
+};
+
+static void quick_help(uint32_t string) { host.draw_description(string); }
+
+static int quick_left_x(void) { return (((int)u16(SCREEN_WIDTH) >> 1) << 4) - (CAT_W + ROW_W + GAP) / 2; }
+
+static void quick_title(uint32_t string) { host.draw_title(quick_left_x() + 0x10, TITLE_Y, CAT_W + GAP + ROW_W, string); }
+
+static void quick_left_row(unsigned row, uint32_t label, bool chosen, bool current)
+{
+    const int x = quick_left_x();
+    host.draw_plate(x, BAR_Y + (int)row * ROW_H, CAT_W, chosen);
+    if (label != 0u) host.draw_text(label, x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, current, 1u);
+}
+
+static void quick_right_row(unsigned row, uint32_t label, uint32_t value, bool chosen)
+{
+    const int x = quick_left_x() + CAT_W + GAP;
+    host.draw_plate(x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
+    if (label != 0u) host.draw_text(label, x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
+    if (value != 0u) host.draw_text(value, x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
+}
+
 void recomp_pc_settings_quick_draw(void)
 {
-    enum {
-        CAT_W = 0xC80,        /* the category column's plate, 200 px */
-        ROW_W = 0x17C0,       /* the settings column's plate, 380 px */
-        GAP = 0x180,          /* between the columns, 24 px */
-        ROW_H = 0x1a0,        /* its row height, 26 px */
-        BAR_Y = 0xa90,
-        TEXT_Y = 0xae0,
-        TITLE_Y = 0x8f0,      /* the PAUSED plate */
-        LEFT_TEXT = 0x640,    /* the category plate's middle */
-        RIGHT_LABEL = 0x100,   /* a label starts 16 px in, and a value ends 16 px before the edge */
-    };
     if (!quick) return;
     if (host.draw_plate == NULL || host.draw_title == NULL || host.draw_text == NULL ||
         host.draw_description == NULL)
         return;
+    if (recomp_button_config_quick_active()) {
+        static const RecompButtonConfigCanvas canvas = {quick_title, quick_left_row, quick_right_row, quick_help};
+        recomp_button_config_quick_draw(&canvas);
+        return;
+    }
     const unsigned language = game_language();
-    const int cx = ((int)u16(SCREEN_WIDTH) >> 1) << 4;
-    const int left_x = cx - (CAT_W + ROW_W + GAP) / 2;
-    const int right_x = left_x + CAT_W + GAP;
     uint32_t string = 0u;
-    if (recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string))
-        host.draw_title(left_x + 0x10, TITLE_Y, CAT_W + GAP + ROW_W, string);
+    if (recomp_runner_text_lookup(RECOMP_RUNNER_TEXT_FIGHT_QUICK, language, &string)) quick_title(string);
 
     drawing_pc = true;
     drawing_categories = true;
-    for (unsigned row = 0u; row < CATEGORIES; ++row) {
-        const bool chosen = on_categories && row == category;
-        host.draw_plate(left_x, BAR_Y + (int)row * ROW_H, CAT_W, chosen);
-        const uint32_t label = text_in(language, MSG_CATEGORIES + row);
-        if (label != 0u)
-            host.draw_text(label, left_x + LEFT_TEXT, TEXT_Y + (int)row * ROW_H, row == category, 1u);
-    }
+    for (unsigned row = 0u; row < CATEGORIES; ++row)
+        quick_left_row(row, text_in(language, MSG_CATEGORIES + row), on_categories && row == category,
+            row == category);
     drawing_categories = false;
     const unsigned rows = page_rows();
     const uint16_t cursor = u16(CURSORS + 2u);
     for (unsigned row = 0u; row < rows; ++row) {
-        const bool chosen = !on_categories && row == cursor;
-        host.draw_plate(right_x, BAR_Y + (int)row * ROW_H, ROW_W, chosen);
         const int setting = setting_at(row);
-        if (setting < 0) continue;
-        uint32_t label, value;
+        uint32_t label = 0u, value = 0u;
         if (setting >= PORT_ROW && setting < PORT_ROW + PORTS) {
             const unsigned port = (unsigned)(setting - PORT_ROW);
             label = port_label(port);
             value = port_value(port);
-        } else if (setting >= PC_ROWS) {
-            continue;
-        } else {
+        } else if (setting == REBIND_ROW_PC) {
+            label = recomp_button_config_label();
+        } else if (setting >= 0 && setting < PC_ROWS) {
             const uint16_t choice = u16(values + 2u * (unsigned)setting);
             label = text_in(language, MSG_ROWS + (unsigned)setting);
             value = value_for(language, (unsigned)setting, choice);
         }
-        if (label != 0u)
-            host.draw_text(label, right_x + RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 0u);
-        if (value != 0u)
-            host.draw_text(value, right_x + ROW_W - RIGHT_LABEL, TEXT_Y + (int)row * ROW_H, chosen, 2u);
+        quick_right_row(row, label, value, !on_categories && row == cursor);
     }
     drawing_pc = false;
     memset(recomp_memory(port_text, 2u * PORT_TEXT * DEVICE_TEXTS), 0, 2u * PORT_TEXT * DEVICE_TEXTS);

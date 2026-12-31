@@ -659,7 +659,7 @@ profile).
 | | Keyboard | P1, P2, P3, P4 | Immediately |
 | | SOCD Cleaning | Neutral, Up Priority, Last Input, Off | Immediately |
 | | Stick Deadzone | Off, 10%, 15%, 20%, 25%, 30% | Immediately |
-| | Rebind | Opens Button Config (hidden in Quick Settings) | Immediately |
+| | Rebind | Opens Button Config; in Quick Settings, the same list over the paused fight | Immediately |
 | | Shortcuts | Lists the port's hotkeys (hidden in Quick Settings) | Read-only |
 
 ---
@@ -876,7 +876,8 @@ applies outside fights.
 
 ### Rebinding controls
 
-- **In-game:** Open **Options > Controller > Rebind** or **PC Settings >
+- **In-game:** Open **Options > Controller > Rebind**, **PC Settings >
+  Controllers > Rebind**, or in an offline fight's pause menu **Quick Settings >
   Controllers > Rebind**. The left list holds **Keyboard**, **All
   Controllers**, and each connected controller by name, with the pad picture
   below. The rows on the right scroll through every binding: the eight face
@@ -886,7 +887,11 @@ applies outside fights.
   or a keycap with the key or button name. The keyboard's list starts with
   its menu **Confirm** and **Cancel** keys. Pick a row, press **A**, then press
   the new key or button (pressing the other device type cancels). **Default**
-  resets the selected device.
+  resets the selected device. Over a paused fight the list uses the pause
+  menu's own plates, without the pad picture: a button row reads as its Xbox button and move (`A: F+P`),
+  the title counts the rows, and **B** goes back a list, then to Quick
+  Settings. The button just given presses nothing until it is released. Online
+  matches never pause and have no Quick Settings.
 - **Launcher (Windows and Linux):** **Gameplay > Key Bindings** lets you view
   and edit keyboard bindings before launching.
 - **Fight-only controller scope:** Controller rebinds apply during active
