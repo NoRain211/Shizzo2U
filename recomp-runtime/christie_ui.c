@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
+#include "christie_unlocks.h"
 #include "vs_cpu.h"
 
 extern void sub_000A0B70(void);
@@ -596,7 +597,7 @@ static void resolve_random_online(void) { call_with_random_pool(sub_00137750); }
 static void unlocked_rows(void)
 {
     if (christie.enabled && *recomp_memory(recomp_runtime.registers.esp + 4u, 1u) == CHRISTIE)
-        kernel_return_caller_cleanup(christie.costumes);
+        kernel_return_caller_cleanup(christie_unlocks_stock_open(christie.costumes));
     else sub_0011E410();
 }
 

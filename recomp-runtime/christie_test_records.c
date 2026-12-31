@@ -150,6 +150,8 @@ static uint64_t test_profile_hash(const uint8_t key[30])
     return h;
 }
 
+void test_unlocks(const char *folder);
+
 void test_records(const char *folder)
 {
     char storage[256], file[300], file_a[300], file_b[300], file_c[300];
@@ -315,5 +317,6 @@ void test_records(const char *folder)
     remove(file_b);
     remove_folder(storage);
     recomp_disc_root_path = NULL;
+    test_unlocks(folder);
     test_online();
 }

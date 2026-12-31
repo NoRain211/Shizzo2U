@@ -579,6 +579,13 @@ profile immediately. Character Select (`0x127690`) reads both sets of
 personal bests. The six ranking reset calls clear their matching data
 only from the confirmation menu.
 
+`christie_unlocks.c` keeps what she has earned under **Earn Added Costumes** in
+`.recomp-storage/christie-unlocks-v1-<profile hash>`, as the Xbox profile has no
+costume count for her. The same hook counts a clear: the results screen
+(`0xd8960`) is its only caller, and a Time Attack run gets there only by
+finishing the ladder. The count limits her rows at `0x11e410`, and `0xdbe10`
+draws her unlock notice, which the game would give another fighter's name.
+
 `christie_online.c` labels the native Live capture (`0x2b4a70`) with the
 same single or pair id. The character writer (`0x297870`) queues the local
 player's picks and wins as stats 31 and 32. The Live adapter preserves the

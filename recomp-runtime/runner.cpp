@@ -40,6 +40,7 @@
 #include "fighter_props.h"
 #include "multi_cloth.h"
 #include "christie.h"
+#include "christie_unlocks.h"
 #include "unlock_profile.h"
 #include "pc_settings.h"
 #include "language_settings.h"
@@ -738,6 +739,7 @@ static void setOnlineMode(bool online)
     recomp_free_camera_set_online(online);
     recomp_cpu_costume_set_online(online);
     recomp_extra_costumes_set_online(online);
+    recomp_christie_unlocks_set_online(online);
     recomp_live_costumes_set_online(online);
     recomp_select_memory_set_online(online);
     recomp_stage_select_set_online(online);

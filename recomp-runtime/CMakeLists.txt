@@ -680,8 +680,8 @@ add_test(NAME recomp-runtime-story-roster COMMAND recomp_story_roster_test)
 add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
 add_executable(recomp_christie_test
-    christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
-    christie_test.c christie_test_combat.c christie_test_records.c)
+    christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_unlocks.c christie_online.c
+    christie_test.c christie_test_combat.c christie_test_records.c christie_test_unlocks.c)
 add_test(NAME recomp-runtime-christie COMMAND recomp_christie_test)
 add_executable(recomp_sparring_dummy_test sparring_dummy.c sparring_dummy_test.c)
 add_test(NAME recomp-runtime-sparring-dummy COMMAND recomp_sparring_dummy_test)
@@ -1758,7 +1758,7 @@ if(RECOMP_PROGRAM_DIR)
         runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c user_music.cpp jukebox_import.c jukebox_toast.c
         language_settings.cpp
         fight_menu.c
-        story_roster.c vs_cpu.c sparring_dummy.c sparring_record.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
+        story_roster.c vs_cpu.c sparring_dummy.c sparring_record.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_unlocks.c christie_online.c
         milestones.c discord_presence.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
         scene_freeze.c scene_freeze_adapter.c

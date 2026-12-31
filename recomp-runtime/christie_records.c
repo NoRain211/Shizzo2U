@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
 #include "atomic_file.h"
+#include "christie_unlocks.h"
 #include <errno.h>
 
 extern void sub_00020910(void);
@@ -59,7 +60,7 @@ static bool records_loaded;
 static bool records_writable;
 static uint32_t names;
 
-static uint64_t profile_key_hash(const uint8_t key[30])
+uint64_t christie_profile_hash(const uint8_t key[30])
 {
     uint64_t h = UINT64_C(14695981039346656037);
     for (unsigned i = 0; i < 30u; ++i) {
@@ -69,7 +70,7 @@ static uint64_t profile_key_hash(const uint8_t key[30])
     return h;
 }
 
-static bool read_active_profile(uint8_t out[30])
+bool christie_active_profile(uint8_t out[30])
 {
     memset(out, 0, 30u);
     if (!recomp_fast_ram || !*recomp_memory_u32(GAME_DATA)) return false;
@@ -118,7 +119,7 @@ static bool valid_records(void)
 static void sync_profile_records(void)
 {
     uint8_t profile[30];
-    const bool has_profile = read_active_profile(profile);
+    const bool has_profile = christie_active_profile(profile);
     const char *root = recomp_disc_root_path ? recomp_disc_root_path : "";
     if (records_loaded && has_profile == loaded_has_profile &&
         memcmp(profile, loaded_profile, sizeof profile) == 0 &&
@@ -131,7 +132,7 @@ static void sync_profile_records(void)
     if (root[0]) {
         const int n = has_profile
             ? snprintf(path, sizeof path, "%s/.recomp-storage/christie-records-v1-%016llx",
-                root, (unsigned long long)profile_key_hash(profile))
+                root, (unsigned long long)christie_profile_hash(profile))
             : snprintf(path, sizeof path, "%s/.recomp-storage/christie-records-v1", root);
         if (n < 0 || n >= (int)sizeof path) path[0] = 0;
     }
@@ -182,6 +183,7 @@ void christie_records_init(void)
     memset(&records, 0, sizeof records);
     records.version = 1;
     sync_profile_records();
+    christie_unlocks_init();
 }
 
 void christie_count_plays(unsigned index, unsigned count)
@@ -279,6 +281,8 @@ static void record_ranks(void)
         kernel_return_caller_cleanup(0u);
         return;
     }
+    /* Only a finished ladder reaches the results screen. */
+    if (!survival && !tag) christie_unlocks_clear();
     const RecompRegisters saved = recomp_runtime.registers;
     Record entry = {0};
     entry.value = survival ? *recomp_memory_u32(SURVIVAL_SCORE) : kernel_call_lifted(sub_000BD3E0, NULL, 0);
@@ -558,6 +562,6 @@ RecompFunction christie_lookup_records(uint32_t address)
     case 0x92c20: return bonus_face;
     case 0x99cc0: return personal_face;
     case 0x706a0: return online_face;
-    default: return NULL;
+    default: return christie_lookup_unlocks(address);
     }
 }
