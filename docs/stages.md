@@ -704,6 +704,12 @@ whose fight is not at its origin.
 - **Loose props.** Breakables, debris and effect sprites are modelled around the
   origin and placed by code. An object that would stand where the fight starts
   is left out. So `PRO` has no ring and `DAN` and `HEL` have no floor.
+- **Opera and Kyoto Room arenas.** DOA4 fights in neither. Stage Select (`0x82c22ac8`), the random stages
+  (`0x82c54f40`), the attract fights (`0x82c6cbe0`) and the fights of every story (`0x82c53ba0`) leave out `0x1c` and
+  `0x29`; `0x29` is only in story scene `0x3b`. So DOA4 has no ledge, fall or edge throw there to convert. The Opera's
+  arena is all of the stage that is drawn, from its front edge to the first step of the grand stairs and between the
+  balustrades. Its marble rises from the middle outward in steps of 0.09, 0.17 and 0.23 m, and the height grid is made
+  from that floor. Kyoto Room's arena reaches its drawn walls, 5 m by 6 m.
 - **Opera floor.** DOA4 draws mirrored statues under a shader-35 floor whose
   first texture supplies its opacity (role `6`, section 4.1), as Casino Street
   does over its water sheet. Such floors are type `1` blocks, so the fighters'

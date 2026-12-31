@@ -53,7 +53,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 if code == "AQU":
                     self.assertEqual(edge[2], (0xC000, 0, 0x4000, 0x8000)[i])
         # Audited DOA4 collision types: RAY 24-gon danger walls, CP neon danger wall & plain-stop street ends,
-        # NY open veranda, AQU/POL wall-less plain stops.
+        # NY open veranda, AQU wall-less plain stops, POL balustrades between open edges.
         ray_out, ray_types = conv.collision_outline_and_types("RAY")
         self.assertEqual(len(ray_out), 24)
         self.assertEqual(set(ray_types), {conv.DANGER_WALL_TYPE})
@@ -64,7 +64,25 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertTrue(conv.build_manifest("CP", None, [])["areas"][0]["danger_walls"])
         self.assertIn(conv.PLAIN_STOP_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
         self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
-        self.assertEqual(set(conv.collision_outline_and_types("POL")[1]), {conv.PLAIN_STOP_TYPE})
+        pol_out, pol_types = conv.collision_outline_and_types("POL")
+        for (ax, _), (bx, _), wall in zip(pol_out, pol_out[1:] + pol_out[:1], pol_types):
+            self.assertEqual(wall, conv.WALL_TYPE if min(abs(ax), abs(bx)) > 8 and ax * bx > 0 else conv.PLAIN_STOP_TYPE)
+
+    def test_the_opera_floor_has_the_steps_that_are_drawn(self) -> None:
+        def square(x0, x1, z0, z1, y):
+            return [((x0, y, z0), (x1, y, z0), (x1, y, z1)), ((x0, y, z0), (x1, y, z1), (x0, y, z1))]
+
+        grid = conv.COLLISION_GRIDS["POL"]
+        ground = square(-9, 9, -6, 11, 0.0) + square(-9, 9, 4, 11, 0.125) + square(-9, 9, -6, 11, 5.0) + square(-9, 9, -6, 11, -2.0)
+        data = conv.build_heightmap("POL", ground)
+
+        def cell_at(x: float, z: float) -> int:
+            at = round((x - grid.min_x) * 4) * grid.height + round((z - grid.min_z) * 4)
+            return struct.unpack_from("<H", data, 40 + 2 * at)[0]
+
+        self.assertEqual((cell_at(0, 0), cell_at(0, 8)), (0, 128))  # not the balcony over it nor the mirror below
+        self.assertEqual(cell_at(9.25, 7), 128)  # nothing is drawn here
+        self.assertEqual(cell_at(10, 11.25), 0xF000 | 128)  # or the floor would sink beside the wall
 
     def test_temple_hall_hides_its_walls_past_doa4s_own(self) -> None:
         self.assertNotIn("TS2", conv.COLLISION_WALLS)
@@ -86,10 +104,10 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(stage["shadow_intensity"], 0.0)
         self.assertEqual(conv.build_manifest("RAY", None, [])["shadow_intensity"], 0.25)
         area = stage["areas"][0]
-        self.assertEqual(area["wall_count"], len(conv.ARENAS["POL"]))
+        self.assertEqual(area["wall_count"], len(conv.COLLISION_WALLS["POL"]))
         self.assertEqual(area["max_x"], area["min_x"] + (area["grid_w"] - 1) * area["cell_size"])
         self.assertEqual(conv.build_manifest("DS", "Name", [])["name"], "Name")
-        self.assertNotIn("effects", stage)
+        self.assertNotIn("effects", conv.build_manifest("AQU", None, []))
 
     def test_manifest_glow(self) -> None:
         for code in ("CP", "POL", "TS2", "RAY"):

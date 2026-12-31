@@ -330,12 +330,13 @@ def _stitch_strips(strips: List[List[int]]) -> bytes:
 
 
 # Clockwise fade-split outlines (kept simple so _fade_effects stays within CUSTOM_OCCLUDER_VERTEX_MAX).
-# AQU and POL ship the same unrelated test arena; KYR's DAT describes a different stage.
+# DOA4 binds no walls or floor at all (0x82546ca8) for AQU, KYR and POL. AQU and POL ship the same unrelated test
+# arena; KYR's DAT describes a different stage. No versus or story fight takes place in KYR and POL.
 ARENAS = {
     "AQU": ((-4, -4), (-4, 4), (4, 4), (4, -4)),
     "KYR": ((-2, -3.5), (-2, 2.5), (3, 2.5), (3, -3.5)),
-    "POL": ((-5.5, -5.65), (-4.55, -0.5), (-3.85, 0.5), (-2.25, 1.25),
-            (2.25, 1.25), (3.85, 0.5), (4.55, -0.5), (5.5, -5.65)),
+    # The stage's front is open: its side lies past the camera's reach, or the auditorium would hide.
+    "POL": ((-9.55, -14.0), (-9.55, 7.2), (-8.5, 8.2), (-8.5, 11.0), (8.5, 11.0), (8.5, 8.2), (9.55, 7.2), (9.55, -14.0)),
     "CP": ((-4.15, -9.0), (-4.15, 9.0), (4.0, 9.0), (4.0, -9.0)),
     "NY": ((-4.2, -4.0), (-4.2, 2.0), (7.2, 2.0), (7.2, -4.0)),
     # Six sides, so that each of the Crash Club's curved rails lies behind one for wall fading.
@@ -362,8 +363,21 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
     "AQU": tuple((pt, PLAIN_STOP_TYPE) for pt in ARENAS["AQU"]),
     # KYR (Kyoto Room): solid four-walled room.
     "KYR": tuple((pt, WALL_TYPE) for pt in ARENAS["KYR"]),
-    # POL (Opera House): raised stage rim with no vertical walls (outer hall walls are at x=+-9.85).
-    "POL": tuple((pt, PLAIN_STOP_TYPE) for pt in ARENAS["POL"]),
+    # POL (Opera House): the head of the stairs down to the stalls, the balustrades and a drum on each side, the first
+    # step of the grand stairs, and the front edge.
+    # shortcut: the whole stage as it is drawn, since DOA4 has no limit here. Replace it if a DOA4 fight there is found.
+    "POL": (
+        ((-6.0, -5.65), PLAIN_STOP_TYPE),
+        ((-9.3, -3.6), WALL_TYPE),
+        ((-9.55, 7.2), WALL_TYPE),
+        ((-8.5, 8.2), WALL_TYPE),
+        ((-8.5, 11.0), PLAIN_STOP_TYPE),
+        ((8.5, 11.0), WALL_TYPE),
+        ((8.5, 8.2), WALL_TYPE),
+        ((9.55, 7.2), WALL_TYPE),
+        ((9.3, -3.6), PLAIN_STOP_TYPE),
+        ((6.0, -5.65), PLAIN_STOP_TYPE),
+    ),
     # CP (Casino Street, SCP_DAT.BIN shifted by origin (4.4, 0.1, 0)):
     #   west median (x=-4.15): guardrail 0x22, electric neon sign 0x27 (danger!), open crosswalk, guardrail 0x22;
     #   north/south street ends (z=+-9.0): open street plain stop (DOA4 0x1c);
@@ -443,7 +457,7 @@ class _Grid(NamedTuple):
     base_y: float = 0.0
 
 
-COLLISION_GRIDS = {"NY": _Grid(51, 95, -5.0, -5.0, -0.1)}
+COLLISION_GRIDS = {"NY": _Grid(51, 95, -5.0, -5.0, -0.1), "POL": _Grid(81, 71, -10.0, -6.25)}
 
 
 def _floor_height(code: str, x: float, z: float) -> float:
@@ -477,10 +491,24 @@ def _point_in_polygon(x: float, z: float, edges) -> bool:
     return inside
 
 
-def build_heightmap(code: str) -> bytes:
-    """Build a stage's collision.bin: the quarter-unit grid used by 0x141720 and the walls."""
+def _drawn_floor(ground, grid: _Grid) -> Dict[Tuple[int, int], float]:
+    """The height of what is drawn at each grid point, for a floor with low steps."""
+    box = grid.min_x, 0, grid.min_z, 0
+    floor: Dict[Tuple[int, int], float] = {}
+    for triangle in ground:
+        if all(-0.05 < y < 0.3 for _, y, _ in triangle):
+            for at, y in doa4_collision._heights(triangle, box, grid.width, grid.height):
+                floor[at] = max(floor.get(at, 0.0), y)
+    doa4_collision._spread(floor, grid.width, grid.height)
+    return floor
+
+
+def build_heightmap(code: str, ground=()) -> bytes:
+    """Build a stage's collision.bin: the quarter-unit grid used by 0x141720 and the walls. ground is what is drawn and
+    lies flat, for a stage whose floor is not level."""
     outline, types = collision_outline_and_types(code)
     grid = COLLISION_GRIDS.get(code, _Grid())
+    drawn = _drawn_floor(ground, grid)
     edges = list(zip(outline, outline[1:] + outline[:1]))
     corners, segments = list(outline), [(i, (i + 1) % len(edges), wall) for i, wall in enumerate(types)]
     for x0, z0, x1, z1, wall in COLLISION_BOXES.get(code, ()):  # the other way round: its outside is walkable
@@ -496,7 +524,9 @@ def build_heightmap(code: str) -> bytes:
         x = grid.min_x + ix * 0.25
         for iz in range(grid.height):
             z = grid.min_z + iz * 0.25
-            cell = round((_floor_height(code, x, z) - grid.base_y) * 1024) if _point_in_polygon(x, z, edges) else 0xF000
+            cell = round((drawn.get((ix, iz), _floor_height(code, x, z)) - grid.base_y) * 1024)
+            if not _point_in_polygon(x, z, edges):
+                cell = 0xF000 | (cell if drawn else 0)
             struct.pack_into("<H", out, 40 + 2 * (ix * grid.height + iz), cell)
     for i, (x, z) in enumerate(corners):
         struct.pack_into("<3f", out, 16 + vertices + i * 12, x, 4.0, z)
@@ -1512,7 +1542,7 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         "xpr0_total_size": total_size,
         "shapes": [{struct.unpack_from("<3f", cand[0], i * _VERTEX_STRIDE[cand[4]])
                     for i in set(struct.unpack(f"<{len(cand[1]) // 2}H", cand[1]))} for cand in candidates],
-        "ground": _ground(candidates, mover_models) if any(
+        "ground": _ground(candidates, mover_models) if stage_code == "POL" or any(
             level.downhill for level in doa4_collision.AREAS.get(stage_code, ())) else (),
         "movers": mover_models,
         "dust_model": dust_model,
@@ -1718,7 +1748,8 @@ _DEFAULT_LIGHTING = _lighting(
 DOA4_STAGE_META: Dict[str, Dict[str, object]] = {
     "AQU": {"name": "DOA4 Tatami", "shadow": 0.45, "thumbnail_stage_id": 15},
     "KYR": {"name": "DOA4 Kyoto Room", "thumbnail_stage_id": 8, "fade_walls": True, "room": 2.7},
-    "POL": {"name": "DOA4 Opera House", "shadow": 0.0, "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10},
+    "POL": {"name": "DOA4 Opera House", "shadow": 0.0, "sfx_bank_stage_id": 11, "thumbnail_stage_id": 10,
+            "fade_walls": True},
     # The origin is on the median. The fight is in the lane beside it.
     "CP": {"name": "DOA4 Casino Street", "shadow": 0.4, "origin": (4.4, 0.1, 0.0), "fade_walls": True},
     "NY": {"name": "DOA4 Dojo", "room": 2.3},
@@ -3638,7 +3669,8 @@ def convert_iso_stage(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
     levels = doa4_collision.AREAS.get(code)
-    collision, areas = doa4_collision.build_collision(dat_buf, levels, stats["ground"]) if levels else (build_heightmap(code), None)
+    collision, areas = doa4_collision.build_collision(dat_buf, levels, stats["ground"]) if levels else (
+        build_heightmap(code, stats["ground"]), None)
     (out_dir / "collision.bin").write_bytes(collision)
 
     t4_name: Optional[str] = None
