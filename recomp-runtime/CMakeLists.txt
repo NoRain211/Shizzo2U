@@ -611,7 +611,7 @@ add_test(NAME recomp-runtime-stage-select-voronoi COMMAND recomp_stage_select_vo
 add_executable(recomp_stage_select_atlas_test stage_select_atlas.cpp stage_select_atlas_test.cpp)
 add_test(NAME recomp-runtime-stage-select-atlas COMMAND recomp_stage_select_atlas_test)
 add_executable(recomp_custom_stages_test custom_stages.c stage_material.c custom_stage_bundle.c custom_stage_effects.c
-    custom_stage_lighting.c custom_stage_ribbons.c custom_stage_particles.c custom_stage_hazards.c custom_stage_props.c custom_stage_actors.c custom_stage_loose.c custom_stage_screen.c
+    custom_stage_lighting.c custom_stage_ribbons.c custom_stage_particles.c custom_stage_hazards.c custom_stage_props.c custom_stage_actors.c custom_stage_loose.c custom_stage_room.c custom_stage_screen.c
     custom_stage_sounds.c d3d_texture_model.c custom_stages_test.c)
 add_test(NAME recomp-runtime-custom-stages COMMAND recomp_custom_stages_test)
 add_executable(recomp_custom_stage_lighting_test custom_stage_lighting.c stage_material.c custom_stage_lighting_test.c)
@@ -632,6 +632,8 @@ add_executable(recomp_custom_stage_props_test custom_stage_props.c custom_stage_
 add_test(NAME recomp-runtime-custom-stage-props COMMAND recomp_custom_stage_props_test)
 add_executable(recomp_custom_stage_loose_test custom_stage_actors.c custom_stage_loose.c custom_stage_loose_test.c)
 add_test(NAME recomp-runtime-custom-stage-loose COMMAND recomp_custom_stage_loose_test)
+add_executable(recomp_custom_stage_room_test custom_stage_room.c custom_stage_room_test.c)
+add_test(NAME recomp-runtime-custom-stage-room COMMAND recomp_custom_stage_room_test)
 if(WIN32 OR SDL3_FOUND)
     add_executable(recomp_custom_stage_thumbs_test custom_stage_thumbs.c runner_assets.c d3d_texture_model.c
         custom_stage_thumbs_test.c)
@@ -644,7 +646,7 @@ endif()
 if(NOT MSVC)
     foreach(_stage_test recomp_custom_stages_test recomp_custom_stage_sounds_test recomp_custom_stage_lighting_test recomp_custom_stage_effects_test
         recomp_custom_stage_ribbons_test recomp_custom_stage_particles_test recomp_custom_stage_hazards_test
-        recomp_custom_stage_props_test recomp_custom_stage_loose_test)
+        recomp_custom_stage_props_test recomp_custom_stage_loose_test recomp_custom_stage_room_test)
         target_link_libraries(${_stage_test} PRIVATE m)
     endforeach()
 endif()
@@ -1579,7 +1581,7 @@ if(RECOMP_PROGRAM_DIR)
         xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c xvoice_menu_doa2u.c live_voice.c voice_mask_dsp.c
         xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c tag_stage.c
         stage_material.c custom_stages.c custom_stage_bundle.c custom_stage_effects.c custom_stage_lighting.c custom_stage_ribbons.c custom_stage_particles.c custom_stage_hazards.c custom_stage_props.c custom_stage_actors.c custom_stage_loose.c
-        custom_stage_sounds.c custom_stage_screen.c custom_stage_thumbs.c input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
+        custom_stage_sounds.c custom_stage_room.c custom_stage_screen.c custom_stage_thumbs.c input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
         synctest.c synctest_modules.c synctest_modules_doa2u.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
         costume_inject.c costume_asset.c suit_refit.c costume_picture.cpp costume_menu.c costume_select.cpp costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
         game_hud_text.c extra_costumes.c fighter_props.c multi_cloth.c multi_cloth_load.c

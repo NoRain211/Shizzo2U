@@ -3,6 +3,7 @@
 #include "custom_stage_bundle.h"
 #include "custom_stage_effects.h"
 #include "custom_stage_lighting.h"
+#include "custom_stage_room.h"
 #include "custom_stage_screen.h"
 #include "dsound_buffer_adapter.h"
 #include "host_time.h"
@@ -52,8 +53,11 @@ enum {
     FOG_MODE_SCENE = 0x0087ab48u,       /* stage_fog_update reads these three to pick */
     FOG_MODE_FLAG = 0x008a56b0u,        /* another fog than the stage's row */
     FOG_DEMO_FLAG = 0x00df493cu,
-    CAMERA_EYE_WORK_Y = 0xacu,          /* in a camera object: its working eye's height, */
-    CAMERA_WALLS_HOLD = 0xa91u,         /* and whether walls hold that eye */
+    CAMERA_OBJECTS = 0x00805f70u,
+    CAMERA_EYE_WORK = 0xa8u,            /* in a camera object: its working eye, */
+    CAMERA_TARGET_WORK = 0xb8u,         /* what that looks at, */
+    CAMERA_FOV_WORK = 0xd8u,            /* the field of view, */
+    CAMERA_WALLS_HOLD = 0xa91u,         /* and whether walls hold the eye */
     CAMERA_LAST_STAGE = 0x00806aa4u,    /* the stage that a camera object last saw */
     CAMERA_STRIDE = 0xce0u,
     CAMERA_COUNT = 5u,
@@ -75,6 +79,8 @@ static const uint8_t CUSTOM_STAGE_IDS[CUSTOM_STAGE_MAX] = {66u, 67u, 68u, 69u, 7
 /* The lifted originals each hook runs for a retail stage, and the two calls
    the loader makes: unload a slot's stage (0x149f90) and xpr_bank_load. */
 extern void sub_00039390(void);
+extern void sub_0003C8D0(void);
+extern void sub_0004B4E0(void);
 extern void sub_000D42C0(void);
 extern void sub_000D46F0(void);
 extern void sub_000C3DB0(void);
@@ -105,6 +111,18 @@ static uint64_t digest;
    the retail path of its unused id. */
 static bool slot_ready[2];
 static unsigned drawn_frames; /* presented frames until the stage counts as no longer drawn */
+
+enum {
+    SLOT_WORK = 0x0087d094u,            /* per slot: its 256 KB work buffer (custom_stage_effects.c) */
+    ROOM_CAMERAS_OFFSET = 0x3f000u,     /* a CustomRoomCamera for each camera, in guest RAM: a rollback rewinds them */
+    ROOM_CAMERAS_SIZE = CAMERA_COUNT * sizeof(CustomRoomCamera),
+    ROOM_WALL_MAX = 128u,
+};
+
+static uint32_t room_cameras(uint32_t slot)
+{
+    return *recomp_memory_u32(SLOT_WORK + slot * SLOT_BUFFER_STRIDE) + ROOM_CAMERAS_OFFSET;
+}
 
 /* ---- Registry -------------------------------------------------------------- */
 
@@ -261,6 +279,7 @@ static void custom_stage_slot_load_step(void)
     else {
         custom_stage_lighting_reset(s, slot);
         custom_stage_effects_reset(s, slot);
+        if (s->effects.room) memset(recomp_memory(room_cameras(slot), ROOM_CAMERAS_SIZE), 0, ROOM_CAMERAS_SIZE);
         custom_stage_screen_load(s, slot);
         char folder[CUSTOM_PATH_SIZE];
         snprintf(folder, sizeof folder, "%s", s->xpr_path);
@@ -634,26 +653,82 @@ static void custom_stage_wind(void)
     kernel_return_caller_cleanup(0u);
 }
 
-/* camera_constrain_to_stage (0x39390, the camera object in EDI): the walls hold the eye only in the
-   camera modes that ask for it. A "room" holds the others too (the round's start, throws, replays),
-   as nothing is drawn outside it. */
-static void custom_stage_camera_constrain(void)
+/* 0x3c8d0 and 0x4b4e0 (cdecl (camera object)): a camera's mode is picked, and does its update. In a "room" they know
+   of no walls: beside one, the game's cameras keep changing sides, up to twice a second, and what they ask for is
+   fitted into the room below. */
+static void camera_without_walls(void (*original)(void))
 {
     const CustomStage *s = active_stage();
     if (s == NULL || !s->effects.room) {
+        original();
+        return;
+    }
+    const uint32_t args[1] = {kernel_arg(1u)}, walls = *recomp_memory_u32(GROUND_WALL_COUNT);
+    *recomp_memory_u32(GROUND_WALL_COUNT) = 0u;
+    kernel_call_lifted(original, args, 1u);
+    *recomp_memory_u32(GROUND_WALL_COUNT) = walls;
+    kernel_return_caller_cleanup(0u);
+}
+
+static void custom_stage_camera_pick(void) { camera_without_walls(sub_0003C8D0); }
+static void custom_stage_camera_update(void) { camera_without_walls(sub_0004B4E0); }
+
+/* As camera_wall_type_passes (0x33bc0) has it. */
+static bool wall_holds_camera(uint8_t type)
+{
+    switch (type) {
+    case 0x10u: case 0x12u: case 0x14u: case 0x16u: case 0x17u:
+    case 0x1au: case 0x1cu: case 0x1fu: case 0x21u: case 0x22u: return false;
+    default: return type >= 0xfu;
+    }
+}
+
+/* The arena's walls that hold a camera. */
+static unsigned room_walls(CustomRoomWall *walls, unsigned room)
+{
+    const uint32_t vertices = *recomp_memory_u32(GROUND_VERTICES), segments = *recomp_memory_u32(GROUND_SEGMENTS);
+    unsigned count = 0u;
+    for (uint32_t i = 0u; i < *recomp_memory_u32(GROUND_WALL_COUNT) && count < room; ++i) {
+        uint16_t ends[2];
+        const uint8_t type = guest_byte(segments + i * 8u + 6u);
+        if (!wall_holds_camera(type)) continue;
+        memcpy(ends, recomp_memory(segments + i * 8u, sizeof ends), sizeof ends);
+        const float *a = (const float *)recomp_memory(vertices + ends[0] * 12u, 12u);
+        const float *b = (const float *)recomp_memory(vertices + ends[1] * 12u, 12u);
+        walls[count++] = (CustomRoomWall){a[0], a[2], b[0], b[2]};
+    }
+    return count;
+}
+
+/* camera_constrain_to_stage (0x39390, the camera object in EDI): in a "room", nothing is drawn outside, so every
+   camera stays between the walls and under the ceiling, the round's start, throws and replays too. */
+static void custom_stage_camera_constrain(void)
+{
+    const CustomStage *s = active_stage();
+    const uint32_t camera = recomp_runtime.registers.edi, index = (camera - CAMERA_OBJECTS) / CAMERA_STRIDE;
+    if (s == NULL || !s->effects.room || index >= CAMERA_COUNT) {
         sub_00039390();
         return;
     }
-    const uint32_t camera = recomp_runtime.registers.edi;
     uint8_t *hold = recomp_memory(camera + CAMERA_WALLS_HOLD, 1u);
     const uint8_t was = *hold;
-    *hold = 1u;
+    *hold = 0u;
     kernel_call_lifted(sub_00039390, NULL, 0u);
     *hold = was;
-    const float ceiling = s->effects.room_ceiling + 1.0f; /* placements are drawn 1.0 higher */
-    float y;
-    memcpy(&y, recomp_memory(camera + CAMERA_EYE_WORK_Y, sizeof y), sizeof y);
-    if (y > ceiling) memcpy(recomp_memory(camera + CAMERA_EYE_WORK_Y, sizeof y), &ceiling, sizeof ceiling);
+    CustomRoomWall walls[ROOM_WALL_MAX];
+    CustomRoomCamera state;
+    float inside[3], eye[3], target[3], fov;
+    const uint32_t kept = room_cameras(guest_byte(STAGE_SLOT)) + index * sizeof state;
+    memcpy(&state, recomp_memory(kept, sizeof state), sizeof state);
+    memcpy(inside, recomp_memory(FIGHTER_POSITION, sizeof inside), sizeof inside);
+    memcpy(eye, recomp_memory(camera + CAMERA_EYE_WORK, sizeof eye), sizeof eye);
+    memcpy(target, recomp_memory(camera + CAMERA_TARGET_WORK, sizeof target), sizeof target);
+    memcpy(&fov, recomp_memory(camera + CAMERA_FOV_WORK, sizeof fov), sizeof fov);
+    custom_room_camera_fit(&state, walls, room_walls(walls, ROOM_WALL_MAX), s->effects.room_ceiling + 1.0f, /* drawn 1.0 higher */
+        inside, eye, target, &fov);
+    memcpy(recomp_memory(camera + CAMERA_EYE_WORK, sizeof eye), eye, sizeof eye);
+    memcpy(recomp_memory(camera + CAMERA_FOV_WORK, sizeof fov), &fov, sizeof fov);
+    memcpy(recomp_memory(kept, sizeof state), &state, sizeof state);
     kernel_return_caller_cleanup(0u);
 }
 
@@ -680,6 +755,8 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
     case 0x00039390u: return custom_stage_camera_constrain;
+    case 0x0003c8d0u: return custom_stage_camera_pick;
+    case 0x0004b4e0u: return custom_stage_camera_update;
     case 0x000d42c0u: return custom_stage_slot_load_step;
     case 0x00149f90u: return custom_stage_unload;
     case 0x000d46f0u: return custom_stage_sfx_bank;

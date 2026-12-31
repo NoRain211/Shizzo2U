@@ -48,7 +48,7 @@ static Region regions[] = {
     {0x006473dcu, 8u, NULL},      /* the end of the fall camera's default script */
     {0x00695978u, 0x47u, NULL},   /* g_stage_partner_ids */
     {0x00877c20u, 1u, NULL},      /* collision area */
-    {0x00806000u, 0x4000u, NULL}, /* the camera objects */
+    {0x00805f70u, 0x4090u, NULL}, /* the camera objects */
     {0x008783a9u, 1u, NULL},      /* g_stage_slot */
     {0x0087cfa4u, 2u, NULL},      /* g_stage_ids */
     {0x0087d08cu, 52u, NULL},     /* slot buffers and stage memory */
@@ -73,7 +73,7 @@ static Region regions[] = {
     {0x00100000u, 0x1000u, NULL}, /* slot 0 .xpr buffer */
     {0x00200000u, 0x1000u, NULL}, /* slot 0 _dat.bin buffer */
     {0x00300000u, 0x40u, NULL},   /* the bank's model pointers */
-    {0x00400000u, 0x15000u, NULL}, /* slot 0 effect work buffer */
+    {0x00400000u, 0x40000u, NULL}, /* slot 0 effect work buffer */
     {0x00660000u, 0x2000u, NULL}, /* stage memory scratch and mirror queues */
     {XBOX_STAGE_DATA_BASE, 0x20u, NULL}, /* slot 0's vertices and textures */
     {XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE, 0x20u, NULL}, /* slot 1's */
@@ -111,9 +111,12 @@ static unsigned retail_calls[8];
 static uint8_t camera_held;
 void sub_00039390(void)
 {
-    camera_held = *recomp_memory(0x00806a91u, 1u);
+    camera_held = *recomp_memory(0x00806a01u, 1u);
     ret(0x9390u);
 }
+static uint32_t camera_walls, camera_seen;
+void sub_0003C8D0(void) { camera_walls = *recomp_memory_u32_checked(0x00e0d65cu); camera_seen = arg(1u); ret(0xc8d0u); }
+void sub_0004B4E0(void) { camera_walls = *recomp_memory_u32_checked(0x00e0d65cu); camera_seen = arg(1u); ret(0xb4e0u); }
 void sub_000D42C0(void) { ++retail_calls[0]; ret(0x42c0u); }
 void sub_00143B10(void) { ++retail_calls[1]; ret(0x3b10u); }
 void sub_000C3DB0(void) { ret(0x3db0u); }
@@ -489,6 +492,7 @@ static void test_slot_load(void)
     CHECK(*u32(XBOX_STAGE_DATA_BASE + 4u) == 0xc0ffee00u);
     *u32(0x0087d0a0u) = 0x00200000u;
     *u32(0x0087d0a4u) = 0x00100000u;
+    *u32(0x0087d0a8u) = 0x00400000u;
     load[4] = 0u; load[6] = 67u; load[7] = 0xffu;
     CHECK(call(0x000d42c0u, 1u, 0u) == 0u);
     CHECK(*u32(0x00100010u) + 0x00100000u + XPR_HEADER == XBOX_STAGE_DATA_BASE + XBOX_STAGE_DATA_SLOT_SIZE + 4u);
@@ -630,20 +634,43 @@ static void test_lighting(void)
     *u8(0x0087ab48u) = 0u;
 }
 
-/* The arena, in slot 0, is a room: its walls hold any camera, and so does its ceiling, drawn at 3.5. */
+/* The arena, in slot 0, is a room: the game's cameras know of no walls there, and what they ask for is fitted between
+   its walls and under its ceiling, drawn at 3.5. */
 static void test_room_camera(void)
 {
-    recomp_runtime.registers.edi = 0x00806000u;
-    put_f32(0x008060acu, 4.0f);
-    CHECK(call(0x00039390u, 0u, 0u) == 0u && camera_held == 1u && *u8(0x00806a91u) == 0u);
-    CHECK(f32(0x008060acu) == 3.5f);
-    put_f32(0x008060acu, 2.0f);
-    CHECK(call(0x00039390u, 0u, 0u) == 0u && f32(0x008060acu) == 2.0f);
+    static const uint32_t CAMERA = 0x00805f70u, WALLS = 0x00e0d65cu;
+    static const float ASKED[7] = {9.0f, 6.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f}, square[8][3] = {
+        {-2, 0, -2}, {2, 0, -2}, {2, 0, -2}, {2, 0, 2}, {2, 0, 2}, {-2, 0, 2}, {-2, 0, 2}, {-2, 0, -2}};
+    const uint32_t kept[3] = {*u32(WALLS), *u32(WALLS + 4u), *u32(WALLS + 8u)};
+    *u32(WALLS) = 4u;
+    *u32(WALLS + 4u) = 0x00410000u;
+    *u32(WALLS + 8u) = 0x00410100u;
+    memcpy(recomp_memory(0x00410000u, sizeof square), square, sizeof square);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const uint8_t wall[8] = {(uint8_t)(2u * i), 0u, (uint8_t)(2u * i + 1u), 0u, 0u, 0u, 0x13u, 0u};
+        memcpy(recomp_memory(0x00410100u + 8u * i, 8u), wall, sizeof wall);
+    }
+    memset(recomp_memory(0x0087ae34u, 12u), 0, 12u);
+    recomp_runtime.registers.edi = CAMERA;
+    *u8(CAMERA + 0xa91u) = 1u;
+    memcpy(recomp_memory(CAMERA + 0xa8u, sizeof ASKED), ASKED, sizeof ASKED);
+    put_f32(CAMERA + 0xd8u, 0.5f);
+    CHECK(call(0x00039390u, 0u, 0u) == 0u && camera_held == 0u && *u8(CAMERA + 0xa91u) == 1u);
+    const float x = f32(CAMERA + 0xa8u), z = f32(CAMERA + 0xb0u);
+    CHECK(fabsf(x) < 2.0f && fabsf(z) < 2.0f && hypotf(x, z) > 1.5f && f32(CAMERA + 0xacu) <= 3.5f);
+    CHECK(f32(CAMERA + 0xd8u) > 0.5f);
+    call(0x0003c8d0u, CAMERA, 0u);
+    CHECK(camera_walls == 0u && camera_seen == CAMERA && *u32(WALLS) == 4u);
+    call(0x0004b4e0u, CAMERA, 0u);
+    CHECK(camera_walls == 0u && camera_seen == CAMERA && *u32(WALLS) == 4u);
+    /* Any other stage keeps the game's own. */
     const uint8_t id = *u8(0x0087cfa4u);
     *u8(0x0087cfa4u) = 18u;
-    put_f32(0x008060acu, 4.0f);
-    CHECK(call(0x00039390u, 0u, 0u) == 0x9390u && camera_held == 0u && f32(0x008060acu) == 4.0f);
+    put_f32(CAMERA + 0xacu, 4.0f);
+    CHECK(call(0x00039390u, 0u, 0u) == 0x9390u && camera_held == 1u && f32(CAMERA + 0xacu) == 4.0f);
+    CHECK(call(0x0003c8d0u, CAMERA, 0u) == 0xc8d0u && camera_walls == 4u);
     *u8(0x0087cfa4u) = id;
+    for (uint32_t i = 0u; i < 3u; ++i) *u32(WALLS + 4u * i) = kept[i];
 }
 
 static void test_render(void)
@@ -907,6 +934,7 @@ int main(void)
     snprintf(root, sizeof root, "/tmp/custom_stages_test_%ld", (long)getpid());
 #endif
     build_mods(root, mods);
+    *u32(0x0087d094u) = 0x00400000u;
     test_nothing_installed();
     test_discovery(mods);
     test_digest(mods);
