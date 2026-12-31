@@ -589,6 +589,7 @@ slot load starts them over. No host clock or host random number is read.
 | `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_direct`, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A vehicle hits a fighter when one of the six bones that DOA4 tests (`0x82bceb08`) is in its box. Nearer the vehicle's middle than `hit_direct` it is a hit from the front, else one from the side. Section 4.1 says what a hit does. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, and steps and hits before anything is drawn, so both online players see the same vehicles and hits. Active vehicles finish driving off without new spawns during KO slow-motion, tag partner swaps and KO replays, and the road is cleared during intros, cutscenes, winposes and result screens; Stage Select previews and saved replays drive without hitting fighters. |
 | `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
 | `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside (`recomp-runtime/custom_stage_room.c`). The game's camera modes (`0x0003c8d0`, `0x0004b4e0`) see no walls there: beside one they change sides up to twice a second. What they ask for is then fitted between the walls and under `ceiling`, in every mode, in place of `camera_constrain_to_stage` (`0x00039390`). A view with less than 3.3 m of room turns smoothly to a side with more, and cuts to a better one at most every 5 seconds. A view brought nearer keeps its tilt and gets a wider angle. Each camera's state is at `+0x3f000` in the slot work buffer. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
+| `vault` | `rails[]` (up to 8, `[x0, x1, z0, z1]`: a low wall along `z` with a floor on both sides), `motions[]` (up to 32, `[fighter, near record, near script, far record, far script]` as offsets in `collision.bin`; the first also serves a fighter that has none) | A way over a wall inside the arena (`recomp-runtime/custom_stage_vault.c`, section 4.1). A fighter knocked straight into a rail flips over it, and one who dashes or runs at it vaults it. No wall stops either until they are past it. A motion record is 44 offsets of a motion's channels, from the file's start; loading makes them addresses. The state is at `+0x3e000` in the slot work buffer. |
 | `wind` | 52 bytes of hex: a `wind_gust_configure` record (`g_stage_wind_records` `0x007adb80` holds the retail ones) | `wind_reset_for_stage` (`0x0026b300`) runs as retail, then configures this record. Its fields are not named here: DOA3 and DOA2U read the same layout. |
 
 ---
@@ -749,9 +750,9 @@ whose fight is not at its origin.
   (DOA4 `0x824e6498`; DOA2U asks `0x00101b10` for that and `0x00101b80` for its bounce). Life (`0x82c54ec4`,
   `0x0069262c`: 240) and the extra damage (`0x82c2a6a8`, `0x006a8020`: 10, for a throw 0.1601 of its damage and 4 more)
   are the same in both games. `danger_throws` is for walls that change a throw into them, DOA4's type `0x27`
-  (`0x824e9920`): `CP`'s, not `RAY`'s. `CP`, `RAY` and `NY`
-  take them from DOA4's collision files (`S*_DAT.BIN`), and `TS2` is converted from its file whole, as Seaside Market
-  is, so that its walls go around the pillars. `AQU`, `POL` and `KYR` have no collision in DOA4: their bind hook
+  (`0x824e9920`): `CP`'s, not `RAY`'s. `RAY` and `NY`
+  take them from DOA4's collision files (`S*_DAT.BIN`), and `CP` and `TS2` are converted from theirs whole, as Seaside
+  Market is, so that the walls go around the median (section 1.3 B) and the pillars. `AQU`, `POL` and `KYR` have no collision in DOA4: their bind hook
   (`+0x3c`) is the common `0x82546ca8`, which sets no triangles and no walls, and their files belong to other arenas.
   So their walls are measured from what is drawn. The Dojo's
   screens and Seaside Market's stalls break, and the market has ledges to fall from (section 4.1); others
@@ -865,6 +866,28 @@ message scrolls. The cars (`0x825a9c18`) become `effects.traffic`: four each of
 four kinds on four lanes, with the writing on their doors (`0x15a`, `0x181`). Falling rain and mist curtains (`0x151` cylinder and
 `0x152` sheet, `0x825b92c8`/`0x825b9508`/`0x825b9b00`) become `effects.rain`
 with flag `64` (`STAGE_MATERIAL_RAIN`).
+
+**Casino's median.** The arena is DOA4's whole road (`SCP_DAT.BIN`, chunk 0): two
+lanes with a two-sided median between them, open at the crosswalk and at both
+ends. The game looks for a wall only over a floor cell of zone `0xf`
+(`0x146a60`), so the median's cells have it (`solids` in `tools/doa4_collision.py`).
+Its two railings (type `0x22`) and the neon sign (`0x27`) are the rails of `effects.vault`:
+
+- **Knocked over.** DOA4 answers those types with row 10 of its wall moves
+  (`0x825b5d38`, `0x821b57d8`) for a launch or a throw aimed at the wall
+  (`0x824e46a0`); a glancing hit slides along it. DOA2U has the same row
+  (`0x440e88`, moves `0x275..0x278`) but asks for it only at a rail that is a
+  stage object. The runtime asks for it here too. The wall's damage is DOA2U's own, and
+  the sign's is that of a danger wall.
+- **Vault.** DOA4 `0x824e5408`: a dash (move 3) within 0.7 m or a run (move 5)
+  within 1.5 m, at most 60 degrees off straight, while the opponent does not
+  vault. The computer's fighters do it by the same rule. DOA2U has no such move, so
+  `tools/doa4_vault.py` puts each fighter's two motions (`0xd6`, `0xd9`) and scripts
+  behind the collision data, without the voices. They run as DOA2U's step `0xc2`,
+  whose script and motion the runtime replaces.
+
+What stands in a rail hides by its own box when it is between the camera and a
+fighter, and a lamp post on it goes with it.
 
 **Spectators and animals.** Of the seven converted stages, three populate
 animated rigid-bone characters or animals during a fight (all rigid per-bone
@@ -1148,6 +1171,9 @@ opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
 - Cars do not change lanes, brake, sound their horn or cast shadows, and DOA4's
   30-frame camera cut on a hit is left out. How far and how high a hit throws a
   fighter, its moves and its sounds are chosen to look like DOA4's, not measured.
+- A flip over Casino's median lands 4.7 to 4.8 m on with DOA2U's moves, and 3.9 to 4.2 m with DOA4's. The vault has
+  no voice. A round starts where the converted stage always had it, as DOA4's own places for this
+  stage were not found.
 - Casino's rain curtains omit DOA4's 1/8-size HDR backbuffer-glow term (`0x821822f0`),
   and fighters do not appear in the mirror image (as in DOA4).
 - Casino has no splash sprites, since none were found in DOA4: the stage's code

@@ -136,6 +136,11 @@ static unsigned step_calls, body_fall_calls;
 void sub_000E5B60(void) { ++step_calls; ret(0u); }
 void sub_000E5AD0(void) { ++body_fall_calls; ret(0u); }
 void sub_00101D60(void) { ++retail_calls[5]; ret(0x1d60u); }
+void sub_00101440(void) { ret(0x1440u); }
+void sub_00100F50(void) { ret(0x0f50u); }
+void sub_00107550(void) { ret(0x7550u); }
+void sub_000E00D0(void) { ret(0x00d0u); }
+void sub_000E4F50(void) { ret(0x4f50u); }
 static unsigned danger_calls;
 void sub_00101B80(void) { ++danger_calls; ret(0x1b80u); }
 void sub_00101B10(void) { ret(0x1b10u); }
@@ -349,6 +354,11 @@ static const char BAD_THUMB_JSON[] =
     " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
     " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 static const char TRUNCATED_JSON[] = "{\"areas\": [";
+/* Its motions lie past the end of collision.bin. */
+static const char VAULT_JSON[] =
+    "{\"effects\": {\"vault\": {\"rails\": [[-1, 1, -5, 5]], \"motions\": [[5, 64, 64, 64, 64]]}},"
+    " \"areas\": [{\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 1, \"height_scale\": 1,"
+    " \"min_x\": 0, \"min_z\": 0, \"max_x\": 1, \"max_z\": 1, \"subarea_index\": 1, \"wall_count\": 1}]}";
 
 enum { XPR_HEADER = 28u };
 
@@ -402,6 +412,7 @@ static void build_mods(const char *root, char *mods)
             bundle(stages, "stray", BEACH_JSON, true);
             bundle(stages, "endless", BEACH_JSON, true);
             bundle(stages, "truncated", TRUNCATED_JSON, true);
+            bundle(stages, "vault", VAULT_JSON, true);
             bundle(stages, "_off", BEACH_JSON, true);
         } else if (i == 1u) {
             bundle(stages, "beach", BEACH_JSON, true);
@@ -606,6 +617,9 @@ static void test_transitions(void)
     call_return = 0x00123456u;
     CHECK(call(0x00101b80u, 66u, 0u) == 0u && call(0x00101b80u, 0x0cu, 0u) == 0x1b80u && danger_calls == 2u);
     CHECK(retail_calls[4] == 0u && retail_calls[5] == 2u);
+    /* A stage without a vault keeps the game's walls and moves. */
+    CHECK(call(0x00101440u, 0u, 0u) == 0x1440u && call(0x00100f50u, 0u, 0u) == 0x0f50u && call(0x00107550u, 0u, 0u) == 0x7550u);
+    CHECK(call(0x000e00d0u, 0u, 0u) == 0x00d0u && call(0x000e4f50u, 0u, 0u) == 0x4f50u);
 }
 
 /* Fighter f with a motion event at (x, 0), knocked (kind) at a wall that the game took for an ordinary one. */

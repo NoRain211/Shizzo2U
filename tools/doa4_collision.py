@@ -11,11 +11,12 @@ CELL = 0.25
 POLES = 0x100  # past DOA4's own wall ids
 OUTSIDE = 0xF
 DROP_EDGE = 0x16
+DANGER = 0x14
 STALL_FRONT = 0x23
 # DOA4 wall type -> DOA2U wall type. 0x21 (a ledge) and 0x26 (a railing to fall over) are DOA2U's drop edge, as in the
-# White Storm; its own 0x26 is a danger wall.
+# White Storm; its own 0x26 is a danger wall. 0x27, the Casino's neon sign, hurts as its 0x14 does.
 WALL_TYPES = {0x10: 0x10, 0x1C: 0x10, 0x12: 0x12, 0x17: 0x12, 0x1A: 0x12, 0x1F: 0x12, 0x22: 0x12, STALL_FRONT: 0x12,
-              0x24: 0x12, 0x21: 0x21, 0x26: DROP_EDGE}
+              0x24: 0x12, 0x21: 0x21, 0x26: DROP_EDGE, 0x27: DANGER}
 # DOA4's wall groups: a set bit is an open one. 1 and 11 are open when the fight starts; a broken stall opens its own.
 AT_START, ALL_OPEN = 0x401, 0xFFF
 
@@ -43,6 +44,10 @@ class Level(NamedTuple):
     # shortcut: DOA4's floor lies some 0.1 m in the sand, and DOA2U's fighters lie flatter than its own: they would vanish.
     lift: float = 0.0
     downhill: Optional[Point] = None  # a slope's direction: beside its floor it goes on, at the same height and zone
+    origin: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # where the converted stage's own is, in DOA4's space
+    # x0, x1, z0, z1: thin walls inside the arena. The game looks for a wall only where the floor's zone is OUTSIDE
+    # (0x146a60), so every cell that one touches is, but it keeps the height for a body that goes over.
+    solids: Tuple[Tuple[float, float, float, float], ...] = ()
 
 
 # Seaside Market (stage 0x0e) and the beach below it (0x16), in one set of coordinates. The bind functions are 0x82632928,
@@ -55,6 +60,10 @@ _BEACH = Level(0, 0xB6, 0x135, 0x96, (-46, 58, -66, 8), 512.0, ((18.0, -26.0),),
 _AWNING = Level(1, 4, 2, 0, (6, 36, -21, -9), 1024.0, allow_fall=True, bounce_damage=20, zones={0: 7}, next=_BEACH_NEXT,
                 downhill=(0.0, -1.0))
 AREAS: Dict[str, Tuple[Level, ...]] = {
+    # Casino Street (stage 0x11): the whole road. Its walls are two-sided along the median, 0.48 m apart, and leave the
+    # crosswalk open. The other starts are inside the median, for its floor's height.
+    "CP": (Level(0, 0x7B, 0xE4, 0xBE, (-14, 6, -25, 21), 1024.0, ((0.0, 0.0), (-4.5, -12.0), (-4.5, -3.0), (-4.5, 10.0)),
+                 origin=(4.4, 0.1, 0.0), solids=((-4.64, -4.16, -15.77, 0.42), (-4.64, -4.16, 5.64, 15.18))),),
     "MK": (
         Level(0, 0x119, 0x1C1, 0x196, (-52, 48, -24, 58), 768.0,
               ((-0.67, -0.25),), max_x=22.7,
@@ -95,8 +104,9 @@ def _read_chunk(dat: bytes, level: Level) -> _Chunk:
 
     walls = rows(4, ">3H6B", 12, level.walls)
     corners = rows(3, ">3f", 12, max((max(wall[:2]) for wall in walls), default=-1) + 1)
-    return _Chunk(rows(0, ">3f", 16, level.vertices), rows(1, ">4H", 8, level.triangles),
-                  [(x, z) for x, _, z in corners], walls)
+    ox, oy, oz = level.origin
+    return _Chunk([(x - ox, y - oy, z - oz) for x, y, z in rows(0, ">3f", 16, level.vertices)],
+                  rows(1, ">4H", 8, level.triangles), [(x - ox, z - oz) for x, _, z in corners], walls)
 
 
 def _wall_kind(wall: Sequence[int], open_groups: int) -> int:
@@ -291,7 +301,9 @@ def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tu
     cells = bytearray()
     for i in range(width):
         for j in range(height):
-            zone = (level.zones or {}).get(floor[i, j][1], 0) if (i, j) in floor else OUTSIDE
+            x, z = min_x + i * CELL, min_z + j * CELL
+            solid = any(x0 < x + CELL and x < x1 and z0 < z + CELL and z < z1 for x0, x1, z0, z1 in level.solids)
+            zone = (level.zones or {}).get(floor[i, j][1], 0) if (i, j) in floor and not solid else OUTSIDE
             value = round((heights[i, j] - base_y) * level.height_scale)
             if not 0 <= value < 0x1000:
                 raise ValueError(f"floor height {heights[i, j]:.2f} does not fit height_scale {level.height_scale}")
@@ -320,6 +332,8 @@ def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tu
         "min_x": min_x, "min_z": min_z, "max_x": min_x + (width - 1) * CELL, "max_z": min_z + (height - 1) * CELL,
         "wall_count": len(kept), "allow_fall": level.allow_fall, "wall_runs": runs, "corners": list(corners),
         **({"bounce_damage": level.bounce_damage} if level.bounce_damage else {}),
+        # A throw into a wall of type 0x27 becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
+        **({"danger_walls": True, "danger_slam": True, "danger_throws": True} if any(WALL_TYPES[wall.kind] == DANGER for wall in kept) else {}),
     }
 
 

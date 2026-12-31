@@ -87,6 +87,11 @@ extern void sub_000C3DB0(void);
 extern void sub_00100E50(void);
 extern void sub_00101B10(void);
 extern void sub_00101B80(void);
+extern void sub_000E00D0(void);
+extern void sub_000E4F50(void);
+extern void sub_00100F50(void);
+extern void sub_00101440(void);
+extern void sub_00107550(void);
 extern void sub_000E5AD0(void);
 extern void sub_000E5B60(void);
 extern void sub_00101D60(void);
@@ -288,6 +293,7 @@ static void custom_stage_slot_load_step(void)
     else {
         custom_stage_lighting_reset(s, slot);
         custom_stage_effects_reset(s, slot);
+        custom_stage_vault_reset(&s->effects.vault, s->id, slot, s->collision);
         if (s->effects.room) memset(recomp_memory(room_cameras(slot), ROOM_CAMERAS_SIZE), 0, ROOM_CAMERAS_SIZE);
         custom_stage_screen_load(s, slot);
         char folder[CUSTOM_PATH_SIZE];
@@ -827,6 +833,83 @@ static void custom_stage_body_fall(void)
     sub_000E5AD0();
 }
 
+/* ---- Over a rail (custom_stage_vault.c) ---- */
+
+/* wall_reaction_move_lookup (0x101440, cdecl (side record, row, side)): the move of a fighter who hits a wall. Row 10
+   goes over it; stage_boundary_constraint_update asks for that only at a rail that is a stage object. A glancing hit
+   (row 5) stays on its side, as in DOA4 (0x824e46a0). */
+static void custom_stage_wall_reaction(void)
+{
+    enum { AIMED_RETURN = 0x001079b6u, ROW_SLAM = 0u, ROW_HIGH_SLAM = 7u, ROW_OVER = 10u };
+    const CustomStage *s = active_stage();
+    const uint32_t row = kernel_arg(2u) & 0xffu;
+    if (s == NULL || kernel_arg(0u) != AIMED_RETURN || (row != ROW_SLAM && row != ROW_HIGH_SLAM) ||
+        !custom_stage_vault_flips(&s->effects.vault, s->id, guest_byte(STAGE_SLOT), kernel_arg(3u))) {
+        sub_00101440();
+        return;
+    }
+    const uint32_t args[3] = {kernel_arg(1u), ROW_OVER, kernel_arg(3u)};
+    kernel_return_caller_cleanup(kernel_call_lifted(sub_00101440, args, 3u));
+}
+
+/* 0x100f50 (cdecl (side), bool): whether no wall stops this fighter now. */
+static void custom_stage_no_walls(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL || !custom_stage_vault_crossing(&s->effects.vault, s->id, guest_byte(STAGE_SLOT), kernel_arg(1u))) {
+        sub_00100F50();
+        return;
+    }
+    kernel_return_caller_cleanup(1u);
+}
+
+/* stage_boundary_constraint_update (0x107550, cdecl (s32 *)): once a battle update. */
+static void custom_stage_boundary(void)
+{
+    const CustomStage *s = active_stage();
+    if (s == NULL || s->effects.vault.rail_count == 0u) {
+        sub_00107550();
+        return;
+    }
+    const uint32_t args[1] = {kernel_arg(1u)};
+    const uint32_t result = kernel_call_lifted(sub_00107550, args, 1u);
+    custom_stage_vault_update(&s->effects.vault, s->id, guest_byte(STAGE_SLOT));
+    kernel_return_caller_cleanup(result);
+}
+
+/* motion_script_start (0xe00d0, cdecl (side)) and motion_select (0xe4f50, cdecl (side, motion)): a vault has DOA4's
+   script and motion in place of its step's own. */
+static void custom_stage_script_start(void)
+{
+    enum { SCRIPT_AT = 0x008a75fcu };
+    const CustomStage *s = active_stage();
+    const uint32_t side = kernel_arg(1u);
+    uint32_t script, record;
+    if (s == NULL || !custom_stage_vault_motion(&s->effects.vault, s->id, guest_byte(STAGE_SLOT), side, &script, &record)) {
+        sub_000E00D0();
+        return;
+    }
+    const uint32_t result = kernel_call_lifted(sub_000E00D0, &side, 1u);
+    *recomp_memory_u32(SCRIPT_AT + side * 4u) = script;
+    kernel_return_caller_cleanup(result);
+}
+
+static void custom_stage_motion_select(void)
+{
+    enum { MOTION_BEGIN = 0x000e48e0u }; /* cdecl (side, record) */
+    const CustomStage *s = active_stage();
+    const uint32_t args[2] = {kernel_arg(1u), kernel_arg(2u)};
+    uint32_t script, record;
+    if (s == NULL || !custom_stage_vault_motion(&s->effects.vault, s->id, guest_byte(STAGE_SLOT), args[0], &script, &record)) {
+        sub_000E4F50();
+        return;
+    }
+    kernel_call_lifted(sub_000E4F50, args, 2u);
+    const uint32_t begin[2] = {args[0], record};
+    kernel_call_guest(MOTION_BEGIN, begin, 2u);
+    kernel_return_caller_cleanup(0u);
+}
+
 RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
 {
     switch (guest_address) {
@@ -844,6 +927,11 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
     case 0x0025ef80u: return custom_stage_scene_drawn;
     case 0x000e5b60u: return custom_stage_step;
     case 0x000e5ad0u: return custom_stage_body_fall;
+    case 0x000e00d0u: return custom_stage_script_start;
+    case 0x000e4f50u: return custom_stage_motion_select;
+    case 0x00100f50u: return custom_stage_no_walls;
+    case 0x00101440u: return custom_stage_wall_reaction;
+    case 0x00107550u: return custom_stage_boundary;
     case 0x00100e50u: return custom_stage_area_shift;
     case 0x00101d60u: return custom_stage_allows_fall;
     case 0x00101b10u: return custom_stage_live_walls;

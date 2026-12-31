@@ -23,6 +23,7 @@ if str(_TOOLS_DIR) not in sys.path:
 
 from disc_source import open_source  # noqa: E402
 import doa4_collision  # noqa: E402
+import doa4_vault  # noqa: E402
 import doa4_flags  # noqa: E402
 import doa4_market_goods  # noqa: E402
 import doa4_stage_sounds  # noqa: E402
@@ -337,7 +338,7 @@ ARENAS = {
     "KYR": ((-2, -3.5), (-2, 2.5), (3, 2.5), (3, -3.5)),
     # The stage's front is open: its side lies past the camera's reach, or the auditorium would hide.
     "POL": ((-9.55, -14.0), (-9.55, 7.2), (-8.5, 8.2), (-8.5, 11.0), (8.5, 11.0), (8.5, 8.2), (9.55, 7.2), (9.55, -14.0)),
-    "CP": ((-4.15, -9.0), (-4.15, 9.0), (4.0, 9.0), (4.0, -9.0)),
+    "CP": ((-12.65, -23.0), (-12.65, 18.9), (4.0, 18.9), (4.0, -23.0)),  # its walls are doa4_collision's
     "NY": ((-4.2, -4.0), (-4.2, 2.0), (7.2, 2.0), (7.2, -4.0)),
     # Six sides, so that each of the Crash Club's curved rails lies behind one for wall fading.
     "RAY": tuple((-5.6 * math.cos(i * math.pi / 3), 5.6 * math.sin(i * math.pi / 3)) for i in range(6)),
@@ -359,7 +360,7 @@ DANGER_FLOORS = {"RAY": 3.6}
 CAMERA_WALL = 1
 
 # Per-stage clockwise collision polygons and per-edge DOA2U wall types audited against DOA4's
-# S*_DAT.BIN collision chunks (CP, RAY, NY) and stage meshes (AQU, KYR, POL).
+# S*_DAT.BIN collision chunks (RAY, NY) and stage meshes (AQU, KYR, POL).
 COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
     # AQU (Tatami): open wall-less tatami mat (0 vertical wall tris in stage_AQU.tp).
     "AQU": tuple((pt, PLAIN_STOP_TYPE) for pt in ARENAS["AQU"]),
@@ -379,19 +380,6 @@ COLLISION_WALLS: Dict[str, Tuple[Tuple[Tuple[float, float], int], ...]] = {
         ((9.55, 7.2), WALL_TYPE),
         ((9.3, -3.6), PLAIN_STOP_TYPE),
         ((6.0, -5.65), PLAIN_STOP_TYPE),
-    ),
-    # CP (Casino Street, SCP_DAT.BIN shifted by origin (4.4, 0.1, 0)):
-    #   west median (x=-4.15): guardrail 0x22, electric neon sign 0x27 (danger!), open crosswalk, guardrail 0x22;
-    #   north/south street ends (z=+-9.0): open street plain stop (DOA4 0x1c);
-    #   east curb/railing (x=4.0): railings 0x1f (wall slam).
-    "CP": (
-        ((-4.15, -9.0), WALL_TYPE),
-        ((-4.15, -6.49), DANGER_WALL_TYPE),
-        ((-4.15, 0.42), PLAIN_STOP_TYPE),
-        ((-4.15, 5.64), WALL_TYPE),
-        ((-4.15, 9.0), PLAIN_STOP_TYPE),
-        ((4.0, 9.0), WALL_TYPE),
-        ((4.0, -9.0), PLAIN_STOP_TYPE),
     ),
     # NY (Dojo, SNY_DAT.BIN chunk[0]): main room x=-4.2..7.2, z=-4..2, its open north side x=-1.5..4.5, and the
     # corridor behind it to z=18 with the gallery beside it (x < -1.5). COLLISION_BOXES holds what stands inside.
@@ -3094,9 +3082,9 @@ def _rain(models: Dict[int, List[int]], origin) -> Dict[str, object]:
 
 def _flipbooks(code: str, movers: Dict[int, List[int]], shapes, pieces, origin, outline) -> List[Dict[str, object]]:
     """The signs, flames, and rotating structures of a stage. One on a wall that can hide goes with it."""
-    walls = {}
+    walls, rails = {}, doa4_vault.RAILS.get(code, ())
     for piece in pieces:
-        walls.setdefault(tuple(_behind(shapes[piece["model_index"]], outline)), piece["model_index"])
+        walls.setdefault(tuple(_behind(shapes[piece["model_index"]], outline, rails)), piece["model_index"])
     books = []
     for period, objects, place, *extra in FLIPBOOKS.get(code, ()):
         pos, turn = place or ((0.0, 0.0, 0.0), 0.0)
@@ -3106,7 +3094,7 @@ def _flipbooks(code: str, movers: Dict[int, List[int]], shapes, pieces, origin, 
         for frames in zip(*(movers[obj] for obj in objects)):
             instance: Dict[str, object] = {"pos": shift}
             points = [tuple(a + b for a, b in zip(p, shift)) for p in shapes[frames[0]]]
-            wall = walls.get(tuple(_behind(points, outline)))
+            wall = walls.get(tuple(_behind(points, outline, rails)))
             if not turn and not spin and wall is not None and _in_reach(points, outline):
                 instance["fade_model"] = wall
             book: Dict[str, object] = {"frames": frames, "period": period, "rot": (0.0, turn, 0.0), "instances": [instance]}
@@ -3132,8 +3120,13 @@ def _projectors(code: str, movers: Dict[int, List[int]]) -> Dict[str, object]:
     }
 
 
-def _behind(points, outline) -> List[int]:
-    """The sides of the arena that all the points are behind."""
+def _behind(points, outline, rails=()) -> List[int]:
+    """The sides of the arena that all the points are behind, or the rail inside it that they stand in, counted on from
+    the sides. A lamp post on a rail goes with it."""
+    low = [(x, z) for x, y, z in points if y < 1.5]
+    for i, (x0, x1, z0, z1) in enumerate(rails):
+        if low and all(x0 - 0.1 <= x <= x1 + 0.1 and z0 - 1 <= z <= z1 + 1 for x, z in low):
+            return [len(outline) + i]
     sides = []
     for side, ((ax, az), (bx, bz)) in enumerate(zip(outline, outline[1:] + outline[:1])):
         length = math.hypot(bx - ax, bz - az)
@@ -3437,11 +3430,11 @@ def _box(points) -> Tuple[List[Tuple[float, ...]], List[Tuple[int, ...]]]:
         (2, 3, 6), (3, 7, 6), (0, 2, 4), (2, 6, 4), (1, 3, 5), (3, 7, 5)]
 
 
-def _fade_effects(shapes, outline, moving=frozenset(), walls=()) -> Dict[str, object]:
+def _fade_effects(shapes, outline, moving=frozenset(), walls=(), rails=()) -> Dict[str, object]:
     """Hide what stands between the camera and a fighter, for a stage with walls near its arena.
 
     An object outside the arena goes with its whole wall, once the camera is behind that wall;
-    one at a corner goes with either wall. A small one inside goes by its own box. What surrounds
+    one at a corner goes with either wall. A small one inside, or a rail, goes by its own box. What surrounds
     the arena stays, and so do floors, low furniture and what lies beyond the camera's reach.
     walls is the outline that stops the fighters, which can reach past a side.
     """
@@ -3453,7 +3446,10 @@ def _fade_effects(shapes, outline, moving=frozenset(), walls=()) -> Dict[str, ob
         if y1 < 0.6 or not _in_reach(points, outline):
             continue
         vertices, triangles = [], []
-        for side in _behind(points, outline):
+        for side in _behind(points, outline, rails):
+            if side >= len(outline):
+                vertices, triangles = _box([point for point in points if point[1] < 1.5])
+                break
             (ax, az), (bx, bz) = outline[side], outline[(side + 1) % len(outline)]
             length = math.hypot(bx - ax, bz - az)
             ux, uz = (bx - ax) / length, (bz - az) / length
@@ -3519,6 +3515,7 @@ def build_manifest(
     fade_volumes=None,
     actors: Optional[Dict[str, object]] = None,
     lying: Optional[Dict[int, Tuple[float, ...]]] = None,
+    vault: Optional[List[List[int]]] = None,
 ) -> Dict[str, object]:
     """The stage.json the custom stage runtime reads (docs/stages.md, section 2.1)."""
     meta = DOA4_STAGE_META.get(code, {})
@@ -3542,8 +3539,6 @@ def build_manifest(
     }
     if DANGER_WALL_TYPE in col_types:
         area["danger_walls"] = area["danger_slam"] = True
-        # A throw into a wall of type 0x27 becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
-        area["danger_throws"] = code != "RAY"
     if code in DANGER_FLOORS:
         area["danger_floor"] = DANGER_FLOORS[code]
     manifest = {
@@ -3578,9 +3573,11 @@ def build_manifest(
         if thumbnails[1]:
             manifest["thumbnail_16x9"] = thumbnails[1]
     if meta.get("fade_walls"):
-        manifest["effects"] = _fade_effects(shapes, outline, moving, col_outline)
+        manifest["effects"] = _fade_effects(shapes, outline, moving, col_outline, doa4_vault.RAILS.get(code, ()))
         if "room" not in meta:  # A camera in the half meter before the moved test planes hides the wall too.
             manifest["effects"]["fade"]["near"] = 0.5
+    if vault:
+        manifest.setdefault("effects", {})["vault"] = {"rails": [list(rail) for rail in doa4_vault.RAILS[code]], "motions": vault}
     if "room" in meta:
         manifest.setdefault("effects", {})["room"] = {"ceiling": meta["room"]}
     if code in CAR_OBJECTS and movers:
@@ -3668,6 +3665,11 @@ def convert_iso_stage(
                 sp_stg_w = fs.read_at("spr.afs", e.offset, e.size)
         dat_entry = by_name.get(f"S{code}_DAT.BIN") if code in SPECTATORS or code in doa4_collision.AREAS else None
         dat_buf = fs.read_at("stg.afs", dat_entry.offset, dat_entry.size) if dat_entry is not None else b""
+        moves: Dict[Tuple[str, str], bytes] = {}
+        for archive in ("anm.afs", "mot.afs") if code in doa4_vault.RAILS else ():
+            for e in inspector.parse_afs_directory(lambda off, length: fs.read_at(archive, off, length)):
+                if e.name.lower() in doa4_vault.FILES:
+                    moves[archive, e.name.lower()] = fs.read_at(archive, e.offset, e.size)
     finally:
         fs.close()
 
@@ -3677,6 +3679,10 @@ def convert_iso_stage(
     levels = doa4_collision.AREAS.get(code)
     collision, areas = doa4_collision.build_collision(dat_buf, levels, stats["ground"]) if levels else (
         build_heightmap(code, stats["ground"]), None)
+    vault = None
+    if moves:
+        motions, vault = doa4_vault.build_motions(lambda archive, file_name: moves[archive, file_name], len(collision))
+        collision += motions
     (out_dir / "collision.bin").write_bytes(collision)
 
     t4_name: Optional[str] = None
@@ -3698,7 +3704,7 @@ def convert_iso_stage(
 
     manifest = build_manifest(code, name, stats["shapes"], stats["movers"], stats.get("dust_model"),
                               (t4_name, t16_name) if (t4_name or t16_name) else None, areas,
-                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"])
+                              _fade_volumes(dat_buf, code) if code in FADE_GROUPS else None, stats["actors"], stats["lying"], vault)
     (out_dir / "stage.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     # In a file of its own: players must have the same stage.json to meet online, and sounds need ffmpeg.
     files, sounds = doa4_stage_sounds.stage_sounds(iso_path, code)

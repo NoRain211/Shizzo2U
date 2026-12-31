@@ -31,7 +31,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertAlmostEqual(nz, 0.0, places=3)
 
     def test_fitted_collision(self) -> None:
-        for code in conv.ARENAS:
+        for code in conv.ARENAS.keys() - conv.doa4_collision.AREAS.keys():
             outline, wall_types = conv.collision_outline_and_types(code)
             data = conv.build_heightmap(code)
             area = conv.build_manifest(code, None, [])["areas"][0]
@@ -52,20 +52,25 @@ class TestConvertDoa4Stage(unittest.TestCase):
                 self.assertEqual((edge[0], edge[1], edge[3:]), (i, (i + 1) % len(outline), (wall_types[i], 0)))
                 if code == "AQU":
                     self.assertEqual(edge[2], (0xC000, 0, 0x4000, 0x8000)[i])
-        # Audited DOA4 collision types: RAY 24-gon danger walls, CP neon danger wall & plain-stop street ends,
-        # NY open veranda, AQU wall-less plain stops, POL balustrades between open edges.
+        # Audited DOA4 collision types: RAY 24-gon danger walls, NY open veranda,
+        # AQU wall-less plain stops, POL balustrades between open edges.
         ray_out, ray_types = conv.collision_outline_and_types("RAY")
         self.assertEqual(len(ray_out), 24)
         self.assertEqual(set(ray_types), {conv.DANGER_WALL_TYPE})
         ray_area = conv.build_manifest("RAY", None, [])["areas"][0]
         self.assertTrue(ray_area["danger_slam"])
-        self.assertEqual((ray_area["danger_floor"], ray_area["danger_throws"]), (3.6, False))
-        cp_out, cp_types = conv.collision_outline_and_types("CP")
-        self.assertIn(conv.DANGER_WALL_TYPE, cp_types)
-        self.assertIn(conv.PLAIN_STOP_TYPE, cp_types)
-        cp_area = conv.build_manifest("CP", None, [])["areas"][0]
-        self.assertTrue(cp_area["danger_walls"] and cp_area["danger_throws"])
-        self.assertNotIn("danger_floor", cp_area)
+        self.assertEqual((ray_area["danger_floor"], "danger_throws" in ray_area), (3.6, False))
+        rows = [[5, 32, 208, 256, 432]]
+        vault = conv.build_manifest("CP", None, [], areas=[{"wall_runs": {}}], vault=rows)
+        self.assertEqual((vault["effects"]["vault"]["motions"], len(vault["effects"]["vault"]["rails"])), (rows, 3))
+        self.assertEqual(vault["areas"], [{}])  # the runtime does not read the runs
+        self.assertNotIn("vault", conv.build_manifest("CP", None, [])["effects"])
+        # A rail inside the arena hides by its own low box, and a lamp post on it goes with it; a car's length does not.
+        rail = {(-4.6, 0.4, -6.4), (-4.2, 1.3, 0.5), (-7.0, 9.0, -3.0)}
+        pieces = conv._fade_effects([rail, {(-3.0, 0.0, -6.4), (0.0, 2.0, 0.5)}], conv.ARENAS["CP"],
+                                    rails=conv.doa4_vault.RAILS["CP"])["fade"]["pieces"]
+        self.assertEqual([piece["model_index"] for piece in pieces], [0])
+        self.assertEqual({y for _, y, _ in pieces[0]["vertices"]}, {0.4, 1.3})
         self.assertIn(conv.PLAIN_STOP_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
         self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
         pol_out, pol_types = conv.collision_outline_and_types("POL")

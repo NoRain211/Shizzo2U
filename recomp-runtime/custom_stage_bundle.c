@@ -1854,6 +1854,34 @@ static const char *parse_loose(Json *j, CustomLoose *l)
     return why;
 }
 
+static const char *parse_vault(Json *j, CustomVault *v)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        bool each = true;
+        if (strcmp(key, "rails") == 0) {
+            while (json_element(j, &each)) {
+                if (v->rail_count == CUSTOM_RAIL_MAX) return "more than 8 rails";
+                float *r = v->rails[v->rail_count++];
+                json_floats(j, r, 4u, 4u);
+                if (!(r[0] < r[1]) || !(r[2] < r[3])) return "a rail is empty";
+            }
+        } else if (strcmp(key, "motions") == 0) {
+            while (json_element(j, &each)) {
+                if (v->fighter_count == CUSTOM_VAULT_FIGHTER_MAX) return "more than 32 fighters vault";
+                int32_t row[5] = {0};
+                json_ints(j, row, 5u, 5u, 0, CUSTOM_BIN_LIMIT);
+                CustomVaultFighter *f = &v->fighters[v->fighter_count++];
+                f->character = (uint32_t)row[0];
+                for (unsigned i = 0u; i < 2u; ++i)
+                    f->motions[i] = (CustomVaultMotion){(uint32_t)row[1u + 2u * i], (uint32_t)row[2u + 2u * i]};
+            }
+        } else json_skip(j, 0u);
+    }
+    return NULL;
+}
+
 static const char *parse_rain_lane(Json *j, CustomRainLane *l)
 {
     char key[32];
@@ -1993,6 +2021,8 @@ static const char *parse_effects(Json *j, CustomEffects *e)
             why = parse_actors(j, &e->actors);
         } else if (strcmp(key, "loose") == 0) {
             why = parse_loose(j, &e->loose);
+        } else if (strcmp(key, "vault") == 0) {
+            why = parse_vault(j, &e->vault);
         } else if (strcmp(key, "rain") == 0) {
             why = parse_rain(j, &e->rain);
         } else if (strcmp(key, "mirror_y") == 0) {
@@ -2288,6 +2318,7 @@ static bool load_bundle(const char *folder, const char *mod, const char *slug, u
     else why = parse_manifest((const char *)json, json_size, s, thumb_4x3, thumb_16x9);
     for (unsigned i = 0u; why == NULL && i < s->area_count; ++i)
         if (!collision_valid(bin, bin_size, &s->areas[i])) why = "collision.bin does not hold an area's data";
+    if (why == NULL && !custom_vault_valid(&s->effects.vault, bin, bin_size)) why = "collision.bin does not hold a vault's data";
     if (why == NULL) {
         load_sounds(folder, &s->sounds);
         s->id = id;

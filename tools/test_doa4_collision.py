@@ -70,6 +70,21 @@ class TestDoa4Collision(unittest.TestCase):
         self.assertEqual([wall[3] for wall in _walls(data, row)], [0x12, 0x10, collision.DROP_EDGE])
         self.assertEqual(row["wall_runs"], {3: (0, 1), 4: (1, 1), 9: (2, 1)})
 
+    def test_a_shifted_stage_with_a_danger_wall(self) -> None:
+        dat = _dat(_FLOOR, _TRIANGLES, _CORNERS, [(0, 1, 0x27, 1, 0, 0)])
+        level = collision.Level(0, 4, 2, 1, (-5, 5, -1, 5), 512.0, origin=(4.0, 0.5, 0.0))
+        data, row = collision.build_level(dat, level)
+        self.assertAlmostEqual(_cell(data, row, -2.0, 2.0)[1], 0.25 - 0.5, places=2)
+        self.assertEqual(_walls(data, row)[0][3], collision.DANGER)
+        self.assertEqual(struct.unpack_from("<f", data, struct.unpack_from("<2I", data)[1])[0], 0.0)
+        self.assertTrue(row["danger_walls"] and row["danger_slam"] and row["danger_throws"])
+        # Each cell that a thin wall inside touches is out, at the floor's own height.
+        data, row = collision.build_level(dat, level._replace(solids=((-1.9, -1.6, 1.0, 2.0),)))
+        self.assertEqual([_cell(data, row, x, 1.5)[0] for x in (-2.25, -2.0, -1.75, -1.5)],
+                         [0, collision.OUTSIDE, collision.OUTSIDE, 0])
+        self.assertAlmostEqual(_cell(data, row, -1.75, 1.5)[1], 2.25 / 8 - 0.5, places=2)
+        self.assertNotIn("danger_walls", collision.build_level(dat, _level(0))[1])
+
     def test_a_wall_id_has_one_run(self) -> None:
         walls = [(2, 3, 0x12, 9, 0, 0), (4, 5, 0x12, 3, 0, 0), (0, 1, 0x10, 9, 0, 0), (1, 0, collision.STALL_FRONT, 9, 0, 0)]
         _, row = collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, walls), _level(4))

@@ -10,6 +10,7 @@
 #include "custom_stage_props.h"
 #include "custom_stage_ribbons.h"
 #include "custom_stage_sounds.h"
+#include "custom_stage_vault.h"
 #include "xbox_memory_layout.h"
 
 #include <stdbool.h>
@@ -193,6 +194,7 @@ typedef struct CustomEffects {
     CustomProps props;
     CustomActors actors;
     CustomLoose loose;
+    CustomVault vault;
     CustomRain rain;
     bool room;          /* "room": every camera stays inside the walls, */
     float room_ceiling; /* and under this stage-space height */
