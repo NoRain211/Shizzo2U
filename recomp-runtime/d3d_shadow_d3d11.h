@@ -7,6 +7,7 @@
 void releaseShadow(RecompD3dPresenter *presenter)
 {
     releaseCom(presenter->shadow_caster_vs);
+    releaseCom(presenter->shadow_caster_ps);
     releaseCom(presenter->shadow_caster_layout);
     releaseCom(presenter->shadow_caster_raster);
     releaseCom(presenter->shadow_caster_depth);
@@ -78,7 +79,9 @@ bool ensureShadow(RecompD3dPresenter *presenter)
 
     static const char caster_hlsl[] =
         "cbuffer Shadow : register(b0) { " RECOMP_SHADOW_FIELDS " };\n"
-        "float4 vs(float3 pos : POSITION) : SV_Position { return mul(float4(pos, 1.0), sh_light_vp); }\n";
+        RECOMP_SHADOW_CASTER_HLSL
+        "CasterOut vs(float3 pos : POSITION) { return recompShadowCaster(pos); }\n"
+        "void ps(CasterOut i) { clip(i.inside); }\n";
     static const char apply_hlsl[] =
         "#ifdef RECOMP_SHADOW_MSAA\n"
         "Texture2DMS<float4> sh_depth : register(t0);\n"
@@ -108,6 +111,10 @@ bool ensureShadow(RecompD3dPresenter *presenter)
     }
     releaseCom(caster_blob);
     if (SUCCEEDED(result)) {
+        result = createCachedPixelShader(presenter->device, caster_hlsl, sizeof caster_hlsl - 1u,
+            "ps", "ps_4_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3, "shadow caster ps", &presenter->shadow_caster_ps);
+    }
+    if (SUCCEEDED(result)) {
         result = createCachedVertexShader(presenter->device, kFullscreenTriangleVsHlsl,
             sizeof kFullscreenTriangleVsHlsl - 1u, "vs", "vs_4_0", nullptr,
             D3DCOMPILE_OPTIMIZATION_LEVEL3, "shadow apply vs", &presenter->shadow_apply_vs);
@@ -121,7 +128,8 @@ bool ensureShadow(RecompD3dPresenter *presenter)
     }
     if (SUCCEEDED(result)) {
         D3D11_TEXTURE2D_DESC td{};
-        td.Width = td.Height = kRecompShadowMapSize;
+        td.Width = kRecompShadowMapSize * kRecompShadowTiles;
+        td.Height = kRecompShadowMapSize;
         td.MipLevels = td.ArraySize = 1u;
         td.Format = DXGI_FORMAT_R32_TYPELESS;
         td.SampleDesc.Count = 1u;
@@ -215,7 +223,6 @@ bool rasterizeShadow(RecompD3dPresenter *presenter, const RecompShadowConstants 
     const UINT vb_bytes = static_cast<UINT>(scene.vertices.size() * sizeof(float));
     const UINT ib_bytes = static_cast<UINT>(scene.indices.size() * sizeof(uint32_t));
     if (vb_bytes == 0u || ib_bytes == 0u || !ensureShadowBuffers(presenter, vb_bytes, ib_bytes)) return false;
-    context->UpdateSubresource(presenter->shadow_cb, 0u, nullptr, &constants, 0u, 0u);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(presenter->shadow_vb, 0u, D3D11_MAP_WRITE_DISCARD, 0u, &mapped))) return false;
     std::memcpy(mapped.pData, scene.vertices.data(), vb_bytes);
@@ -229,8 +236,6 @@ bool rasterizeShadow(RecompD3dPresenter *presenter, const RecompShadowConstants 
     context->PSSetShaderResources(0u, 8u, null_srvs);
     context->ClearDepthStencilView(presenter->shadow_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0u);
     context->OMSetRenderTargets(0u, nullptr, presenter->shadow_dsv);
-    const D3D11_VIEWPORT map_vp = fullViewport(kRecompShadowMapSize, kRecompShadowMapSize);
-    context->RSSetViewports(1u, &map_vp);
     context->RSSetState(presenter->shadow_caster_raster);
     context->OMSetDepthStencilState(presenter->shadow_caster_depth, 0u);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
@@ -241,9 +246,16 @@ bool rasterizeShadow(RecompD3dPresenter *presenter, const RecompShadowConstants 
     context->IASetIndexBuffer(presenter->shadow_ib, DXGI_FORMAT_R32_UINT, 0u);
     context->VSSetShader(presenter->shadow_caster_vs, nullptr, 0u);
     context->GSSetShader(nullptr, nullptr, 0u);
-    context->PSSetShader(nullptr, nullptr, 0u);
+    context->PSSetShader(presenter->shadow_caster_ps, nullptr, 0u);
     context->VSSetConstantBuffers(0u, 1u, &presenter->shadow_cb);
-    context->DrawIndexed(static_cast<UINT>(scene.indices.size()), 0u, 0);
+    for (uint32_t tile = 0u; tile < kRecompShadowTiles; ++tile) {
+        D3D11_VIEWPORT map_vp = fullViewport(kRecompShadowMapSize, kRecompShadowMapSize);
+        map_vp.TopLeftX = static_cast<float>(kRecompShadowMapSize * tile);
+        context->RSSetViewports(1u, &map_vp);
+        const RecompShadowConstants tile_constants = recomp_shadow_tile_constants(constants, tile);
+        context->UpdateSubresource(presenter->shadow_cb, 0u, nullptr, &tile_constants, 0u, 0u);
+        context->DrawIndexed(static_cast<UINT>(scene.indices.size()), 0u, 0);
+    }
     invalidateBoundState(presenter);
     return true;
 }

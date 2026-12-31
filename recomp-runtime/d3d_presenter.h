@@ -212,6 +212,8 @@ typedef struct RecompD3dPresenterDrawCommand {
     uint8_t fighter;
     /* How strongly this stage draw's level parts mirror the scene with RTGI; 0 for most. */
     float reflectance;
+    /* Fighter draws: the area of the stage they are in. Each has its own world coordinates. */
+    uint16_t stage_area;
     /* Depth, stencil, and alpha-test state for this draw, already decoded by
        the render-state model so the presenter never sees a method number. */
     RecompD3dDepthState depth;
