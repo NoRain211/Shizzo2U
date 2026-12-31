@@ -87,7 +87,7 @@ bool upsample(Vertex v, float depth, float slope, bool moved, out float2 uv, out
         agrees = agrees || same;
         float bilinear = (offset.x ? f.x : 1 - f.x) * (offset.y ? f.y : 1 - f.y);
         float3 gi = giImage.Load(int3(q, 0)).rgb;
-        float w = bilinear * (same ? 1 : 1e-3);
+        float w = bilinear * (same ? 1 : moved ? 1e-3 : 0);
         sum += w * gi;
         plain += bilinear * gi;
         total += w;
@@ -96,7 +96,7 @@ bool upsample(Vertex v, float depth, float slope, bool moved, out float2 uv, out
     // leaving it unchanged avoids a stepped halo of the surface behind it.
     // A reprojected frame keeps a moving silhouette lit with plain bilinear GI instead,
     // so it does not lose its GI between traces and regain it on the traced frame.
-    if (!agrees && !(reproject && moved)) return false;
+    if (moved ? !agrees && !reproject : total <= 0) return false;
     result = agrees ? sum / max(total, 1e-6) : plain;
     return true;
 }
