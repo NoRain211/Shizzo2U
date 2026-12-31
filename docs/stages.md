@@ -1226,8 +1226,11 @@ engine, siren (the police car), passing and crash sounds (bank `68` of `snd.afs`
   (`0x825a2800..0x825be500`) never starts the water splash system (`0x826fdc40`),
   which six other places do, and names none of the file's ring quads
   (`0x6A..0x7E`). Raindrops show as the water sheet's ripple textures.
-- The Crash Club's distant corridor orbs (`173`) and corridor drones (`204`) are not
-  converted. Its wall burst (`0x8268c650`, `effects.wall_burst`) has DOA4's discs
+- The Crash Club's side halls, which show through the glass, lack two things. Object `173` is a faint ring of light: six
+  columns of up to seven (`0x8350cdd0`, `0x82687828`) rise and fall like a sound meter every 90 to 150 updates, each ring
+  1 to 2 times as wide at random. Object `204` is a serving robot: two of them turn (`0x82687c38`) as they glide along closed
+  paths around those columns (`0x8350ef80`, `0x8350ea60`). No effect here fades models in a wave or moves one along a path.
+- The Crash Club's wall burst (`0x8268c650`, `effects.wall_burst`) has DOA4's discs
   with their sizes and times (`0x82ecc788`), but the paths of the glass are chosen to look
   like DOA4's.
 - Stage-transition areas (Temple Hall upper-balcony drop, the garden below the
