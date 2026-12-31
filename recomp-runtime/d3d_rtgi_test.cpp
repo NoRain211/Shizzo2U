@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// RTGI scene capture on a DXR device: camera cuts, scattered vertices, repeated meshes and texture pack cutouts.
+// RTGI scene capture on a DXR device: camera cuts, scattered vertices, repeated meshes, texture pack cutouts and mirrors.
 #include "d3d_rtgi_internal.h"
 
 #include <cmath>
@@ -450,6 +450,57 @@ bool packCutouts(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context,
 
 } // namespace
 
+// A marked level surface mirrors what is off the screen: here a white ceiling behind a camera looking down.
+bool mirroredFloor(D3dRtgi *r, ID3D11Device *device, ID3D11DeviceContext *context)
+{
+    const uint32_t white = 0xffffffff;
+    const D3D11_SUBRESOURCE_DATA data{&white, 4, 0};
+    CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_B8G8R8A8_UNORM, 1, 1, 1, 1);
+    ComPtr<ID3D11Texture2D> texture, staging;
+    ComPtr<ID3D11ShaderResourceView> view;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture)));
+    CHECK(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+    desc = CD3D11_TEXTURE2D_DESC(DXGI_FORMAT_B8G8R8A8_UNORM, kSize, kSize, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)));
+    const float y = 5 - 0.5f / (1 - 0.9f * 49.5f / 50);  // where makeTargets' depth puts it, 5 below the eye
+    const Vertex floor[] = {{-9, y, 9, 0, 1, 0, 0, 0}, {9, y, 9, 0, 1, 0, 1, 0},
+        {-9, y, -9, 0, 1, 0, 0, 1}, {9, y, -9, 0, 1, 0, 1, 1}};
+    const Vertex ceiling[] = {{-40, 20, -40, 0, -1, 0, 0, 0}, {40, 20, -40, 0, -1, 0, 1, 0},
+        {-40, 20, 40, 0, -1, 0, 0, 1}, {40, 20, 40, 0, -1, 0, 1, 1}};
+    int shade[2];
+    for (const int marked : {0, 1}) {
+        Targets t;
+        CHECK(makeTargets(device, context, t));
+        for (const Vertex *mesh : {floor, ceiling}) {
+            auto draw = meshDraw(mesh, 4, kQuad, 6);
+            const float down[16] = {1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 5, 1};
+            std::memcpy(draw.interp_view, down, sizeof down);
+            Float4x4 camera, projection;
+            std::memcpy(&camera, down, sizeof camera);
+            std::memcpy(&projection, draw.projection, sizeof projection);
+            camera = camera * projection;
+            std::memcpy(draw.view_projection, &camera, sizeof camera);
+            std::memcpy(draw.transform, &camera, sizeof camera);
+            draw.has_texture = true;
+            draw.interp_source.vertex_address = mesh == floor ? 0x1000 : 0x2000;
+            if (mesh == floor) draw.reflectance = float(2 * marked);
+            CHECK(addDraw(r, draw, view.Get(), nullptr, true));
+        }
+        apply(r, context, t);
+        CHECK(!r->failed && r->reflected == (marked != 0));
+        ComPtr<ID3D11Resource> target;
+        t.target->GetResource(&target);
+        context->CopyResource(staging.Get(), target.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        CHECK(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+        shade[marked] = static_cast<const uint8_t *>(mapped.pData)[kSize / 2 * mapped.RowPitch + kSize / 2 * 4];
+        context->Unmap(staging.Get(), 0);
+    }
+    std::printf("mirrored floor: %d, unmarked %d\n", shade[1], shade[0]);
+    CHECK(shade[1] > shade[0] + 15);
+    return true;
+}
+
 int main()
 {
     ComPtr<ID3D11Device> device;
@@ -491,6 +542,8 @@ int main()
     passed &= rtgi && helperThread(rtgi.get(), context.Get(), targets);
     rtgi = create();
     passed &= rtgi && packCutouts(rtgi.get(), device.Get(), context.Get(), targets);
-    if (passed) std::puts("PASS RTGI capture: camera cuts, viewports, scattered vertices, repeated meshes, the helper thread and texture pack cutouts");
+    rtgi = create();
+    passed &= rtgi && mirroredFloor(rtgi.get(), device.Get(), context.Get());
+    if (passed) std::puts("PASS RTGI capture: camera cuts, viewports, scattered vertices, repeated meshes, the helper thread, texture pack cutouts and mirrors");
     return passed ? 0 : 1;
 }

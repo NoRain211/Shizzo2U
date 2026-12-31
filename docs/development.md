@@ -148,7 +148,9 @@ hardware **DXR 1.1 RTGI** on Windows Direct3D 11 + DXR 1.1 GPUs (automatically
 falling back to SSGI on Vulkan, Direct3D 12, Metal, or non-DXR hardware).
 At 120/180/240 fps the presenter reuses the 60 Hz shadow
 map and reprojects filtered SSGI or RTGI using the last traced camera and depth.
-Camera cuts or missing history trigger a fresh trace. Set `RECOMP_PERF_COUNTER=1`
+Camera cuts or missing history trigger a fresh trace. RTGI also traces
+reflections on the polished floors listed in `floor_reflectance`
+(`d3d8_draw_adapter.c`); `RECOMP_D3D_RTR=0` turns them off. Set `RECOMP_PERF_COUNTER=1`
 to see traced and reprojected frame counts in the log.
 
 The saved lighting, shadow and GI choices follow `tools/launcher_settings_schema.json`, in PC

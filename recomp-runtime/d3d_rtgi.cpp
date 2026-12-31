@@ -22,6 +22,7 @@
 #include "rtgi_trace_shader.h"
 #include "rtgi_temporal_shader.h"
 #include "rtgi_spatial_shader.h"
+#include "rtgi_reflect_shader.h"
 
 // Each pass's descriptor table: SRVs t1-t20 (frameTextures textures first), then UAVs u0-u5.
 constexpr UINT frameTextures = 10, frameSrvs = 20, frameUavs = 6, frameDescriptors = frameSrvs + frameUavs;
@@ -227,6 +228,7 @@ static void initialize(D3dRtgi &r, ID3D11Device *device)
     pipeline(kRtgiTraceShader, sizeof kRtgiTraceShader, r.trace);
     pipeline(kRtgiTemporalShader, sizeof kRtgiTemporalShader, r.temporal);
     pipeline(kRtgiSpatialShader, sizeof kRtgiSpatialShader, r.spatial);
+    pipeline(kRtgiReflectShader, sizeof kRtgiReflectShader, r.reflect);
     for (auto &slot : r.slots) {
         check(r.device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
             IID_PPV_ARGS(&slot.allocator)), "create frame allocator");
@@ -235,7 +237,7 @@ static void initialize(D3dRtgi &r, ID3D11Device *device)
         check(slot.commands->Close(), "close initial command list");
         D3D12_DESCRIPTOR_HEAP_DESC desc{};
         desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        desc.NumDescriptors = 4 * frameDescriptors;
+        desc.NumDescriptors = 7 * frameDescriptors;
         desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         check(r.device12->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&slot.descriptors)), "create frame descriptors");
     }
@@ -245,6 +247,9 @@ static void initialize(D3dRtgi &r, ID3D11Device *device)
     texture(r, r.raw, DXGI_FORMAT_R16G16B16A16_FLOAT, false, false);
     texture(r, r.filtered, DXGI_FORMAT_R16G16B16A16_FLOAT, false, false);
     texture(r, r.motion, DXGI_FORMAT_R16G16B16A16_FLOAT, false, false);
+    texture(r, r.reflection, DXGI_FORMAT_R16G16B16A16_FLOAT, true, false);
+    for (auto *t : {&r.reflectRaw, &r.reflectFiltered, &r.reflectHistory[0], &r.reflectHistory[1]})
+        texture(r, *t, DXGI_FORMAT_R16G16B16A16_FLOAT, false, false);
     // ponytail: 256-square alpha is enough for cutouts; raise the size if fine nets lose coverage.
     texture(r, r.alpha, DXGI_FORMAT_R8_UNORM, true, true, alphaSize, alphaSize, alphaSlices);
     // ponytail: one 256-square mip is the color proxy; add mips if aliasing is visible.
@@ -279,6 +284,8 @@ static void initialize(D3dRtgi &r, ID3D11Device *device)
     for (unsigned i = 0; i < 2; ++i) pixelShader("reducePS", i != 0, 0, r.reduce[i], "create reduction shader");
     for (unsigned i = 0; i < 3; ++i)
         pixelShader("compositePS", i != 0, i == 2, r.composite[i], "create composite shader");
+    for (unsigned i = 0; i < 3; ++i)
+        pixelShader("reflectPS", i != 0, i == 2, r.reflectComposite[i], "create reflection shader");
     D3D11_SAMPLER_DESC sampler{};
     sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -304,6 +311,10 @@ static void initialize(D3dRtgi &r, ID3D11Device *device)
     target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN |
         D3D11_COLOR_WRITE_ENABLE_BLUE;
     check(device->CreateBlendState(&blend, &r.blend), "create GI blend state");
+    // Screen: adds light without passing white.
+    target.SrcBlend = D3D11_BLEND_INV_DEST_COLOR;
+    target.DestBlend = D3D11_BLEND_ONE;
+    check(device->CreateBlendState(&blend, &r.screenBlend), "create reflection blend state");
     if (!r.timing) return;
     D3D12_QUERY_HEAP_DESC heapDesc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 3 * stampsPerSlot, 0};
     check(r.device12->CreateQueryHeap(&heapDesc, IID_PPV_ARGS(&r.stamps12)), "create timestamp heap");
@@ -353,6 +364,8 @@ D3dRtgi *d3d_rtgi_create(ID3D11Device *device, uint32_t width, uint32_t height,
         r->traceHeight = (height + r->scale - 1) / r->scale;
         const char *hitColor = std::getenv("RECOMP_D3D_RTGI_HITCOLOR");
         r->hitColor = !hitColor || std::strcmp(hitColor, "0") != 0;
+        const char *reflections = std::getenv("RECOMP_D3D_RTR");
+        r->reflections = !reflections || std::strcmp(reflections, "0") != 0;
         initialize(*r, device);
         r->helper.start(*r);
         std::fprintf(stderr, "recomp rtgi: tracing %ux%u (1/%u scale)\n",
@@ -583,9 +596,18 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
         r.device12->CreateShaderResourceView(resource, &view, descriptor);
         descriptor.ptr += stride;
     };
-    for (unsigned pass = 0; pass < 4; ++pass) {
+    const bool reflectedBefore = std::exchange(r.reflected,
+        std::any_of(r.materials.begin(), r.materials.end(), [](const RtgiMaterial &m) { return m.reflect > 0; }));
+    /* Tables 0-3 are GI's, one for each filter pass. 4 traces and accumulates the reflections, 5 and 6 filter them. */
+    ID3D12Resource *reflectRaw = r.reflectRaw.resource.Get(), *reflectNow = r.reflectHistory[current].resource.Get(),
+        *reflectBefore = r.reflectHistory[previous].resource.Get(), *reflectFiltered = r.reflectFiltered.resource.Get(),
+        *reflection = r.reflection.resource.Get();
+    for (unsigned pass = 0; pass < (r.reflected ? 7u : 4u); ++pass) {
         for (unsigned i = 0; i < frameTextures; ++i) {
-            auto *resource = i == 5 ? filterInputs[pass] : reads[i];
+            auto *resource = i == 5 && pass < 4 ? filterInputs[pass] : reads[i];
+            if (pass >= 4 && i == 2) resource = reflectBefore;
+            if (pass >= 4 && i == 4) resource = reflectRaw;
+            if (pass >= 4 && i == 5) resource = pass == 6 ? reflectFiltered : reflectNow;
             D3D12_SHADER_RESOURCE_VIEW_DESC view{};
             view.Format = resource->GetDesc().Format;
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -614,7 +636,10 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
         descriptor.ptr += stride;
         bufferView(slot.tints.Get(), r.tints.size(), sizeof(Float3));
         for (unsigned i = 0; i < frameUavs; ++i) {
-            auto *resource = i == 2 ? filterOutputs[pass] : writes[i];
+            auto *resource = i == 2 && pass < 4 ? filterOutputs[pass] : writes[i];
+            if (pass >= 4 && i == 0) resource = reflectRaw;
+            if (pass >= 4 && i == 1) resource = reflectNow;
+            if (pass >= 4 && i == 2) resource = pass == 5 ? reflectFiltered : reflection;
             D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
             view.Format = resource->GetDesc().Format;
             view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -645,6 +670,7 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
     transition(commands, writes[5], uav, srv);
     stamp12(r, commands, 2);
     commands->SetPipelineState(r.temporal.Get());
+    commands->SetComputeRoot32BitConstant(3, 1, 0);
     commands->Dispatch(x, y, 1);
     transition(commands, writes[1], uav, srv);
     stamp12(r, commands, 3);
@@ -658,6 +684,26 @@ static void traceFrame(D3dRtgi &r, RtgiSlot &slot, const Float4x4 &inverse)
         commands->Dispatch(x, y, 1);
         transition(commands, filterOutputs[pass], uav, pass == 3 ? common : srv);
         table.ptr += frameDescriptors * stride;
+    }
+    if (r.reflected) {
+        const auto run = [&](ID3D12PipelineState *state, ID3D12Resource *output, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+            transition(commands, output, before, uav);
+            commands->SetPipelineState(state);
+            commands->Dispatch(x, y, 1);
+            transition(commands, output, uav, after);
+        };
+        transition(commands, reflectBefore, common, srv);
+        commands->SetComputeRootDescriptorTable(2, table);
+        run(r.reflect.Get(), reflectRaw, common, srv);
+        commands->SetComputeRoot32BitConstant(3, reflectedBefore, 0);
+        run(r.temporal.Get(), reflectNow, common, srv);
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            table.ptr += frameDescriptors * stride;
+            commands->SetComputeRootDescriptorTable(2, table);
+            commands->SetComputeRoot32BitConstant(3, 1u << pass, 0);
+            run(r.spatial.Get(), pass ? reflection : reflectFiltered, common, pass ? common : srv);
+        }
+        for (auto *resource : {reflectRaw, reflectNow, reflectBefore, reflectFiltered}) transition(commands, resource, srv, common);
     }
     stamp12(r, commands, 4);
     for (auto *resource : reads) transition(commands, resource, srv, common);
@@ -704,6 +750,10 @@ static void composite(D3dRtgi &r, ID3D11DeviceContext *context, ID3D11RenderTarg
     ID3D11ShaderResourceView *inputs[] = {r.color.srv.Get(), depth, r.gi.srv.Get(), r.depth.srv.Get()};
     for (UINT pass = depthSamples > 1 ? 1 : 0; pass < (depthSamples > 1 ? 3u : 1u); ++pass)
         fullscreen(r, context, r.composite[pass].Get(), r.width, r.height, inputs, 4, &target, 1, r.blend.Get());
+    if (!r.reflected) return;
+    inputs[2] = r.reflection.srv.Get();
+    for (UINT pass = depthSamples > 1 ? 1 : 0; pass < (depthSamples > 1 ? 3u : 1u); ++pass)
+        fullscreen(r, context, r.reflectComposite[pass].Get(), r.width, r.height, inputs, 4, &target, 1, r.screenBlend.Get());
 }
 
 static void traceAndComposite(D3dRtgi &r, ID3D11DeviceContext *context, ID3D11RenderTargetView *target,

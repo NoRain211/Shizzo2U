@@ -54,22 +54,20 @@ float surfaceSlope(int2 p, float depth) {
     float2 change = min(toBefore, toAfter);
     return change.x + change.y;
 }
-Gain shade(Vertex v, int2 p, float depth, float slope) {
-    Gain gain = {float4(0, 0, 0, 0), float4(1, 1, 1, 1)};
-    if (depth >= 1 || v.uv.x < split) return gain;
+// The traced image at a pixel; false where it has none for that surface. uv: where to read this frame's trace inputs.
+// moved: also take a reprojected pixel whose surface the trace did not see there.
+bool upsample(Vertex v, float depth, float slope, bool moved, out float2 uv, out float3 result) {
+    uv = v.uv;
+    result = 0;
+    if (depth >= 1 || v.uv.x < split) return false;
     // A frame between traces reads the last traced GI where this surface was then.
-    float2 uv = v.uv;
     float traced = depth;
     if (reproject) {
         float4 clip = mul(float4(v.uv * float2(2, -2) + float2(-1, 1), depth, 1), reprojection);
-        if (clip.w <= 0) return gain;
+        if (clip.w <= 0) return false;
         uv = clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
         traced = clip.z / clip.w;
     }
-    // The 8-bit target cannot exceed white: fade brightening as the brightest
-    // channel nears 1 so bright walls keep their texture and hue.
-    float3 base = colorImage.SampleLevel(linearClamp, uv, 0).rgb;
-    float headroom = saturate(1 - max(base.r, max(base.g, base.b)));
     // Bilinear upsampling that skips traced texels from another surface,
     // so light behind a silhouette does not bleed across it.
     float2 at = uv * traceSize - 0.5;
@@ -89,7 +87,7 @@ Gain shade(Vertex v, int2 p, float depth, float slope) {
         agrees = agrees || same;
         float bilinear = (offset.x ? f.x : 1 - f.x) * (offset.y ? f.y : 1 - f.y);
         float3 gi = giImage.Load(int3(q, 0)).rgb;
-        float w = bilinear * (same ? 1 : 1e-3);
+        float w = bilinear * (same ? 1 : moved ? 1e-3 : 0);
         sum += w * gi;
         plain += bilinear * gi;
         total += w;
@@ -98,8 +96,26 @@ Gain shade(Vertex v, int2 p, float depth, float slope) {
     // leaving it unchanged avoids a stepped halo of the surface behind it.
     // A reprojected frame keeps a moving silhouette lit with plain bilinear GI instead,
     // so it does not lose its GI between traces and regain it on the traced frame.
-    if (!agrees && !reproject) return gain;
-    float3 change = strength * (agrees ? sum / max(total, 1e-6) : plain);
+    if (moved ? !agrees && !reproject : total <= 0) return false;
+    result = agrees ? sum / max(total, 1e-6) : plain;
+    return true;
+}
+float4 mirrored(Vertex v, int2 p, float depth, float slope) {
+    float2 uv;
+    float3 light;
+    // A fighter crossing the floor must not take its reflection.
+    return upsample(v, depth, slope, false, uv, light) ? float4(saturate(light), 0) : 0;
+}
+Gain shade(Vertex v, int2 p, float depth, float slope) {
+    Gain gain = {float4(0, 0, 0, 0), float4(1, 1, 1, 1)};
+    float2 uv;
+    float3 change;
+    if (!upsample(v, depth, slope, true, uv, change)) return gain;
+    change *= strength;
+    // The 8-bit target cannot exceed white: fade brightening as the brightest
+    // channel nears 1 so bright walls keep their texture and hue.
+    float3 base = colorImage.SampleLevel(linearClamp, uv, 0).rgb;
+    float headroom = saturate(1 - max(base.r, max(base.g, base.b)));
     gain.add.rgb = saturate(change * headroom);
     gain.scale.rgb = saturate(1 + min(change, 0));
     // Relighting quantizes the main target again, after its original dither.
@@ -121,11 +137,12 @@ Gain shade(Vertex v, int2 p, float depth, float slope) {
 // instead: pass 0 lights the samples on sample 0's surface, and pass 1 lights
 // the rest, such as the far side of a silhouette, with the first such depth.
 // Sky needs no light.
-Gain compositePS(Vertex v, out uint coverage : SV_Coverage) {
-    int2 p = int2(v.position.xy);
+bool surface(Vertex v, out int2 p, out float depth, out float slope, out uint coverage) {
+    p = int2(v.position.xy);
     uint width, height, samples;
     depthImage.GetDimensions(width, height, samples);
-    float first = depthImage.Load(p, 0), depth = first;
+    float first = depthImage.Load(p, 0);
+    depth = first;
     uint near = 0, sky = 0;
     bool found = PASS == 0;
     for (uint s = 0; s < samples; ++s) {
@@ -136,17 +153,32 @@ Gain compositePS(Vertex v, out uint coverage : SV_Coverage) {
         if (!found && !same && other < 1) { depth = other; found = true; }
     }
     // Neighbouring sample 0s lie on other surfaces in pass 1, so its slope is meaningless there.
-    float slope = PASS == 0 ? surfaceSlope(p, depth) : 0;
+    slope = PASS == 0 ? surfaceSlope(p, depth) : 0;
     // Sky samples beside a lit surface stay unchanged.
     coverage = !found ? 0 : PASS == 0 ? near : ~(near | sky);
-    if (!coverage) return (Gain)0;
+    return coverage != 0;
+}
+Gain compositePS(Vertex v, out uint coverage : SV_Coverage) {
+    int2 p;
+    float depth, slope;
+    if (!surface(v, p, depth, slope, coverage)) return (Gain)0;
     return shade(v, p, depth, slope);
+}
+float4 reflectPS(Vertex v, out uint coverage : SV_Coverage) : SV_Target {
+    int2 p;
+    float depth, slope;
+    return surface(v, p, depth, slope, coverage) ? mirrored(v, p, depth, slope) : 0;
 }
 #else
 Gain compositePS(Vertex v) {
     int2 p = int2(v.position.xy);
     float depth = readDepth(p);
     return shade(v, p, depth, surfaceSlope(p, depth));
+}
+float4 reflectPS(Vertex v) : SV_Target {
+    int2 p = int2(v.position.xy);
+    float depth = readDepth(p);
+    return mirrored(v, p, depth, surfaceSlope(p, depth));
 }
 #endif
 )";

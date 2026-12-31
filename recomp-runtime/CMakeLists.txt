@@ -1200,7 +1200,7 @@ if(WIN32)
             set(_rtgi_dxc "${_rtgi_dxc_dir}/dxc.exe")
         endif()
         set(_rtgi_headers)
-        foreach(_stage IN ITEMS Trace Temporal Spatial)
+        foreach(_stage IN ITEMS Trace Temporal Spatial Reflect)
             string(TOLOWER "${_stage}" _name)
             set(_header "${CMAKE_CURRENT_BINARY_DIR}/rtgi_${_name}_shader.h")
             add_custom_command(OUTPUT "${_header}"

@@ -1890,6 +1890,27 @@ static uint32_t draw_submitted;
 uint8_t recomp_d3d8_drawing_fighter;
 uint16_t recomp_d3d8_stage_area;
 
+/* The polished floors the game draws without a mirror of its own, by stage and the
+   texture that marks them. The calm Opera and Koku An already have one; the pale
+   aquarium marble hides its reflections, and the reactor's deck turns hazy. */
+static float floor_reflectance(uint32_t device)
+{
+    static const struct { uint8_t stage; uint16_t texture; float strength; } floors[] = {
+        {10u, 142u, 2.0f}, {10u, 143u, 2.0f}, /* burning Opera's marble */
+        {51u, 35u, 1.5f}, {51u, 39u, 1.5f}, /* the dance floor's tiles */
+    };
+    if (recomp_xdk5849_config() != &recomp_xdk5849_doa2u) return 0.0f; /* DOA1U has other data here */
+    const uint32_t slot = *recomp_memory_fast(0x8783a9u, 1u); /* g_stage_slot */
+    if (slot > 3u) return 0.0f;
+    const uint32_t stage_id = *recomp_memory_fast(0x87cfa4u + slot, 1u); /* g_stage_ids */
+    for (uint32_t i = 0u; i < sizeof floors / sizeof floors[0]; ++i) {
+        if (floors[i].stage != stage_id) continue;
+        const uint32_t texture = *recomp_memory_u32(0xeaad20u + (slot * 400u + floors[i].texture) * 4u); /* g_stage_textures */
+        if (texture != 0u && texture == *recomp_memory_u32(device + 0xf88u)) return floors[i].strength;
+    }
+    return 0.0f;
+}
+
 /* 2D art at a larger size: the presenter keeps a draw's samples inside its
    texcoords' box (d3d_draw_shader.cpp), which only works when the draw is one
    piece. A screen-space triangle list of separate pieces (a string's letters,
@@ -2400,6 +2421,7 @@ static void submit_draw(uint32_t primitive, uint32_t count, uint32_t vertices,
     zero_draw_command(draw);
     draw->target = target;
     draw->fighter = recomp_d3d8_drawing_fighter;
+    draw->reflectance = floor_reflectance(device);
     draw->stage_area = recomp_d3d8_stage_area;
     draw->fvf = *recomp_memory_u32(device + 0x798u);
     const bool program = (draw->fvf & 1u) != 0u;
