@@ -75,7 +75,8 @@ static void sync_profile(void)
     uint8_t profile[30];
     const bool has_profile = christie_active_profile(profile);
     const char *root = recomp_disc_root_path != NULL ? recomp_disc_root_path : "";
-    if (loaded && memcmp(profile, loaded_profile, sizeof profile) == 0 && strcmp(root, loaded_root) == 0) return;
+    if (loaded && memcmp(profile, loaded_profile, sizeof profile) == 0 &&
+        strncmp(root, loaded_root, sizeof loaded_root - 1u) == 0) return;
     loaded = true;
     memcpy(loaded_profile, profile, sizeof profile);
     snprintf(loaded_root, sizeof loaded_root, "%s", root);
