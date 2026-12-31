@@ -1116,7 +1116,9 @@ holds both, so no fall shifts anything (`0x82c2a3e0`).
   (`z = -17`, the landing spot in `0x82645e90`, whose only known call DOA4 never reaches; a straight fall would go
   through the stone bank above the awning), bounces 1.3 m up as DOA4's do
   (`0x824ea228`, moves `0x439` to `0x43c`, 20 non-lethal damage) and falls in one arc onto the sand, beside the palms and
-  loungers (`posts`). A ledge throw (wall types `0x16` and `0x21`) takes both down. The fight goes on there, and so
+  loungers (`posts`). A ledge throw starts only at the open ledge (wall type `0x21`; the railings are `0x16`, `0x10bec0`): the thrown body
+  falls and the thrower jumps after it. The street's grid goes on 2.5 m past the railings (`spare`), as the game holds
+  that body at the floor's height until its own fall starts. The fight goes on there, and so
   does the next round.
   DOA4's next areas are at `0x82633148` and `0x82661028`, its walls' types as in
   `tools/doa4_collision.py`. DOA4 sends a body past `z = -13` to the beach at once. Ours all land on the stairs: DOA2U's

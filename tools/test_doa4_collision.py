@@ -58,6 +58,9 @@ class TestDoa4Collision(unittest.TestCase):
         zone, height = _cell(data, row, row["max_x"], 2.0)
         self.assertEqual(zone, collision.OUTSIDE)
         self.assertAlmostEqual(height, 0.5, delta=0.05)  # and holds the height beside it
+        wide = collision.build_level(dat, _level(1, starts=((1.0, 1.0),), spare=4))
+        self.assertEqual(wide[1]["max_x"], row["max_x"] + 0.5)
+        self.assertAlmostEqual(_cell(*wide, wide[1]["max_x"], 2.0)[1], 0.5, delta=0.05)
         (a, b, yaw, kind, _), = _walls(data, row)
         self.assertEqual(kind, 0x12)
         self.assertEqual(yaw, collision._yaw(_CORNERS[0], _CORNERS[1]))

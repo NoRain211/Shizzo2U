@@ -45,6 +45,7 @@ class Level(NamedTuple):
     # shortcut: DOA4's floor lies some 0.1 m in the sand, and DOA2U's fighters lie flatter than its own: they would vanish.
     lift: float = 0.0
     downhill: Optional[Point] = None  # a slope's direction: beside its floor it goes on, at the same height and zone
+    spare: int = 2                  # cells kept around what is in play
     origin: Tuple[float, float, float] = (0.0, 0.0, 0.0)  # where the converted stage's own is, in DOA4's space
     # x0, x1, z0, z1: thin walls inside the arena. The game looks for a wall only where the floor's zone is OUTSIDE
     # (0x146a60), so every cell that one touches is, but it keeps the height for a body that goes over.
@@ -67,8 +68,9 @@ AREAS: Dict[str, Tuple[Level, ...]] = {
     "CP": (Level(0, 0x7B, 0xE4, 0xBE, (-14, 6, -25, 21), 1024.0, ((0.0, 0.0), (-4.5, -12.0), (-4.5, -3.0), (-4.5, 10.0)),
                  origin=(4.4, 0.1, 0.0), solids=((-4.64, -4.16, -15.77, 0.42), (-4.64, -4.16, 5.64, 15.18))),),
     "MK": (
+        # The body of a ledge throw is held at the floor's height until 2.5 m past the ledge, and fell 1.3 m at the grid's end.
         Level(0, 0x119, 0x1C1, 0x196, (-52, 48, -24, 58), 768.0,
-              ((-0.67, -0.25),), max_x=22.7,
+              ((-0.67, -0.25),), max_x=22.7, spare=10,
               # shortcut: DOA4 sends a body past z = -13 to the beach at once (0x82633148). DOA2U's are that far out, but
               # still over the stairs, when they sink below the street. All land on the stairs, whose floor goes on.
               next=({"to": 3, "min_x": 4.0}, {"to": 1})),
@@ -300,9 +302,11 @@ def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tu
         starts = [(round((x - box[0]) / CELL), round((z - box[2]) / CELL)) for x, z in level.starts]
         play = _reached(floor, _blocked_steps(broken, box, width, height), starts)
 
-    # Keep what is in play, with two cells to spare, or a slope's whole box.
-    i0, i1 = (0, width) if level.downhill else (max(min(i for i, _ in play) - 2, 0), min(max(i for i, _ in play) + 3, width))
-    j0, j1 = (0, height) if level.downhill else (max(min(j for _, j in play) - 2, 0), min(max(j for _, j in play) + 3, height))
+    # Keep what is in play, with some cells to spare, or a slope's whole box.
+    i0, i1 = (0, width) if level.downhill else (
+        max(min(i for i, _ in play) - level.spare, 0), min(max(i for i, _ in play) + level.spare + 1, width))
+    j0, j1 = (0, height) if level.downhill else (
+        max(min(j for _, j in play) - level.spare, 0), min(max(j for _, j in play) + level.spare + 1, height))
     width, height = i1 - i0, j1 - j0
     min_x, min_z = box[0] + i0 * CELL, box[2] + j0 * CELL
     floor = {(i - i0, j - j0): floor[i, j] for i, j in play}
