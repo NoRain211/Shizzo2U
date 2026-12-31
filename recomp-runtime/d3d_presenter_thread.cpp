@@ -296,6 +296,7 @@ bool runPacket(PresenterThread &thread, RecompD3dPresenter *backend, bool &query
         ~Guard() { in_run_packet = false; }
     } guard;
     execute(thread, backend, *packet);
+    d3d_backend_finish_packet(backend);
     packet->clear();
     querying = resolveVisibility(thread, backend);
     {

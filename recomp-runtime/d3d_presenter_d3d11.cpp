@@ -5144,6 +5144,15 @@ void d3d_backend_replay_draw(
     presenter->replay_packet_draw = packet_draw;
 }
 
+void d3d_backend_finish_packet(RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    if (presenter != nullptr) d3d_rtgi_finish(presenter->rtgi);
+#else
+    (void)presenter;
+#endif
+}
+
 void d3d_backend_replay_counts(uint64_t counts[5])
 {
     for (unsigned i = 0u; i < 5u; ++i) counts[i] = replay_totals[i].load(std::memory_order_relaxed);

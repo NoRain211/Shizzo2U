@@ -39,7 +39,7 @@ D3dRtgiStats d3d_rtgi_take_stats(D3dRtgi *rtgi);
 
 /* Adds one draw to this frame's scene. Keeps only main-target, depth-writing,
    transformed triangle draws. A helper thread builds the scene from them. stable:
-   the vertices and indices last until the next apply or discard; otherwise they are copied.
+   the vertices and indices last until the next finish, apply or discard; otherwise they are copied.
    Returns true when the draw joined the scene. */
 /* texture: the stage-0 view the D3D11 path sampled for this draw, or null when it
    had none or the view holds render-target/backbuffer content. alphaMask: the
@@ -54,6 +54,9 @@ D3dRtgiStats d3d_rtgi_take_stats(D3dRtgi *rtgi);
 bool d3d_rtgi_add_draw(D3dRtgi *rtgi, const RecompD3dPresenterDrawCommand &draw,
     ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *alphaMask,
     bool colorMaterial = false, bool reuse = false, bool stable = false);
+
+/* Waits until the scene has taken in every added draw, so a stable one's memory can go. */
+void d3d_rtgi_finish(D3dRtgi *rtgi);
 
 /* Drops the draws recorded since the last d3d_rtgi_apply without tracing them,
    for a scene that restarts or ends with no apply. GI history is kept unless
