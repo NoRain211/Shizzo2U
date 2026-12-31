@@ -97,6 +97,8 @@ void custom_stage_loose_update_and_draw(const CustomLoose *l, uint8_t stage_id, 
 
 /* How far balloon i of a group has flown so many updates after it was cut. */
 void custom_balloon_flight(const CustomBalloonGroup *g, unsigned i, unsigned updates, float out[3]);
+/* Where the wind holds balloon i's knot, from the foot of its string. */
+void custom_balloon_lean(const CustomBalloonGroup *g, unsigned i, float length, uint32_t frames, float out[3]);
 /* One update of a coconut over a floor. *side is whom it hits. */
 CustomCoconutEvent custom_coconut_step(const CustomCoconutTree *tree, CustomCoconutState *c,
     const CustomCoconutFighter fighters[2], float floor, unsigned *side);

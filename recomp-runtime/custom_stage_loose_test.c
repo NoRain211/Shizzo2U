@@ -376,9 +376,32 @@ static int test_chickens_and_gulls(void)
     return 0;
 }
 
+/* DOA4's street balloons hang 0.47 of their string down the wind, on average, and wander by about 0.05 of it. */
+static int test_lean(void)
+{
+    const CustomBalloonGroup g = {.lift = 0.000195f, .drift = {0.000075f, 0.00006f}};
+    for (unsigned i = 0u; i < 24u; ++i) {
+        float sum[2] = {0.0f, 0.0f}, least = 9.0f, most = -9.0f, before[3], at[3];
+        custom_balloon_lean(&g, i, 1.25f, 0u, before);
+        for (unsigned t = 1u; t <= 3000u; ++t) {
+            custom_balloon_lean(&g, i, 1.25f, t, at);
+            CHECK(fabsf(sqrtf(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]) - 1.25f) < 0.001f);
+            CHECK(fabsf(at[0] - before[0]) < 0.01f && fabsf(at[2] - before[2]) < 0.01f);
+            memcpy(before, at, sizeof before);
+            sum[0] += at[0] / 1.25f;
+            sum[1] += at[2] / 1.25f;
+            least = fminf(least, at[0]);
+            most = fmaxf(most, at[0]);
+        }
+        CHECK(hypotf(sum[0], sum[1]) > 0.4f * 3000.0f && hypotf(sum[0], sum[1]) < 0.5f * 3000.0f);
+        CHECK(most - least > 0.15f && most - least < 0.3f);
+    }
+    return 0;
+}
+
 int main(void)
 {
-    if (test_balloons() || test_coconuts() || test_vendors() || test_crowds_and_hoppers() || test_chickens_and_gulls()) return 1;
+    if (test_balloons() || test_lean() || test_coconuts() || test_vendors() || test_crowds_and_hoppers() || test_chickens_and_gulls()) return 1;
     puts("custom stage loose and actors: ok");
     return 0;
 }

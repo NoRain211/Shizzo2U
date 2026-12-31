@@ -64,6 +64,19 @@ void custom_balloon_flight(const CustomBalloonGroup *g, unsigned i, unsigned upd
     out[2] = g->drift[1] * along * spread;
 }
 
+/* DOA4's tied balloons, run in an interpreter (0x826361e8), hang along the force that carries a free one off and wander
+   around there by 0.05 of the string, over a second or so.
+   shortcut: two waves in place of its random pushes, and still ropes at the beach stand; upgrade if they look alike. */
+void custom_balloon_lean(const CustomBalloonGroup *g, unsigned i, float length, uint32_t frames, float out[3])
+{
+    const float force = sqrtf(g->drift[0] * g->drift[0] + g->lift * g->lift + g->drift[1] * g->drift[1]);
+    const float t = (float)(frames % 0x100000u) * (0.0196f + 0.006f * noise_at(i + 201u)), phase = 3.1416f * noise_at(i + 301u);
+    out[0] = (force > 0.0f ? g->drift[0] / force : 0.0f) + 0.05f * (sinf(t + phase) + sinf(1.7f * t + 2.0f * phase));
+    out[2] = (force > 0.0f ? g->drift[1] / force : 0.0f) + 0.05f * (cosf(0.9f * t + phase) + sinf(1.5f * t - phase));
+    out[1] = sqrtf(fmaxf(1.0f - out[0] * out[0] - out[2] * out[2], 0.0f));
+    for (unsigned k = 0u; k < 3u; ++k) out[k] *= length;
+}
+
 CustomCoconutEvent custom_coconut_step(const CustomCoconutTree *tree, CustomCoconutState *c,
     const CustomCoconutFighter fighters[2], float floor, unsigned *side)
 {
@@ -166,15 +179,16 @@ static void turn_y(const float v[3], float degrees, float out[3])
 }
 
 /* Where a balloon's knot is while it is tied to a cart that does not rock. */
-static void tied_place(const CustomLoose *l, const CustomBalloonGroup *g, unsigned i, float out[3])
+static void tied_place(const CustomLoose *l, const CustomBalloonGroup *g, unsigned i, uint32_t frames, float out[3])
 {
+    float lean[3];
+    custom_balloon_lean(g, i, l->balloons[g->first + i].length, frames, lean);
     turn_y(l->balloons[g->first + i].foot, g->yaw, out);
-    for (unsigned k = 0u; k < 3u; ++k) out[k] += g->pos[k];
-    out[1] += l->balloons[g->first + i].length;
+    for (unsigned k = 0u; k < 3u; ++k) out[k] += g->pos[k] + lean[k];
 }
 
 static void update_balloons(const CustomLoose *l, CustomLooseState *st, const float pos[2][3], const float step[2][3],
-    bool fighting)
+    uint32_t frames, bool fighting)
 {
     for (unsigned n = 0u; n < l->group_count; ++n) {
         const CustomBalloonGroup *g = &l->groups[n];
@@ -208,7 +222,7 @@ static void update_balloons(const CustomLoose *l, CustomLooseState *st, const fl
                 continue;
             }
             float at[3];
-            tied_place(l, g, i, at);
+            tied_place(l, g, i, frames, at);
             for (unsigned joint = 0u; joint < 4u && flown[i] == 0u; ++joint) {
                 float body[3]; /* of either fighter, the head and the chest */
                 fighter_joint(joint / 2u, HEAD + joint % 2u, body);
@@ -282,33 +296,27 @@ static void draw_group(const CustomLoose *l, const CustomLooseState *st, unsigne
         const CustomBalloon *b = &l->balloons[g->first + i];
         const unsigned flown = st->flown[g->first + i];
         if (flown == CUSTOM_BALLOON_GONE) continue;
-        float at[3];
+        float at[3], lean[3];
+        custom_balloon_lean(g, i, b->length, frames, lean);
         if (flown != 0u) {
             float way[3];
-            tied_place(l, g, i, at);
+            tied_place(l, g, i, frames, at);
             custom_balloon_flight(g, i, flown, way);
             for (unsigned k = 0u; k < 3u; ++k) at[k] += way[k];
             at[1] += 1.0f;
         } else {
             for (unsigned k = 0u; k < 3u; ++k)
-                at[k] = base[k] + b->foot[0] * rows[k] + b->foot[1] * rows[3u + k] + b->foot[2] * rows[6u + k];
-            at[1] += b->length;
+                at[k] = base[k] + b->foot[0] * rows[k] + b->foot[1] * rows[3u + k] + b->foot[2] * rows[6u + k] + lean[k];
         }
-        /* The wind, which blows them together but not alike. */
         if (!custom_stage_in_view(at, 1.5f)) continue;
-        const float t = (float)frames * 0.021f + (float)i * 0.7f, sway = 0.05f * b->length;
-        const float lean[2] = {sway * sinf(t), sway * cosf(t * 0.8f)};
         const float dx = at[0] - eye[0], dy = at[1] - eye[1], dz = at[2] - eye[2], away = sqrtf(dx * dx + dy * dy + dz * dz);
         const float string = alpha * (away <= STRING_NEAR ? 1.0f : (STRING_FAR - away) / (STRING_FAR - STRING_NEAR));
         if (string > 0.0f) {
             /* It is modelled along x; stand it up from the foot to the knot. */
-            const float up = b->length / 1.25f;
-            const float foot[3] = {at[0], at[1] - b->length, at[2]};
-            const float along[9] = {lean[0] / 1.25f, up, lean[1] / 1.25f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+            const float foot[3] = {at[0] - lean[0], at[1] - lean[1], at[2] - lean[2]};
+            const float along[9] = {lean[0] / 1.25f, lean[1] / 1.25f, lean[2] / 1.25f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
             custom_stage_draw_model_at(model_table, model_count, g->string_model, foot, along, string);
         }
-        at[0] += lean[0];
-        at[2] += lean[1];
         custom_stage_draw_model_at(model_table, model_count, b->model, at, UPRIGHT, alpha);
     }
 }
@@ -334,7 +342,7 @@ void custom_stage_loose_update_and_draw(const CustomLoose *l, uint8_t stage_id, 
         }
         memcpy(st.prev_pos, pos, sizeof st.prev_pos);
         st.prev_valid = 1u;
-        update_balloons(l, &st, (const float (*)[3])pos, (const float (*)[3])step, fighting);
+        update_balloons(l, &st, (const float (*)[3])pos, (const float (*)[3])step, frames, fighting);
         update_coconuts(l, &st, (const float (*)[3])pos, (const float (*)[3])step, fighting);
         memcpy(recomp_memory(state_address(slot), sizeof st), &st, sizeof st);
     }
