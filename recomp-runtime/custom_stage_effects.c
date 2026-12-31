@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_effects.h"
 #include "custom_stage_sounds.h"
+#include "custom_stage_splash.h"
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
 #include "live_session.h"
@@ -514,6 +515,7 @@ void custom_stage_effects_reset(const CustomStage *s, uint32_t slot)
 {
     custom_stage_ribbons_reset(&s->effects.arcs, s->id, slot);
     custom_stage_particles_reset(&s->effects.particles, s->id, slot);
+    custom_stage_splash_reset(&s->effects.particles, s->id, slot);
     custom_stage_hazards_reset(&s->effects.electrocution, s->id, slot);
     custom_stage_burst_reset(&s->effects.wall_burst, s->id, slot);
     custom_stage_props_reset(&s->effects.props, s->id, slot);
@@ -1640,3 +1642,4 @@ void custom_stage_effects_wind(const CustomStage *s, uint32_t slot)
     memcpy(recomp_memory(record, CUSTOM_WIND_BYTES), s->effects.wind, CUSTOM_WIND_BYTES);
     kernel_call_guest(WIND_GUST_CONFIGURE, &record, 1u);
 }
+        custom_stage_splash_update_and_draw(&e->particles, s->id, slot, model_table, model_count, st.frames, suspended);

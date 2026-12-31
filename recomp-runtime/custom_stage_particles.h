@@ -18,7 +18,7 @@ enum {
     CUSTOM_DUST_FRAMES = 16,
     CUSTOM_DUST_SPECKS = 2,
     CUSTOM_DUST_RINGS = 15,
-    CUSTOM_DUST_SPLASHES = 3,
+    CUSTOM_DUST_SPLASHES = 4,
     CUSTOM_SHORE_POINTS = 16,
     CUSTOM_DUST_PRESETS = 7, /* 0:slide, 1:knockdown, 2:step, 3:dash, 4:jump, 5:land, 6:slam */
     CUSTOM_DUST_MAX = 50,
@@ -61,8 +61,8 @@ typedef struct CustomParticles {
     float cloud_sphere_scale;                 /* DOA3 0x41200000 = 10.0 */
     CustomDustPreset presets[CUSTOM_DUST_PRESETS];
     CustomDustAmbient ambient;
-    /* Where the floor lies under water a fighter raises a splash instead (DOA4's beach): a ring that spreads over
-       the surface, in turn, and drops that stand up from it. */
+    /* Where the floor lies under water a fighter raises a ring that spreads over the surface instead of dust (DOA4's
+       beach). splash_models are what custom_stage_splash.h throws up there: foam, mist, streaks and droplets. */
     int32_t ring_models[CUSTOM_DUST_RINGS];
     int32_t splash_models[CUSTOM_DUST_SPLASHES];
     unsigned ring_count, splash_count;

@@ -779,9 +779,6 @@ void custom_stage_particles_update_and_draw(const CustomParticles *p, uint8_t st
                 const float grown = (float)pt->age / (float)(pt->life > 0 ? pt->life + 1 : 1), size = pt->scale[0] * 0.7f;
                 draw_billboard(resolve_model(model_table, model_count, p->ring_models[(unsigned)(grown * (float)p->ring_count)]),
                     pt->pos, 0u, 0u, false, size, size, size, pt->cam_fade * fminf(1.0f, 2.0f * (1.0f - grown)));
-                if (p->splash_count != 0u)
-                    draw_billboard(resolve_model(model_table, model_count, p->splash_models[order[k] % p->splash_count]),
-                        pt->pos, cam_yaw, 0u, false, size, size * (0.4f + 0.5f * grown), size, pt->cam_fade * (1.0f - grown) * (1.0f - grown));
                 continue;
             }
 

@@ -1326,10 +1326,10 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     if stage_code in SPLASHES:
         ring, ring_texs, drop, drop_texs, _ = SPLASHES[stage_code]
         # The ripples' haze would show as dark squares if it were not added.
-        for base, obj, texs, flags, up in ((_RING_MODELS, ring, ring_texs, ADDITIVE | UNFOGGED, False),
-                                           (_DROP_MODELS, drop, drop_texs, UNFOGGED, True)):
-            for i, tex in enumerate(texs):
-                movers[base - i] = [_sprite(movers[obj][0], tex, flags, up)]
+        for i, tex in enumerate(ring_texs):
+            movers[_RING_MODELS - i] = [_sprite(movers[ring][0], tex, ADDITIVE | UNFOGGED, False)]
+        for i, tex in enumerate(drop_texs):  # only the foam is added (0x826fe308)
+            movers[_DROP_MODELS - i] = [_sprite(movers[drop][0], tex, UNFOGGED | (ADDITIVE if i == 0 else 0), True)]
     for obj in _loose_objects(stage_code):
         movers[_LOOSE_MODELS - obj] = together([(obj, IDENTITY)])
     for obj in _ingredients(stage_code):
@@ -2678,8 +2678,10 @@ GULLS = {"MK": (224, (_STREET_GULLS, (50, (-110.5, -270.0), -1.405, (75, 100), (
                       (50, (-110.5, -270.0), -1.405, (75, 100), (10, 55), 24)))}
 _GULL_FRAMES = (0, 11, 22, 33, *range(34, 39), *range(1, 11), *range(12, 22), *range(23, 33))
 _GULL_MODELS = -700  # movers[_GULL_MODELS - i]: a frame
-# The beach's ripples (object 1, textures 1 to 15) and drops (object 0, 16 to 18), and the height of the water.
-SPLASHES = {"MK2": (1, range(1, 16), 0, range(16, 19), -17.5)}
+# The beach's ripples (object 1, textures 1 to 15), what a splash is made of (object 0: foam, mist, streaks and droplets,
+# 0x8264ee08) and the height of the water. shortcut: no code of DOA4 was found that draws the ripples around a fighter; drop
+# them if they turn out to be for something else.
+SPLASHES = {"MK2": (1, range(1, 16), 0, (16, 17, 18, 0), -17.5)}
 _RING_MODELS, _DROP_MODELS = -800, -850
 # Where steps sound wet: x, the z where the floor of S*_DAT.BIN turns into wet sand (material 7), the z of the shoreline
 # (0x82bbee00), by which 0x82645898 tells whether a wave is there.
@@ -3259,7 +3261,7 @@ def _breakable_parts(item: _Breakable, objects: Tuple[int, ...], turned: Tuple[f
 
 
 def _sprite(cand: List[object], texture: int, flags: int, up: bool) -> List[object]:
-    """One texture on a square of 2 m, flat on the ground or standing on it.
+    """One texture on a square of 2 m around the origin, flat or upright.
 
     The object that holds the textures shows a part of each on a square of its own.
     """
@@ -3268,7 +3270,7 @@ def _sprite(cand: List[object], texture: int, flags: int, up: bool) -> List[obje
     square = b""
     for u, v in ((0.0, 1.0), (1.0, 1.0), (0.0, 0.0), (1.0, 0.0)):
         x, y = 2.0 * u - 1.0, 2.0 * v - 1.0
-        square += struct.pack("<3f", *((x, 1.0 - y, 0.0) if up else (x, 0.0, y))) + vb[12:16] + struct.pack("<4f", u, v, u, v)
+        square += struct.pack("<3f", *((x, -y, 0.0) if up else (x, 0.0, y))) + vb[12:16] + struct.pack("<4f", u, v, u, v)
     assert len(square) == 4 * stride
     part = parts[0]._replace(start=0, count=2, diffuse=texture, flags=flags, cull=False)
     return [square, struct.pack("<4H", 0, 1, 2, 3), [part], _vb_bounds(square, stride), binding]
