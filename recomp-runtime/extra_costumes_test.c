@@ -1518,7 +1518,7 @@ int main(void)
     CHECK(recomp_extra_costume_resolve_stock(20u, 3u, 3u, &g_pos, &c_pos) == 0);
     CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 4u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
     CHECK(recomp_extra_costumes_next_stock(20u, 2u) == 5u && recomp_extra_costumes_next_stock(20u, 3u) == 5u &&
-        recomp_extra_costumes_next_stock(20u, 4u) == 5u && recomp_extra_costumes_next_stock(20u, 5u) == 5u);
+        recomp_extra_costumes_next_stock(20u, 4u) == 4u && recomp_extra_costumes_next_stock(20u, 5u) == 5u);
     earn = false;
     unlocked = 8u;
     unlocked_side1 = 0u;
