@@ -13,6 +13,8 @@
 
 // Evaluate the comparisons at texel centres, then filter the binary results.
 // Quadratic weights agree across texel boundaries as the receiver moves.
+// A shadow fades out from 8 to 14 m from its caster (the map is 48 m deep). The map's right half leaves
+// out far casters, whose fading shadow would hide a nearer one's (kRecompShadowTiles, d3d_shadow.h).
 #define RECOMP_SHADOW_PCF_HLSL \
     "float3 recompShadowWeights(float d) {\n" \
     " float2 a = float2(0.5 - d, 0.5 + d);\n" \
@@ -22,14 +24,15 @@
     " float2 centre = floor(p) + 0.5;\n" \
     " float3 wx = recompShadowWeights(p.x - centre.x);\n" \
     " float3 wy = recompShadowWeights(p.y - centre.y);\n" \
-    " float occ = 0.0;\n" \
+    " float2 occ = 0.0;\n" \
     " [unroll] for (int y = 0; y < 3; ++y) {\n" \
     "  [unroll] for (int x = 0; x < 3; ++x) {\n" \
-    "   float2 tap = (centre + float2(x - 1, y - 1)) * texel;\n" \
-    "   occ += z > recompShadowMapAt(tap) ? wx[x] * wy[y] : 0.0;\n" \
+    "   float2 tap = (centre + float2(x - 1, y - 1)) * texel * float2(0.5, 1.0);\n" \
+    "   float2 gap = z - float2(recompShadowMapAt(tap), recompShadowMapAt(tap + float2(0.5, 0.0)));\n" \
+    "   occ += (gap > 0.0 ? saturate((14.0 - gap * 48.0) / 6.0) : 0.0) * (wx[x] * wy[y]);\n" \
     "  }\n" \
     " }\n" \
-    " return occ; }\n"
+    " return max(occ.x, occ.y); }\n"
 
 /* Split into four constant buffers so 2D/unlit draws only upload the small
    core block (672 B) and shader stages bind only what they read:

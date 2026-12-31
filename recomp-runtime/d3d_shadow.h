@@ -2,10 +2,11 @@
 /* Opt-in dynamic directional shadow map (RECOMP_D3D_SHADOWS=map), shared by
    the SDL_GPU (Vulkan, Direct3D 12, Metal) and Direct3D 11 presenters: caster
    collection, light and frustum choice, scene-lighting boundaries, constants
-   and HLSL. The map is a 2048x2048 depth target with a texel-snapped frustum
-   on the fighters, built once per authentic 60 Hz frame; interpolated
-   sub-frames reuse it. Lit fighters sample it in their forward pixel shader
-   (recomp_char_shadow). The screen-space stage pass uses the same 3x3 PCF. */
+   and HLSL. The map is a depth target of two 2048x2048 tiles, all casters and
+   those near the fighters, with a texel-snapped frustum on the fighters, built
+   once per authentic 60 Hz frame; interpolated sub-frames reuse it. Lit fighters
+   sample it in their forward pixel shader (recomp_char_shadow). The screen-space
+   stage pass uses the same 3x3 PCF. */
 #ifndef DOA2U_RECOMP_D3D_SHADOW_H
 #define DOA2U_RECOMP_D3D_SHADOW_H
 
@@ -30,6 +31,13 @@ constexpr uint32_t kRecompShadowMapSize = 2048u;
 constexpr float kRecompShadowDist = 24.0f;
 constexpr float kRecompShadowNear = 1.0f;
 constexpr float kRecompShadowFar = 49.0f;
+/* A shadow fades out between these distances (metres) from its caster (RECOMP_SHADOW_PCF_HLSL). The
+   guest's light on a fighter can be level and blocked by nothing: without a limit the house beside
+   Koku An's yard shades all of it from the moment the camera has seen it. */
+constexpr float kRecompShadowFadeNear = 8.0f, kRecompShadowFadeFar = 14.0f;
+/* The map's first tile holds every caster. The second leaves out those over kRecompShadowFadeNear from
+   the fighters towards the light, so a faded wall cannot hide a nearer caster's shadow. */
+constexpr uint32_t kRecompShadowTiles = 2u;
 // Unlit stage casters: vertex cap and largest extent (sky domes and shells are bigger).
 constexpr uint32_t kRecompShadowStageMaxVertices = 12288u;
 constexpr float kRecompShadowStageMaxExtent = 45.0f;
@@ -72,7 +80,7 @@ struct RecompShadowConstants {
     float inv_vp[16];
     float light_vp[16];
     float sun_dir[4];    // xyz toward light, w shadow floor brightness
-    float screen[4];     // x, y unused; z 1/map size, w world units per shadow texel
+    float screen[4];     // x least depth in the tile, y unused; z 1/map size, w world units per shadow texel
     float depth_map[4];  // x, y unused; depth size (z, w)
     float fog[4];        // RecompSceneFog encoding
     float fog_depth[4];  // x fog_depth[1], y 1/(far - near) bias scale, z P22, w 1/P32 (for linear z)
@@ -1055,6 +1063,18 @@ inline bool recomp_shadow_prepare_map(RecompShadowScene &scene)
     return true;
 }
 
+// The caster pass's constants for one of the map's tiles (kRecompShadowTiles).
+inline RecompShadowConstants recomp_shadow_tile_constants(RecompShadowConstants constants, uint32_t tile)
+{
+    constants.screen[0] = tile == 0u ? -1e6f
+        : (kRecompShadowDist - kRecompShadowFadeNear - kRecompShadowNear) / (kRecompShadowFar - kRecompShadowNear);
+    return constants;
+}
+
+// RECOMP_SHADOW_PCF_HLSL has these as numbers.
+static_assert(kRecompShadowFar - kRecompShadowNear == 48.0f && kRecompShadowFadeFar == 14.0f &&
+    kRecompShadowFadeFar - kRecompShadowFadeNear == 6.0f && kRecompShadowTiles == 2u);
+
 // The light a full shadow keeps, raised towards 1 (no shadow) while the shadows fade.
 inline float recomp_shadow_faded_floor(const RecompShadowScene &scene, float floor)
 {
@@ -1263,6 +1283,12 @@ void recompSceneLightingReset(P &p, bool frame_end)
 #define RECOMP_SHADOW_FIELDS \
     "row_major float4x4 sh_inv_vp; row_major float4x4 sh_light_vp; " \
     "float4 sh_sun; float4 sh_screen; float4 sh_depth_map; float4 sh_fog; float4 sh_fog_depth;"
+
+#define RECOMP_SHADOW_CASTER_HLSL \
+    "struct CasterOut { float4 pos : SV_Position; float inside : TEXCOORD0; };\n" \
+    "CasterOut recompShadowCaster(float3 pos) {\n" \
+    " CasterOut o; o.pos = mul(float4(pos, 1.0), sh_light_vp);\n" \
+    " o.inside = o.pos.z - sh_screen.x; return o; }\n"
 
 #define RECOMP_SHADOW_APPLY_HLSL \
     RECOMP_SHADOW_PCF_HLSL \
