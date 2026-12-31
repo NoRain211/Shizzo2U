@@ -542,7 +542,7 @@ class Row
     public string Label, Info, Action, Section;
     public string[] Names;
     public int Index, Default;
-    public bool IsToggle, Advanced;
+    public bool IsToggle, Advanced, Direct3D11Only;
 }
 
 class Page
@@ -590,7 +590,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, dlaa, sharpen, lighting, anisotropy, shadows, gi, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -819,6 +819,7 @@ class LauncherForm : Form
             case "dedicationCard":
                 expectedValues = new object[] { true, false }; break;
             case "smaa":
+            case "dlaa":
             case "anisotropy":
             case "uiUpscale":
             case "vrr":
@@ -907,6 +908,8 @@ class LauncherForm : Form
         msaa = new Row { Label = "MSAA", Section = "Image Quality", Info = "Smooths polygon edges; falls back to the GPU's highest supported sample count",
             Names = new[] { "Off", "2x", "4x", "8x" }, Index = Math.Max(0, Array.FindLastIndex(Samples, s => s <= savedSamples)), Default = Samples.Length - 1 };
         smaa = Choice("SMAA", "Applies SMAA Ultra post-process anti-aliasing after MSAA", new[] { "Off", "On" }, Game.Bool(settings, "smaa", true), 1, true);
+        dlaa = Choice("DLAA", "RTX GPUs on D3D 11: replaces MSAA and SMAA; needs NVIDIA's DLSS files in the dlss folder (docs/features.md)", new[] { "Off", "On" }, Game.Bool(settings, "dlaa", false), 0, true);
+        dlaa.Direct3D11Only = true;
         sharpen = new Row { Label = "Sharpening", Info = "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing",
             Names = new[] { "Off", "Low", "Medium", "High" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Sharpens, Game.Str(settings, "sharpen", "off"))) };
@@ -976,7 +979,7 @@ class LauncherForm : Form
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
                 gameRow, chooseGame, importRow } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, lighting, shadows, GI, and graphics backend settings",
-                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, shadows, gi, uiUpscale, advancedRow, renderer, vrr } },
+                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, dlaa, sharpen, lighting, anisotropy, shadows, gi, uiUpscale, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voices, voice clips and online chat",
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" },
@@ -995,7 +998,7 @@ class LauncherForm : Form
         var schema = Game.LoadSchema();
         foreach (var pair in new Dictionary<string, Row> {
             { "game", gameRow }, { "game_source", chooseGame }, { "height", resolution }, { "displayMode", displayModeRow }, { "screen", screen }, { "fps", fps },
-            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "lighting", lighting }, { "anisotropy", anisotropy }, { "shadows", shadows }, { "globalIllumination", gi },
+            { "msaa", msaa }, { "smaa", smaa }, { "dlaa", dlaa }, { "sharpen", sharpen }, { "lighting", lighting }, { "anisotropy", anisotropy }, { "shadows", shadows }, { "globalIllumination", gi },
             { "uiUpscale", uiUpscale }, { "vulkan", renderer }, { "vrr", vrr }, { "surround", surround },
             { "hitVoiceVolume", voiceSetting }, { "voiceChat", voiceChat }, { "textChat", textChat },
             { "skipIntro", intro }, { "menuCategories", mainMenu }, { "unlockAll", unlock },
@@ -1081,6 +1084,7 @@ class LauncherForm : Form
     // Settings honoured only by DOA2U (runner.cpp / pc_settings_store.cpp) stay hidden while DOA1U is selected.
     bool IsRowVisibleForTitle(Row r)
     {
+        if (r != null && r.Direct3D11Only && SelectedSdlGpu) return false;
         if (!Doa1uSelected || r == null) return true;
         if (r == voiceSetting || r == intro || r == mainMenu || r == unlock || r == cpuCostumes || r == addedCostumes || r == christie
             || r == dedication || r == stageSelect || r == freeCamera || r == swimsuits || r == startFavorite
@@ -1273,6 +1277,7 @@ class LauncherForm : Form
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];
         merged["smaa"] = smaa.Index == 1;
+        merged["dlaa"] = dlaa.Index == 1;
         merged["sharpen"] = Sharpens[sharpen.Index];
         merged["lighting"] = Lightings[lighting.Index];
         merged["anisotropy"] = anisotropy.Index == 1;
@@ -2482,7 +2487,11 @@ class LauncherForm : Form
             if (r == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
             if (r == voiceChat) voiceChatEdited = true;
             if (r == textChat) textChatEdited = true;
-            if (r == gameRow || r == renderer) RefreshGameState();
+            if (r == gameRow || r == renderer)
+            {
+                RefreshGameState();
+                row = Array.IndexOf(Rows, r); // rows above it come and go with the choice
+            }
             return true;
         }
         return false;
@@ -3001,7 +3010,11 @@ class LauncherForm : Form
             if (r == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
             if (r == voiceChat) voiceChatEdited = true;
             if (r == textChat) textChatEdited = true;
-            if (r == gameRow || r == renderer) RefreshGameState();
+            if (r == gameRow || r == renderer)
+            {
+                RefreshGameState();
+                row = Array.IndexOf(Rows, r); // rows above it come and go with the choice
+            }
         }
         else ChangeValue(1);
         Invalidate();

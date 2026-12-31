@@ -570,7 +570,7 @@ class SchemaTest(unittest.TestCase):
                        "menuCategories": "menu_categories", "anisotropy": "aniso"}
             # run_game.py passes these on; the runner reads the rest of launcher.json itself.
             for key in ("game", "height", "msaa", "sharpen", "lighting", "fps", "textureDump",
-                        "smaa", "vrr", "skipIntro", "surround", "unlockAll", "vulkan", "freeCamera",
+                        "smaa", "dlaa", "vrr", "skipIntro", "surround", "unlockAll", "vulkan", "freeCamera",
                         "randomCpuCostumes", "uiUpscale", "menuCategories", "anisotropy"):
                 for value in values(key):
                     with self.subTest(key, value=value):

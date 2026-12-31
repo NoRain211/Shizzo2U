@@ -298,7 +298,8 @@ it cannot find the disc, run it once with the ISO path as before.
   Draws inside a visibility test take no jitter, so the glare fade's counts
   stay as before. Objects that move on their own get the camera's motion for
   now, and the hair and cloth the game skins on the CPU always will.
-  `recomp-runtime/d3d_motion.h` describes the passes.
+  `recomp-runtime/d3d_motion.h` describes the passes. On Direct3D 11,
+  [DLAA](features.md#setting-up-dlaa) turns both on by itself.
 - `RECOMP_AUDIO_CAPTURE` records SDL's dry mix as a float WAV and does not
   stop after 60 seconds.
 - `RECOMP_HEADLESS=1` hides the window, for scripted runs.

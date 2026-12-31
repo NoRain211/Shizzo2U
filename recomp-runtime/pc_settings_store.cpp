@@ -139,6 +139,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     for (std::uint8_t i = 1u; i < std::size(RECOMP_PC_SAMPLES); ++i)
         if (RECOMP_PC_SAMPLES[i] <= samples) choices[RECOMP_PC_MSAA] = i;
     choices[RECOMP_PC_SMAA] = boolean(entries, "smaa", true) ? 1u : 0u;
+    choices[RECOMP_PC_DLAA] = boolean(entries, "dlaa", false) ? 1u : 0u;
     const std::string sharpen = text(entries, "sharpen", "off");
     choices[RECOMP_PC_SHARPEN] = sharpen == "low" ? 1u : sharpen == "medium" ? 2u : sharpen == "high" ? 3u : 0u;
     choices[RECOMP_PC_LIGHTING] = indexOf(LIGHTINGS, text(entries, "lighting", LIGHTINGS[0]));
@@ -279,6 +280,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "height", std::to_string(RECOMP_PC_HEIGHTS[height]));
     put(&entries, "msaa", std::to_string(RECOMP_PC_SAMPLES[choices[RECOMP_PC_MSAA] % std::size(RECOMP_PC_SAMPLES)]));
     put(&entries, "smaa", flag(choices[RECOMP_PC_SMAA] == 1u));
+    put(&entries, "dlaa", flag(choices[RECOMP_PC_DLAA] == 1u));
     static const char *const SHARPENS[4] = {"off", "low", "medium", "high"};
     put(&entries, "sharpen", std::string("\"") + SHARPENS[choices[RECOMP_PC_SHARPEN] & 3u] + "\"");
     const auto mode = [](const auto &values, unsigned choice) {

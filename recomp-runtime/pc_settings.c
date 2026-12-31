@@ -190,7 +190,7 @@ static const uint8_t CHOICES[PC_ROWS] = {COUNT(RECOMP_PC_HEIGHTS), COUNT(RECOMP_
     COUNT(RECOMP_PC_SHARPNESS), 2u, COUNT(RECOMP_PC_SCREENS), 3u, 2u, 2u, 2u, 2u, 2u, 2u, 2u, 18u, 4u, 4u, 2u, 3u,
     101u, 101u, 101u, 2u, RECOMP_PC_HUD_SCOPES, RECOMP_PC_HUD_SCOPES, 2u, 10u, 2u, 4u, COUNT(RECOMP_PC_FPS_VALUES), 3u, 4u, 2u, 2u,
     RECOMP_VS_CPU_LEVEL_CHOICES, 2u, RECOMP_PC_CHAT_VOLUMES, 1u, /* the microphone's Default; choices_of counts the devices */
-    RECOMP_INPUT_SOCD_MODES, COUNT(RECOMP_PC_DEADZONES), 2u, 2u, 3u};
+    RECOMP_INPUT_SOCD_MODES, COUNT(RECOMP_PC_DEADZONES), 2u, 2u, 3u, 2u};
 static const bool ALWAYS_LIVE[PC_ROWS] = {
     [RECOMP_PC_UNLOCKS] = true, [RECOMP_PC_CPU_COSTUMES] = true, [RECOMP_PC_FREE_CAMERA] = true,
     [RECOMP_PC_DEDICATION] = true, [RECOMP_PC_LIFE_BAR] = true, [RECOMP_PC_FIGHT_HUD] = true,
@@ -223,7 +223,7 @@ static const int8_t CATEGORY_SETTINGS[CATEGORIES + 1][SHOWN] = {
     {RECOMP_PC_DISPLAY_MODE, RECOMP_PC_RESOLUTION, RECOMP_PC_SCREEN, RECOMP_PC_RENDERER, RECOMP_PC_VRR,
      RECOMP_PC_FPS, RECOMP_PC_ANISOTROPY, -1, -1, -1},
     {RECOMP_PC_MSAA, RECOMP_PC_SMAA, RECOMP_PC_SHARPEN, RECOMP_PC_LIGHTING, RECOMP_PC_SHADOWS,
-     RECOMP_PC_GI, -1, -1, -1, -1},
+     RECOMP_PC_GI, RECOMP_PC_DLAA, -1, -1, -1}, /* DLAA last: category_rows stops there unless it is offered */
     {RECOMP_PC_AUDIO, RECOMP_PC_MUSIC_VOLUME, RECOMP_PC_EFFECTS_VOLUME, RECOMP_PC_VOICE_VOLUME,
      RECOMP_PC_HIT_VOICES, RECOMP_PC_JUKEBOX_TOAST, RECOMP_PC_VOICE_CHAT, RECOMP_PC_CHAT_VOLUME,
      RECOMP_PC_MICROPHONE, -1},
@@ -242,14 +242,14 @@ static const char *const SHORTCUT_KEYS[RECOMP_PC_SHORTCUTS] = {"F11 / Alt+Enter"
     "F7", "F8", "F12", "T", "Back (2 s)", "Start+Back+LT+RT"};
 /* Where the Controllers row is in its category, to return to. */
 enum { SHORTCUTS_AT = 8 };
-static bool live[PC_ROWS], after_online[PC_ROWS];
+static bool live[PC_ROWS], after_online[PC_ROWS], dlaa_offered;
 
 /* Message numbers from RECOMP_RUNNER_TEXT_PC: rows, then each row's values
    one after another, then the categories and their help, what a controller
    row shows when it has no name, and the selected setting's help line, which
    format_setting_help writes into a guest buffer. */
 enum {
-    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + 2 + RECOMP_PC_CHAT_VOLUMES + 1 + RECOMP_INPUT_SOCD_MODES + COUNT(RECOMP_PC_DEADZONES) + 2 + 2 + 3,
+    VALUE_COUNT = 5 + 4 + 2 + 4 + 2 + 5 + 3 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 18 + 4 + 4 + 2 + 3 + 2 + 3 + 3 + 2 + 10 + 2 + 4 + COUNT(RECOMP_PC_FPS_VALUES) + 3 + 4 + 2 + 2 + RECOMP_VS_CPU_LEVEL_CHOICES + 2 + RECOMP_PC_CHAT_VOLUMES + 1 + RECOMP_INPUT_SOCD_MODES + COUNT(RECOMP_PC_DEADZONES) + 2 + 2 + 3 + 2,
         /* CHOICES' sum, less the game's volumes, which have no messages */
     MSG_ROWS = 0, MSG_VALUES = PC_ROWS, MSG_CATEGORIES = MSG_VALUES + VALUE_COUNT,
     MSG_CATEGORY_HELP = MSG_CATEGORIES + CATEGORIES,
@@ -456,6 +456,7 @@ unsigned recomp_pc_settings_choices(unsigned setting) { return setting < PC_ROWS
 bool recomp_pc_settings_applies_now(unsigned setting) { return setting < PC_ROWS && live[setting]; }
 void recomp_pc_settings_set_live(unsigned setting, bool on) { if (setting < PC_ROWS) live[setting] = on; }
 void recomp_pc_settings_set_after_online(unsigned setting, bool on) { if (setting < PC_ROWS) after_online[setting] = on; }
+void recomp_pc_settings_offer_dlaa(bool on) { dlaa_offered = on; }
 uint8_t recomp_pc_settings_choice(unsigned setting)
 {
     return setting < PC_ROWS && values != 0u ? (uint8_t)u16(values + 2u * setting) : 0u;
@@ -467,6 +468,7 @@ static unsigned category_rows(unsigned which)
     unsigned rows = 0u;
     while (rows < SHOWN && CATEGORY_SETTINGS[which][rows] >= 0) {
         if (quick && CATEGORY_SETTINGS[which][rows] >= REBIND_ROW_PC) break;
+        if (!dlaa_offered && CATEGORY_SETTINGS[which][rows] == RECOMP_PC_DLAA) break;
         ++rows;
     }
     return rows;

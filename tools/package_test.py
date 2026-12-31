@@ -285,8 +285,8 @@ def write_identity(package, name, version):
 
 def shipped(path, platform):
     """Whether a repository file belongs in the platform's release."""
-    # Players' texture packs and dumps sit beside the launcher; a release never carries them.
-    if path.startswith("textures/"):
+    # Players' texture packs and dumps, and NVIDIA's DLLs, sit beside the launcher; a release never carries them.
+    if path.startswith(("textures/", "dlss/")):
         return False
     # The runtime and both launchers load these from beside the launcher at run time.
     if path.startswith(GLYPHS):

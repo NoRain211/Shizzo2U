@@ -570,7 +570,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_ANISOTROPY) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_SHADOWS) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_GI) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_GI) == 3u && recomp_pc_settings_choices(RECOMP_PC_DLAA) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
@@ -1641,6 +1641,11 @@ int main(void)
     plates = 0u;
     recomp_pc_settings_quick_draw();
     expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 6u);
+    recomp_pc_settings_offer_dlaa(true); /* the renderer has DLAA: a seventh, last row */
+    plates = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("dlaa row offered", plates == 6u + 7u);
+    recomp_pc_settings_offer_dlaa(false);
     quick_press(0x1u);   /* Up: back to the first */
     quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has seven in Quick Settings */
     plates = 0u;

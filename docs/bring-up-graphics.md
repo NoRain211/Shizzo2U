@@ -53,7 +53,11 @@ Both presenters include the pinned upstream SMAA shader and lookup tables.
 fallback; `RECOMP_D3D_SMAA=1` applies SMAA 1x Ultra to the resolved image
 before gamma. Both can run together. SDL_GPU's main depth is D32F with stencil;
 `RECOMP_D3D_DEPTH_FORMAT=d24s8` prefers D24S8, the guest's and Direct3D 11's
-format. Each falls back to the other where unsupported. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
+format. Each falls back to the other where unsupported.
+`RECOMP_D3D_DLAA=1` replaces both on Direct3D 11 with NVIDIA DLAA, loaded at
+run time through Streamline (`d3d_dlaa.h`, `d3d_dlaa_d3d11.h`): 3D
+draws to the main target are jittered, and the image is evaluated before the
+first 2D layer. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
 adds AMD FidelityFX CAS sharpening after anti-aliasing; unset or 0 leaves it
 off. SDL_GPU can neither sample nor resolve a multisampled depth, so with
 MSAA, dynamic shadows, SSGI and motion vectors read a single-sample copy: the
