@@ -139,10 +139,16 @@ bool runMotion(RecompD3dPresenter *presenter)
     context->RSSetState(presenter->motion_raster);
     context->RSSetViewports(1u, &full);
     context->Draw(3u, 0u);
+    drawObjectMotion(presenter);
     ID3D11ShaderResourceView *none = nullptr;
     context->PSSetShaderResources(0u, 1u, &none);
     if (presenter->motion.debug) {
         context->OMSetRenderTargets(1u, &presenter->render_target_view, nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->IASetInputLayout(nullptr);
+        context->VSSetShader(presenter->motion_vertex_shader, nullptr, 0u);
+        context->RSSetState(presenter->motion_raster);
+        context->RSSetViewports(1u, &full);
         context->PSSetShader(presenter->motion_debug_pixel, nullptr, 0u);
         context->PSSetShaderResources(0u, 1u, &presenter->motion_view);
         context->OMSetBlendState(presenter->motion_blend, nullptr, 0xffffffffu);
@@ -218,6 +224,7 @@ void keepGuestFrame(RecompD3dPresenter *presenter)
 void endMotionFrame(RecompD3dPresenter *presenter, bool advance)
 {
     presenter->motion_scene = presenter->motion_done = false;
+    if (presenter->motion.vectors) endMotionObjects(presenter, advance || presenter->dlaa_on);
     if (advance || presenter->dlaa_on) {
         presenter->motion_previous = presenter->motion_camera;
         if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);

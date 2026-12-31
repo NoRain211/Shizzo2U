@@ -492,6 +492,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
             draw.viewport[4], draw.viewport[5]});
     }
     presenter->context->DrawIndexed(index_count, index_offset / 2u, 0);
+    noteMotionDraw(presenter, draw, resolved, index_count);
     if (geometry_line) {
         presenter->context->GSSetShader(nullptr, nullptr, 0u);
         presenter->bound.gs = nullptr;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Sub-pixel jitter and camera motion vectors, the inputs a temporal upscaler
+/* Sub-pixel jitter and motion vectors, the inputs a temporal upscaler
    such as DLSS needs. The game supplies neither, so both presenters derive
    them; everything is opt-in:
 
-     RECOMP_D3D_MOTION_VECTORS=1  compute the scene's camera motion each frame
+     RECOMP_D3D_MOTION_VECTORS=1  compute the scene's motion each frame
      RECOMP_D3D_JITTER=1          offset 3D scene draws by a Halton (2, 3)
                                   pattern of 8 phases; implies motion vectors
      RECOMP_D3D_MOTION_DEBUG=1    blend the vectors over the scene: grey is
@@ -27,8 +27,9 @@
    main target's size, in host pixels from the current to the previous position
    (the DLSS convention). A frame without a camera, or the first one, is zero,
    and so is the target after a frame with no scene draw.
-   Objects that move on their own are not captured yet: they get the camera's
-   motion. */
+   Direct3D 11 then draws fighters, and stage objects whose world changed, over
+   it with their own motion (d3d_motion_objects_d3d11.h). SDL_GPU, which DLAA
+   does not run on, gives them the camera's. */
 #ifndef DOA2U_RECOMP_D3D_MOTION_H
 #define DOA2U_RECOMP_D3D_MOTION_H
 

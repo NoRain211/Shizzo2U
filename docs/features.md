@@ -127,9 +127,9 @@ game uses your MSAA and SMAA choices and writes one line to the log that starts
 with `recomp d3d presenter: DLAA unavailable` and gives the reason.
 
 - DLAA smooths the 3D scene. The HUD and menus are drawn over it unchanged.
-- The motion data covers the camera, not each fighter's own movement, so fast
-  limbs, hair and cloth can blur or leave a faint trail. Turn DLAA off if you
-  see that.
+- The motion data covers the camera, fighters with their hair and cloth, and
+  stage objects that move as a whole. Particles, water and see-through effects
+  get the motion of what is behind them, so they can blur or leave a faint trail.
 - The game asks for no updates and sends no data itself, but NVIDIA's
   `sl.interposer.dll` starts the driver's own update check each time it loads.
   Streamline has no switch for that.

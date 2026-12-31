@@ -57,6 +57,7 @@ void setDlaa(RecompD3dPresenter *presenter, bool on)
     presenter->motion_jitter[0] = presenter->motion_jitter[1] = 0.0f;
     if (presenter->motion.jitter) recomp_motion_jitter(presenter->motion_frame, presenter->motion_jitter);
     presenter->motion_previous = {};
+    releaseMotionObjects(presenter);
     presenter->dlaa_history = false;
     if (!on) {
         releaseDlaa(presenter);

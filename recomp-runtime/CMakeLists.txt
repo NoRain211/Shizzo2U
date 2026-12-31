@@ -1355,6 +1355,12 @@ if(WIN32)
     add_dependencies(recomp_d3d_dlaa_test recomp_dlaa_fake)
     add_test(NAME recomp-runtime-d3d-dlaa COMMAND recomp_d3d_dlaa_test)
     set_tests_properties(recomp-runtime-d3d-dlaa PROPERTIES TIMEOUT 120 RESOURCE_LOCK gpu)
+    # Objects that move on their own; --measure prints what they cost the CPU.
+    add_executable(recomp_d3d_motion_objects_test d3d_motion_objects_test.cpp xapi_clock.cpp)
+    target_link_libraries(recomp_d3d_motion_objects_test PRIVATE recomp_d3d_presenter)
+    recomp_use_sdl3(recomp_d3d_motion_objects_test)
+    add_test(NAME recomp-runtime-d3d-motion-objects COMMAND recomp_d3d_motion_objects_test)
+    set_tests_properties(recomp-runtime-d3d-motion-objects PROPERTIES TIMEOUT 120 RESOURCE_LOCK gpu)
     add_executable(recomp_d3d_presenter_queue_test d3d_presenter_queue_test.cpp
         d3d_presenter_thread.cpp d3d_presenter_capture.cpp d3d_draw_model.c d3d_interp.cpp d3d_interp_math.cpp
         d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c overlay_hud.c)

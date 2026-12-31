@@ -9,6 +9,7 @@
 #include "d3d_draw_model.h"
 #include "d3d_draw_shader.h"
 #include "d3d_interp.h"
+#include "d3d_matrix.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
 #include "d3d_shadow.h"
@@ -178,6 +179,9 @@ struct DrawPipeline {
     ID3D11GeometryShader *geometry_shader;
     ID3D11PixelShader *pixel_shader;
     ID3D11InputLayout *input_layout;
+    // The vertex shader's code until object motion turns it into the shader that captures its positions.
+    mutable ID3DBlob *vertex_code;
+    mutable ID3D11GeometryShader *capture_shader;
 };
 
 /* Depth-stencil states are few and repeat every frame, so they are cached by
@@ -335,6 +339,41 @@ struct DrawCounts {
     uint64_t scaled_bias_draws = 0u, scaled_bias_indices = 0u, ns = 0u;
 };
 
+// One object as a displayed frame drew it (d3d_motion_objects_d3d11.h).
+struct MotionDraw {
+    uint64_t serial = 0u;          // the MotionFrame it belongs to
+    uint64_t pose = 0u;            // with transform, tells two objects under one key apart
+    Float4x4 transform{}, world{};
+    Float4 anchor{};               // its first vertex in the world
+    bool has_anchor = false;
+    bool ambiguous = false;
+    bool posed = false;            // its vertices move within it: the last frame's are needed too
+    bool captured = false;         // what follows is set, and its positions are in the frame's buffer
+    uint32_t first_vertex = 0u, first_index = 0u, index_count = 0u;
+    D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    D3D11_VIEWPORT viewport{};
+    float jitter[2]{};             // host pixels
+    RecompD3dCullMode cull = RECOMP_D3D_CULL_NONE;
+    int32_t depth_bias = 0;
+    float slope_bias = 0.0f;
+};
+
+struct MotionObject {
+    MotionDraw frames[2];  // as MotionFrame
+};
+
+struct MotionFrame {
+    uint64_t serial = 1u;  // 0 is an object not drawn yet
+    std::vector<const MotionObject *> captured;
+    std::vector<uint16_t> indices;
+    ID3D11Buffer *positions = nullptr;  // stream output: a clip position per captured vertex
+    uint32_t capacity = 0u, used = 0u, wanted = 0u;  // vertices
+};
+
+struct MotionCounts {
+    uint32_t objects = 0u, ambiguous = 0u, unmatched = 0u, jumped = 0u;
+};
+
 /* PC Settings' quality, set from the game thread and applied by the
    presenter after a present (applyQuality). */
 struct QualityRequest {
@@ -435,6 +474,20 @@ struct RecompD3dPresenter {
     ID3D11BlendState *motion_blend = nullptr;
     ID3D11DepthStencilState *motion_depth_state = nullptr;
     uint32_t motion_width = 0u, motion_height = 0u, motion_samples = 0u;
+    // Objects that move on their own (d3d_motion_objects_d3d11.h).
+    MotionFrame motion_frames[2];  // motion_write names the frame being drawn, the other is the last displayed
+    unsigned motion_write = 0u;
+    uint64_t motion_serial = 1u;
+    std::unordered_map<uint64_t, MotionObject> motion_objects;  // by motionKey
+    MotionCounts motion_counts;    // within the performance second
+    Float4x4 motion_world_camera{}, motion_world_inverse{};  // the last draw's view projection
+    bool motion_world_valid = false;
+    ID3D11VertexShader *motion_object_vs = nullptr;
+    ID3D11PixelShader *motion_object_ps = nullptr;
+    ID3D11InputLayout *motion_object_layout = nullptr;
+    ID3D11Buffer *motion_object_buffer = nullptr, *motion_index_buffer = nullptr;
+    UINT motion_index_capacity = 0u;
+    uint32_t motion_object_samples = 0u;
     // RECOMP_D3D_DLAA (d3d_dlaa_d3d11.h).
     bool dlaa_on = false;
     bool dlaa_failed = false;   // until it is switched off and on again
@@ -627,6 +680,12 @@ static bool release_device;
 /* d3d_motion.h: writes the vectors at the first 2D draw and at PRESENT. */
 bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
+void noteMotionDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const ResolvedDraw &resolved, UINT index_count);
+void drawObjectMotion(RecompD3dPresenter *presenter);
+void endMotionObjects(RecompD3dPresenter *presenter, bool keep);
+void releaseMotionObjects(RecompD3dPresenter *presenter);
+void resetMotionFrame(RecompD3dPresenter *presenter, unsigned index);
 void releaseDlaa(RecompD3dPresenter *presenter);
 void setDlaa(RecompD3dPresenter *presenter, bool on);
 bool startDlaa(RecompD3dPresenter *presenter);
@@ -1097,6 +1156,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseSsgi(presenter);
     releaseRtgi(presenter);
     releaseMotion(presenter);
+    releaseMotionObjects(presenter);
     releaseDlaa(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
@@ -1114,6 +1174,8 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
         releaseCom(pipeline.pixel_shader);
         releaseCom(pipeline.vertex_shader);
         releaseCom(pipeline.geometry_shader);
+        releaseCom(pipeline.vertex_code);
+        releaseCom(pipeline.capture_shader);
         pipeline.used = false;
     }
     presenter->draw_pipeline_count = 0u;
@@ -2141,6 +2203,7 @@ RecompD3dPresenterError submitClear(
     if (clear.clear_color && !clear.target.offscreen) {
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
+        if (presenter->motion.vectors) resetMotionFrame(presenter, presenter->motion_write);
         recompSceneLightingReset(*presenter, false);
         resetRtgiCapture(presenter, false);
     }
@@ -2543,6 +2606,7 @@ bool createDrawPipeline(
             vertex_blob->GetBufferSize(),
             &pipeline.input_layout);
     }
+    if (SUCCEEDED(result)) pipeline.vertex_code = std::exchange(vertex_blob, nullptr);
     releaseCom(vertex_blob);
     if (FAILED(result)) {
         std::fprintf(
@@ -2690,6 +2754,8 @@ const DrawPipeline *lookupDrawPipeline(
     releaseCached(presenter->bound.vs, pipeline.vertex_shader);
     releaseCached(presenter->bound.ps, pipeline.pixel_shader);
     releaseCached(presenter->bound.gs, pipeline.geometry_shader, &presenter->bound.has_gs);
+    releaseCom(pipeline.vertex_code);
+    releaseCom(pipeline.capture_shader);
     presenter->next_draw_pipeline_slot =
         (slot + 1u) % kDrawPipelineSlots;
     if (presenter->draw_pipeline_count < kDrawPipelineSlots) {
@@ -3904,6 +3970,7 @@ template <typename... Args>
 HRESULT createCachedPixelShader(Args &&...args) { return createCachedShader(std::forward<Args>(args)...); }
 
 #include "d3d_motion_d3d11.h"
+#include "d3d_motion_objects_d3d11.h"
 #include "d3d_dlaa_d3d11.h"
 #include "d3d_shadow_d3d11.h"
 #include "d3d_ssgi_d3d11.h"
@@ -4361,6 +4428,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         releaseSsgi(presenter);
         releaseRtgi(presenter);
         releaseMotion(presenter);
+        releaseMotionObjects(presenter);
         releaseDlaa(presenter);
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         applied();
@@ -4689,6 +4757,7 @@ RecompD3dPresenterError submitPresent(
             presenter->ssgi_history.report();
             reportRtgiStats(presenter);
             reportDlaa(presenter);
+            reportMotionObjects(presenter);
             std::fill(std::begin(presenter->refresh_holds), std::end(presenter->refresh_holds), 0u);
             presenter->present_gaps.clear();
             presenter->present_call_max_ms = 0.0;

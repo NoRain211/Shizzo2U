@@ -289,15 +289,15 @@ it cannot find the disc, run it once with the ISO path as before.
 - `RECOMP_D3D_PRESENT_LOG` is a Direct3D 11 feature. `RECOMP_D3D_VRR` needs
   the immediate present mode; without it the game logs `vrr unsupported` and
   keeps vsync.
-- `RECOMP_D3D_MOTION_VECTORS=1` makes both renderers derive camera motion
+- `RECOMP_D3D_MOTION_VECTORS=1` makes both renderers derive motion
   vectors each frame, the input a temporal upscaler such as DLSS needs.
   `RECOMP_D3D_JITTER=1` also offsets the 3D scene by a sub-pixel Halton (2, 3)
   pattern of 8 phases, which shimmers without an upscaler, and
   `RECOMP_D3D_MOTION_DEBUG=1` blends the vectors over the scene: grey is
   still, hue is direction and colour strength is length, full at 16 pixels.
   Draws inside a visibility test take no jitter, so the glare fade's counts
-  stay as before. Objects that move on their own get the camera's motion for
-  now, and the hair and cloth the game skins on the CPU always will.
+  stay as before. Direct3D 11 gives fighters, hair and cloth included, and
+  moving stage objects their own motion; SDL_GPU gives them the camera's.
   `recomp-runtime/d3d_motion.h` describes the passes. On Direct3D 11,
   [DLAA](features.md#setting-up-dlaa) turns both on by itself.
 - `RECOMP_AUDIO_CAPTURE` records SDL's dry mix as a float WAV and does not

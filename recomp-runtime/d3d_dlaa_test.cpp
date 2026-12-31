@@ -56,7 +56,8 @@ static std::string dllFolder(const char *name, const fs::path &interposer = {})
 
 struct Scene {
     float camera_x = 0.0f;
-    bool scene = true, hud = true;
+    bool scene = true, hud = true, fighter = false;
+    float fighter_x = 0.0f;
     uint32_t intermediate = 0u;
 };
 
@@ -99,6 +100,15 @@ static bool frame(RecompD3dPresenter *presenter, const Scene &scene)
         draw.transform[12] = -scene.camera_x;
         std::memcpy(draw.view_projection, draw.transform, sizeof draw.view_projection);
         ok = d3d_backend_submit(presenter, &command) == RECOMP_D3D_PRESENTER_OK && ok;
+        if (scene.fighter) {
+            // Left of the plane, at its depth: 0.3 is 16 px here too.
+            const float x = scene.fighter_x - 2.0f;
+            const Vertex body[] = {{x - 0.5f, -1, 3, ~0u}, {x + 0.5f, -1, 3, ~0u}, {x + 0.5f, 1, 3, ~0u}, {x - 0.5f, 1, 3, ~0u}};
+            draw.vertex_bytes = body;
+            draw.fighter = RECOMP_D3D_FIGHTER_DRAW;
+            draw.interp_source.vertex_address = 0x10u;
+            ok = d3d_backend_submit(presenter, &command) == RECOMP_D3D_PRESENTER_OK && ok;
+        }
     }
     if (scene.hud) {
         struct Vertex { float x, y, z, rhw; uint32_t color; };
@@ -248,6 +258,20 @@ static void testEvaluation(FakeStreamline &fake)
     moved.intermediate = 0u;
     expect("frame after it", frame(presenter, moved) && d3d_backend_motion_probe(presenter, 240u, 120u, vector) &&
         close(vector[0], 0.0f, 0.05f) && constants.reset == sl::Boolean::eFalse);
+    // At 120 to 240 fps too: every displayed frame moves the fighter on by its own step.
+    Scene fight = moved;
+    fight.fighter = true;
+    frame(presenter, fight);
+    bool stepped = true;
+    for (uint32_t i = 1u; i <= 8u; ++i) {
+        fight.fighter_x = 0.03f * i;
+        fight.intermediate = i % 4u != 0u;
+        stepped = frame(presenter, fight) && d3d_backend_motion_probe(presenter, 24u, 120u, vector) &&
+            close(vector[0], -1.6f, 0.05f) && close(vector[1], 0.0f, 0.05f) &&
+            d3d_backend_motion_probe(presenter, 240u, 120u, vector) && close(vector[0], 0.0f, 0.05f) &&
+            constants.reset == sl::Boolean::eFalse && stepped;
+    }
+    expect("fighter's vectors in interpolated frames", stepped);
     moved.camera_x = 40.0f;
     expect("camera cut resets", frame(presenter, moved) && constants.reset == sl::Boolean::eTrue);
     expect("and only once", frame(presenter, moved) && constants.reset == sl::Boolean::eFalse);
