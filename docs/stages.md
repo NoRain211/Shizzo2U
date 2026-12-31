@@ -895,8 +895,8 @@ Its two railings (type `0x22`) and the neon sign (`0x27`) are the rails of `effe
   behind the collision data, without the voices. They run as DOA2U's step `0xc2`,
   whose script and motion the runtime replaces.
 
-What stands in a rail hides by its own box when it is between the camera and a
-fighter, and a lamp post on it goes with it.
+All that stands in a rail, as the sign's board, message and lamp post, hides together when the rail, from the
+floor to 2 m, is between the camera and a fighter's middle.
 
 **Spectators and animals.** Of the seven converted stages, three populate
 animated rigid-bone characters or animals during a fight (all rigid per-bone

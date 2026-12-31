@@ -3574,7 +3574,7 @@ def _fade_effects(shapes, outline, moving=frozenset(), walls=(), rails=()) -> Di
     """Hide what stands between the camera and a fighter, for a stage with walls near its arena.
 
     An object outside the arena goes with its whole wall, once the camera is behind that wall;
-    one at a corner goes with either wall. A small one inside, or a rail, goes by its own box. What surrounds
+    one at a corner goes with either wall. A small one inside goes by its own box, and all that stands in a rail by one. What surrounds
     the arena stays, and so do floors, low furniture and what lies beyond the camera's reach.
     walls is the outline that stops the fighters, which can reach past a side.
     """
@@ -3588,7 +3588,11 @@ def _fade_effects(shapes, outline, moving=frozenset(), walls=(), rails=()) -> Di
         vertices, triangles = [], []
         for side in _behind(points, outline, rails):
             if side >= len(outline):
-                vertices, triangles = _box([point for point in points if point[1] < 1.5])
+                # The runtime looks from the camera to a fighter's middle, whose head or feet are behind the rail long before
+                # that is. shortcut: 2 m is chosen by hand; test the whole body in fade_step if a rail hides too much.
+                rail = [(x, y, z) for other in shapes if side in _behind(other, outline, rails)
+                        for x, low, z in other if low < 1.5 for y in (0.0, 2.0)]
+                vertices, triangles = _box(rail)
                 break
             (ax, az), (bx, bz) = outline[side], outline[(side + 1) % len(outline)]
             length = math.hypot(bx - ax, bz - az)

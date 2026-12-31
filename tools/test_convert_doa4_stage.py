@@ -65,12 +65,14 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual((vault["effects"]["vault"]["motions"], len(vault["effects"]["vault"]["rails"])), (rows, 3))
         self.assertEqual(vault["areas"], [{}])  # the runtime does not read the runs
         self.assertNotIn("vault", conv.build_manifest("CP", None, [])["effects"])
-        # A rail inside the arena hides by its own low box, and a lamp post on it goes with it; a car's length does not.
+        # What stands in a rail inside the arena, as a sign and a lamp post, hides by one box a body high; a car's length does not.
         rail = {(-4.6, 0.4, -6.4), (-4.2, 1.3, 0.5), (-7.0, 9.0, -3.0)}
-        pieces = conv._fade_effects([rail, {(-3.0, 0.0, -6.4), (0.0, 2.0, 0.5)}], conv.ARENAS["CP"],
+        board = {(-4.5, 0.6, -6.3), (-4.3, 1.2, 0.4)}
+        pieces = conv._fade_effects([rail, {(-3.0, 0.0, -6.4), (0.0, 2.0, 0.5)}, board], conv.ARENAS["CP"],
                                     rails=conv.doa4_vault.RAILS["CP"])["fade"]["pieces"]
-        self.assertEqual([piece["model_index"] for piece in pieces], [0])
-        self.assertEqual({y for _, y, _ in pieces[0]["vertices"]}, {0.4, 1.3})
+        self.assertEqual([piece["model_index"] for piece in pieces], [0, 2])
+        self.assertEqual([set(piece["vertices"]) for piece in pieces],
+                         [{(x, y, z) for x in (-4.6, -4.2) for y in (0.0, 2.0) for z in (-6.4, 0.5)}] * 2)
         self.assertIn(conv.DANGER_WALL_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
         self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
         pol_out, pol_types = conv.collision_outline_and_types("POL")
