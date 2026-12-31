@@ -781,6 +781,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertTrue(any(b.get("scene") is False for b in nfx["flipbooks"]))
         doors = [prop for prop in nfx["props"] if prop["kind"] == "door"]
         self.assertEqual([prop["models"] for prop in doors], [ny_movers[0], ny_movers[1]])
+        self.assertEqual([prop.get("sound") for prop in doors], [*conv.doa4_stage_sounds.EVENTS["NY"], None])
         self.assertTrue(all(len(prop["turn"]) <= 64 and prop["turn"][-1] == 180 for prop in doors))
         screens = [prop for prop in nfx["props"] if prop["kind"] == "break"]
         self.assertEqual(len(nfx["props"]), len(doors) + 24)

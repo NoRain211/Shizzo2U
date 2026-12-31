@@ -24,7 +24,7 @@ Event = namedtuple("Event", "layers near far far_volume loop", defaults=(0.0, Fa
 # every: seconds between two plays, at random; None loops. pos None: everywhere alike, as DOA4 has them on the stage.
 Ambience = namedtuple("Ambience", "name layer pos near far far_volume every", defaults=(None, 0.0, 0.0, 0.0, None))
 
-SYSTEM, MARKET, CASINO, CLUB = 2, 62, 68, 82  # the banks' entries in snd.afs; each one's waves are the entry before it
+SYSTEM, MARKET, DOJO, CASINO, CLUB = 2, 62, 64, 68, 82  # the banks' entries in snd.afs; each one's waves are the entry before it
 
 
 def _market(cue, volume):
@@ -43,6 +43,8 @@ def _step(cue):
 EVENTS = {
     # Sounds 464 and 465 (0x8268be18): a fighter slammed into the wall, and on the floor's danger zone.
     "RAY": {name: Event(((CLUB, "ray_wall_hit_stereo", 0.8),), 20.0, 50.0, 0.5) for name in ("wall_burst", "floor_burst")},
+    # Sound 140 (0x82e68210): the script of both its tracks, 0x2d and 0x2e, which 0x8265c478 starts.
+    "NY": {"revolving_wall": Event(((DOJO, "ny_donden_hit", 0.94),), 26.0, 133.01)},
     # Ids 0xbf..0xc5 and 0x118, played by the cars (0x825a6f48, 0x825a60f0) and on a hit (0x825a9620).
     "CP": {
         "car_engine": Event((_car("car_run", 1.0),), 5.63, 31.0, 0.1, True),
@@ -285,7 +287,7 @@ def stage_sounds(source, code, ffmpeg=None):
             banks = _Banks(archive, resolve_ffmpeg(ffmpeg))
             for name, event in EVENTS[code].items():
                 events[name] = {**_files(banks, name, event.layers, files, event.loop), **_distance(event)}
-            for item in AMBIENCE[code]:
+            for item in AMBIENCE.get(code, ()):
                 bank, cue, volume = item.layer
                 if item.name not in made:  # the awnings share their files
                     made[item.name] = _files(banks, item.name, ((bank, cue, 1.0),), files, loop=item.every is None)

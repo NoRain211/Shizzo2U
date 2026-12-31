@@ -3051,6 +3051,8 @@ def _ny_scripts(movers: Dict[int, List[int]], pieces, outline, beams: Sequence[i
         for start in range(0, len(movers.get(obj, ())), 4):
             props.append({"kind": "door", "axis": "y", "models": movers[obj][start : start + 4], "pos": list(_NY_DOOR),
                           "turn": list(_NY_DOOR_TURN)})
+    for prop in props[:1]:  # one wall, one sound
+        prop.update(sound="revolving_wall", sound_pos=list(_NY_DOOR))
 
     # Mirror-only indoor room copy (obj 82, 0x82653d38): enables custom_stage_screen.c's floor mirror pass.
     for m in movers.get(82, ()):

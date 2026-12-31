@@ -1095,7 +1095,7 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
 - The veranda (area 1, `g_82fb8fa7 == 1`), a roofed porch above the garden: `converted`. A hard hit into the
   revolving wall on the north porch (`0x82ebcf20` at `(2.0, 1.495, -8.0)`, trigger `0x8265c478`) takes the fighter
   through, and the other one follows. The wall makes half a turn in a second (`0x8265be50`, angles `0x82bbe2f0`), and shows
-  its objects 0 inside and 1 outside (`0x8265c940`). It works both ways, and the next round starts where the
+  its objects 0 inside and 1 outside (`0x8265c940`), with its sound (140, `0x82e68210`; `sounds.json`). It works both ways, and the next round starts where the
   last one ended. A softer hit slams the fighter, and a walk stops at it. The veranda draws the
   objects of `0x82bbd1e8`, `0x82bbd174` and `0x82bbd3c4` (`area_models`), and lights the fighters by `0x82bbd500`
   (`0x826512b0`, `fighter_lights`). The height that the camera keeps to (2.6 m) is chosen. The pond behind the
@@ -1103,8 +1103,7 @@ reset `0x82651970`, update `0x82651bd8` + `0x82652310`, pre-draw `0x826522c0`
   and the hills (`0x82bbd3e4`) in the plane `y = -10.34`.
 - `Not converted` there: the way down through the railing to the garden (`NY2`, row 4 of `0x82c2a368`), a stage
   of its own for which no ID is free, so the gap in the railing is a wall; the 11 swaying pieces at `0x82ebcb30`, 34 m off
-  (`0x82655c08`/`0x82655f58`/`0x82656480`), whose drawing was not read; the fog, which starts 10 m farther off (`0x82bbd5e8`); and the
-  revolving wall's sound.
+  (`0x82655c08`/`0x82655f58`/`0x82656480`), whose drawing was not read; and the fog, which starts 10 m farther off (`0x82bbd5e8`).
 
 **Seaside Market (`MK`, `MK2`) scripts.** Stage IDs `14` and `22` (vtables
 `0x8228b818`, `0x8228c390`; partner table `0x82c49ddc`). One set of coordinates
