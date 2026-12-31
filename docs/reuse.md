@@ -59,6 +59,17 @@ build, task table and bone banks (docs/free-camera.md); the camera build is
 wrapped through `recomp_lookup_manual` rather than a re-lift. Dear ImGui 1.91.9 is fetched hash-verified at
 configuration, as in DOA3.
 
+## NVIDIA Streamline headers
+
+`recomp-runtime/streamline/` is a copy of the MIT-licensed headers DLAA needs
+from `include/` of NVIDIA-RTX/Streamline at tag `v2.14.16`, with LF line
+endings and no other change; `license.txt` is upstream's. The Nsight Perf files
+(`sl_nvperf.*`) have another license and are not copied. No NVIDIA library is
+linked: `d3d_dlaa.cpp` finds the functions of the player's own
+`sl.interposer.dll` with `GetProcAddress`. To update, copy the same files from
+the new tag, keep `d3d_dlaa.cpp`'s layout assertions equal to upstream's, and
+run `recomp_d3d_dlaa_test`.
+
 ## DOAXBV swimsuits
 
 The swimsuit switch ([docs/doaxbv-swimsuits.md](doaxbv-swimsuits.md)) takes

@@ -437,7 +437,7 @@ static bool testReplayCache()
             if (frame == 2u) {
                 // Applied at frame 2's final present, the same one in both runs.
                 passed &= expect("replay cache settle", recomp_d3d_presenter_flush(presenter, true));
-                recomp_d3d_presenter_set_quality(1.0f, 4u, false, 0.0f);
+                recomp_d3d_presenter_set_quality(1.0f, 4u, false, 0.0f, false);
             }
             const float tx = (frame & 1u) != 0u ? 0.3f : -0.3f;
             auto clear = clearCommand();
@@ -669,7 +669,7 @@ static bool testReplayCache()
         passed &= expect("replay cache flush", recomp_d3d_presenter_flush(presenter, true));
         recomp_d3d_presenter_set_immediate_present(false);
         passed &= destroy(presenter);
-        recomp_d3d_presenter_set_quality(1.0f, 1u, false, 0.0f);
+        recomp_d3d_presenter_set_quality(1.0f, 1u, false, 0.0f, false);
         d3d_backend_replay_counts(after);
         for (unsigned i = 0u; i < 5u; ++i) delta[i] = after[i] - before[i];
         return passed;

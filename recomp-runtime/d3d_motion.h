@@ -32,6 +32,7 @@
 #ifndef DOA2U_RECOMP_D3D_MOTION_H
 #define DOA2U_RECOMP_D3D_MOTION_H
 
+#include "d3d_matrix.h"
 #include "d3d_scene.h"
 
 #include <cmath>
@@ -77,9 +78,11 @@ inline void recomp_motion_jitter(uint32_t frame, float out[2])
 
 /* One frame's scene camera: row-vector view x projection, the viewport it
    drew with in host pixels (x, y, width, height, min and max depth), the
-   jitter baked into that frame and how many indices the naming draw had. */
+   jitter baked into that frame and how many indices the naming draw had.
+   projection is its projection alone, all zero when not offered. */
 struct RecompMotionCamera {
     float view_projection[16];
+    float projection[16];
     float viewport[6];
     float jitter[2];
     uint32_t indices;
@@ -89,7 +92,7 @@ struct RecompMotionCamera {
 /* Takes the draw's camera when it is the frame's largest fixed-function scene
    draw so far. A zero or non-finite matrix, or an empty viewport, is skipped. */
 inline void recomp_motion_offer_camera(RecompMotionCamera &camera, const float view_projection[16],
-    const float viewport[6], const float jitter[2], uint32_t indices)
+    const float viewport[6], const float jitter[2], uint32_t indices, const float *projection = nullptr)
 {
     if (camera.valid && indices <= camera.indices) return;
     if (!(viewport[2] > 0.0f) || !(viewport[3] > 0.0f) || !(viewport[5] > viewport[4])) return;
@@ -100,6 +103,7 @@ inline void recomp_motion_offer_camera(RecompMotionCamera &camera, const float v
     }
     if (!any) return;
     std::memcpy(camera.view_projection, view_projection, sizeof camera.view_projection);
+    if (projection != nullptr) std::memcpy(camera.projection, projection, sizeof camera.projection);
     std::memcpy(camera.viewport, viewport, sizeof camera.viewport);
     camera.jitter[0] = jitter[0];
     camera.jitter[1] = jitter[1];
@@ -147,6 +151,17 @@ inline bool recomp_motion_invert(const float m[16], float out[16])
     if (!std::isfinite(det) || std::fabs(det) < 1.0e-30) return false;
     for (int i = 0; i < 16; ++i) out[i] = static_cast<float>(inv[i] / det);
     return true;
+}
+
+/* Whether current follows previous closely enough to reuse its picture: false
+   without one of them, or across a camera cut. */
+inline bool recomp_motion_continues(const RecompMotionCamera &current, const RecompMotionCamera &previous)
+{
+    Float4x4 inverse, before;
+    if (!current.valid || !previous.valid || !recomp_scene_projection(current.projection) ||
+        !matrixInverse(current.view_projection, &inverse.m[0][0])) return false;
+    std::memcpy(&before, previous.view_projection, sizeof before);
+    return cameraContinues(inverse * before, current.projection[10], current.projection[14]);
 }
 
 /* The reprojection pass's constants: this frame's clip-to-world, last
@@ -269,7 +284,7 @@ inline void recompD3dMotionDrawBoundary(
             viewport[5] = draw.viewport[5];
         }
         recomp_motion_offer_camera(motion_camera, draw.view_projection, viewport,
-            motion_jitter, draw.index_count != 0u ? draw.index_count : draw.vertex_count);
+            motion_jitter, draw.index_count != 0u ? draw.index_count : draw.vertex_count, draw.projection);
     } else if (motion_scene && !motion_done && !draw.target.offscreen &&
         layout.pretransformed) {
         run_motion();

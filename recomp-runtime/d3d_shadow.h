@@ -289,13 +289,15 @@ inline bool recomp_shadow_build_light_vp(
 /* Records the scene camera, projection and fog the screen-space pass rebuilds
    world positions with. Unlit stage draws with a standard perspective outrank
    everything else, and within a rank the draw with the most indices wins, so a
-   skybox or an orthographic overlay cannot take inv_vp from the stage. */
+   skybox or an orthographic overlay cannot take inv_vp from the stage. jitter
+   is the frame's (d3d_motion.h), in host pixels. */
 inline void recomp_shadow_record_scene_camera(
     RecompShadowScene &scene,
     const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout,
     uint32_t main_width, uint32_t main_height,
-    uint32_t guest_width, uint32_t guest_height)
+    uint32_t guest_width, uint32_t guest_height,
+    const float jitter[2])
 {
     if (!recompD3dSceneDraw(draw, layout)) return;
     if (!draw.has_transform || draw.program_count != 0u) return;
@@ -316,7 +318,6 @@ inline void recomp_shadow_record_scene_camera(
     if (scene.camera.valid && (rank < scene.camera_rank ||
             (rank == scene.camera_rank && draw.index_count <= scene.camera.indices))) return;
 
-    const float zero_jitter[2] = {0.0f, 0.0f};
     const float w = static_cast<float>(main_width);
     const float h = static_cast<float>(main_height);
     float viewport[6] = {0.0f, 0.0f, w, h, 0.0f, 1.0f};
@@ -330,7 +331,7 @@ inline void recomp_shadow_record_scene_camera(
         viewport[5] = draw.viewport[5];
     }
     RecompMotionCamera offered{};
-    recomp_motion_offer_camera(offered, draw.view_projection, viewport, zero_jitter, draw.index_count);
+    recomp_motion_offer_camera(offered, draw.view_projection, viewport, jitter, draw.index_count);
     if (!offered.valid) return;
     scene.camera = offered;
     scene.camera_rank = rank;
@@ -818,9 +819,11 @@ inline void recomp_shadow_record_draw(
     const RecompD3dVertexLayout &layout,
     uint32_t main_width, uint32_t main_height,
     uint32_t guest_width, uint32_t guest_height,
-    bool collect_casters = true)
+    bool collect_casters = true, const float *jitter = nullptr)
 {
-    recomp_shadow_record_scene_camera(scene, draw, layout, main_width, main_height, guest_width, guest_height);
+    const float still[2] = {0.0f, 0.0f};
+    recomp_shadow_record_scene_camera(scene, draw, layout, main_width, main_height, guest_width, guest_height,
+        jitter != nullptr ? jitter : still);
     if (collect_casters) recomp_shadow_collect_caster(scene, draw, layout);
 }
 
@@ -1111,8 +1114,11 @@ inline bool recomp_shadow_prepare(
     float inverse[16];
     if (!recomp_motion_invert(scene.camera.view_projection, inverse)) return false;
     /* The pass reads the whole target: take its clip space and depth to the
-       scene viewport's before the inverse. */
-    const float *const view = scene.camera.viewport;
+       scene viewport's before the inverse. The jitter moved the picture, so it moves the viewport. */
+    float view[6];
+    std::memcpy(view, scene.camera.viewport, sizeof view);
+    view[0] += scene.camera.jitter[0];
+    view[1] += scene.camera.jitter[1];
     const float width = static_cast<float>(main_width), height = static_cast<float>(main_height);
     const float depth_range = view[5] - view[4];
     const float to_viewport[16] = {
@@ -1244,7 +1250,7 @@ void recompSceneLightingBoundary(P &p, const RecompD3dPresenterDrawCommand &draw
         const bool collect_casters = want_shadow && !p.shadow_packet_prepared &&
             !(p.shadow_reuse_map && p.shadow_scene.has_last_map);
         recomp_shadow_record_draw(p.shadow_scene, draw, layout, main_width, main_height,
-            p.config.width, p.config.height, collect_casters);
+            p.config.width, p.config.height, collect_casters, p.motion_jitter);
     } else if (p.shadow_scene.has_scene && !draw.target.offscreen && layout.pretransformed) {
         if (want_shadow && !p.shadow_scene.done) recomp_d3d_publish_shadow_map(run_shadow());
         if (want_gi && !p.ssgi_done) run_gi();

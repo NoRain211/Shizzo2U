@@ -115,6 +115,7 @@ bool runMotion(RecompD3dPresenter *presenter)
         if (presenter->device != nullptr && FAILED(presenter->device->GetDeviceRemovedReason())) return false;
         std::fprintf(stderr, "recomp d3d presenter: motion vectors cannot read this depth buffer;"
             " they and the jitter stay off\n");
+        if (presenter->dlaa_on) failDlaa(presenter);
         presenter->motion = {};
         presenter->motion_jitter[0] = presenter->motion_jitter[1] = 0.0f;
         return false;
@@ -150,6 +151,7 @@ bool runMotion(RecompD3dPresenter *presenter)
         presenter->main_dirty = true;
     }
     invalidateBoundState(presenter);
+    if (presenter->dlaa_on) runDlaa(presenter);
     return true;
 }
 
@@ -210,6 +212,21 @@ void keepGuestFrame(RecompD3dPresenter *presenter)
     presenter->previous_frame_mips_valid = false;
 }
 
+/* Ends a frame's motion: its camera is the next one's previous, and a frame
+   without one breaks the history. An interpolated frame (advance false) counts
+   only for DLAA, whose history has every frame it evaluated in it. */
+void endMotionFrame(RecompD3dPresenter *presenter, bool advance)
+{
+    presenter->motion_scene = presenter->motion_done = false;
+    if (advance || presenter->dlaa_on) {
+        presenter->motion_previous = presenter->motion_camera;
+        if (presenter->motion.jitter) recomp_motion_jitter(++presenter->motion_frame, presenter->motion_jitter);
+    }
+    presenter->motion_camera = {};
+    presenter->dlaa_history = presenter->dlaa_evaluations == 1u;
+    presenter->dlaa_evaluations = 0u;
+}
+
 /* What submitPresent leaves for the next frame, without its flip. */
 void discardFrame(RecompD3dPresenter *presenter)
 {
@@ -219,8 +236,7 @@ void discardFrame(RecompD3dPresenter *presenter)
     keepGuestFrame(presenter);
     recomp_texture_pack_end_frame();
     presenter->pack_frame_started = false;
-    presenter->motion_scene = presenter->motion_done = false;
-    presenter->motion_camera = {};
+    endMotionFrame(presenter, false);
     presenter->fingerprint_memo.clear();
 }
 

@@ -100,6 +100,22 @@ int main()
         }
     }
 
+    /* A jittered frame: the picture moved by the jitter, so the moved pixel is still the view's middle. */
+    {
+        const float jitter[2] = {0.25f, -0.5f};
+        RecompShadowScene moved;
+        recomp_shadow_record_draw(moved, draw, layout, 1920u, 1080u, 720u, 480u, true, jitter);
+        RecompShadowConstants shifted{};
+        if (!recomp_shadow_prepare(moved, 1920u, 1080u, false, shifted)) return 92;
+        const float x = 2.0f * jitter[0] / 1920.0f, y = -2.0f * jitter[1] / 1080.0f;
+        for (int i = 0; i < 4; ++i) {
+            const float seen = x * shifted.inv_vp[i] + y * shifted.inv_vp[4 + i] +
+                0.5f * shifted.inv_vp[8 + i] + shifted.inv_vp[12 + i];
+            const float own = 0.5f * constants.inv_vp[8 + i] + constants.inv_vp[12 + i];
+            if (std::fabs(seen - own) > 1e-5f * std::max(1.0f, std::fabs(own))) return 93;
+        }
+    }
+
     /* Reject huge unlit stage shells and skyboxes. */
     scene.reset();
     const Vert sky[3] = {

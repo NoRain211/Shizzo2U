@@ -170,13 +170,17 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     std::memcpy(out.material_flags, sidecars.flags, sizeof out.material_flags);
 
     const uint32_t aniso = recompD3dDrawAnisotropy(draw, out.layout.pretransformed, out.anisotropy);
+    // DLSS resolves texture detail from the jittered frames: its guide asks for one level more.
+    const float detail = recompD3dMotionJitters(presenter->dlaa_on && !presenter->motion_done, false, draw, out.layout)
+        ? -1.0f : 0.0f;
+    const auto bias = [detail](float guest) { return (std::max)(guest + detail, D3D11_MIP_LOD_BIAS_MIN); };
     // Bind each before the next lookup, which may evict it from the cache.
     out.samplers[0] = draw.four_tap_filter || draw.has_alpha_mask ||
             (draw.program_count && (!draw.address_u || !draw.address_v))
         ? presenter->filter_sampler
         : lookupDrawSampler(presenter, draw.address_u, draw.address_v,
             draw.point_min_filter, draw.point_mag_filter, draw.point_mip_filter,
-            draw.mip_lod_bias, volume ? draw.address_w : 1u, aniso);
+            bias(draw.mip_lod_bias), volume ? draw.address_w : 1u, aniso);
     if (out.samplers[0] == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     bindSampler(presenter, 0u, out.samplers[0]);
     out.samplers[1] = draw.program_alpha_mask ? presenter->program_mask_sampler
@@ -184,7 +188,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
             || draw.projected_stage_count != 0u
         ? lookupDrawSampler(presenter, draw.reflection_address_u,
             draw.reflection_address_v, false, false, draw.reflection_point_mip_filter,
-            draw.reflection_mip_lod_bias, 1u, aniso)
+            bias(draw.reflection_mip_lod_bias), 1u, aniso)
         : presenter->filter_sampler;
     if (out.samplers[1] == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     bindSampler(presenter, 1u, out.samplers[1]);
@@ -192,8 +196,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     if (draw.bump_env || draw.reflection_stage2 || draw.projected_stage_count != 0u) {
         out.samplers[2] = draw.reflection_stage2 || draw.projected_stage_count != 0u
             ? lookupDrawSampler(presenter, draw.reflection_stage2_address_u, draw.reflection_stage2_address_v,
-                false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias, 1u, aniso)
-            : lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v, false, false, false, 0.0f, 1u, aniso);
+                false, false, draw.reflection_stage2_point_mip_filter, bias(draw.reflection_stage2_mip_lod_bias), 1u, aniso)
+            : lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v, false, false, false, bias(0.0f), 1u, aniso);
         if (out.samplers[2] == nullptr) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
         bindSampler(presenter, 2u, out.samplers[2]);
     }
@@ -302,8 +306,8 @@ void bindDrawState(
 }
 
 /* Computes and binds draw's constants, or binds the ring slots an earlier pass
-   wrote for its record: the draw is the packet's own, so only its target and
-   the shadow map, which the packet's last pass rebuilds, could have changed them. */
+   wrote for its record: the draw is the packet's own, so only its target, the
+   jitter and the shadow map, which the packet's last pass rebuilds, could have changed them. */
 RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const ResolvedDraw &resolved, ReplayDraw *record, bool hit, bool geometry_line)
 {
@@ -313,14 +317,20 @@ RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const
         recomp_shadow_forward_constants(presenter->shadow_scene,
             recomp_shadow_fighters_drawing(presenter->shadow_scene), shadow);
     }
+    RecompD3dDrawTargetState target{};
+    if (recompD3dMotionJitters(presenter->motion.jitter,
+            presenter->visibility_active != nullptr, draw, resolved.layout)) {
+        target.jitter[0] = presenter->motion_jitter[0];
+        target.jitter[1] = presenter->motion_jitter[1];
+    }
     if (record != nullptr && hit && record->constant_epoch != 0u &&
         record->constant_epoch == presenter->constant_epoch &&
+        std::memcmp(record->jitter, target.jitter, sizeof target.jitter) == 0 &&
         std::memcmp(record->shadow, shadow, sizeof shadow) == 0) {
         ++presenter->draw_counts.constant_hits;
         bindConstantSlots(presenter, record->constants, geometry_line);
         return RECOMP_D3D_PRESENTER_OK;
     }
-    RecompD3dDrawTargetState target{};
     if (presenter->bound.has_viewport) {
         const D3D11_VIEWPORT &whole = presenter->bound.viewport;
         target.viewport[0] = whole.TopLeftX;
@@ -332,11 +342,6 @@ RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const
     }
     target.scale_x = presenter->target_scale_x;
     target.scale_y = presenter->target_scale_y;
-    if (recompD3dMotionJitters(presenter->motion.jitter,
-            presenter->visibility_active != nullptr, draw, resolved.layout)) {
-        target.jitter[0] = presenter->motion_jitter[0];
-        target.jitter[1] = presenter->motion_jitter[1];
-    }
     RecompD3dDrawConstants constants;
     if (!recomp_d3d_draw_constants(draw, resolved.layout, target, resolved.has_texture,
             resolved.pipeline->scaled_depth_bias, constants)) {
@@ -354,6 +359,7 @@ RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const
         record->constants = slots;
         record->constant_epoch = presenter->constant_epoch;
         std::memcpy(record->shadow, shadow, sizeof shadow);
+        std::memcpy(record->jitter, target.jitter, sizeof target.jitter);
     }
     return RECOMP_D3D_PRESENTER_OK;
 }
@@ -431,7 +437,10 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     recompD3dMotionDrawBoundary(presenter->motion.vectors, presenter->motion_scene,
         presenter->motion_done, presenter->motion_camera, presenter->motion_jitter,
         mainWidth(presenter), mainHeight(presenter), presenter->config.width,
-        presenter->config.height, draw, resolved.layout, [presenter] { runMotion(presenter); });
+        presenter->config.height, draw, resolved.layout, [presenter] {
+            // An open occlusion query would count its passes; a later draw, copy or present runs them.
+            if (presenter->visibility_active == nullptr) runMotion(presenter);
+        });
 
     if (!ensureSharedDrawState(presenter)) {
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
