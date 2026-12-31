@@ -843,6 +843,14 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(books[0]["instances"][0]["rot"], [0.0, -90.0, 0.0])
         self.assertEqual(books[1]["spin"], [0.0, -0.12, 0.0])
 
+    def test_only_the_dimmed_texture_gets_darker_colors(self):
+        vb = b"".join(struct.pack("<3f4B4f", i, 0, 0, 200, 100, 40, 255, 0, 0, 0, 0) for i in range(6))
+        parts = [conv._Submesh(0, 1, 57), conv._Submesh(3, 1, 55)]
+        out = conv._dimmed(vb, struct.pack("<6H", *range(6)), parts, {57: 0.5})
+        colors = [tuple(out[i * 32 + 12 : i * 32 + 16]) for i in range(6)]
+        self.assertEqual(colors, [(100, 50, 20, 255)] * 3 + [(200, 100, 40, 255)] * 3)
+        self.assertEqual(out[:12] + out[16:32], vb[:12] + vb[16:32])
+
 
 class TestImportedStages(unittest.TestCase):
     def test_all_makes_a_folder_for_each_stage_id(self):

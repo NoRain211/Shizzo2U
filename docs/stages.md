@@ -835,6 +835,10 @@ back buffer's alpha is a mask: stage surfaces write 1 and everything else 0
 (`submit_glow_masked` in `d3d8_adapter.c`), so a sign does not glow through a fighter in
 front of it either. Blended draws, such as hair tips, leave the mask as it is.
 
+The white plaster along Seaside Market's stairs is over the glow's threshold too. DOA2U's
+fall camera looks down on it, where it burnt out, so the converter draws it at 0.85 of
+its brightness (`DIMMED`), which is a choice.
+
 **Depth of field and color levels.** These stages use neither. Depth of field
 (`0x8243f828`) needs `0x82c3d380`, which a fight clears (`0x8250dd30`) and only one
 other stage (`0x825fef00`) and the opcode `80` of cinematic scripts (`0x823713e0`) set,

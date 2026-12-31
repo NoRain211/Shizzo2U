@@ -657,6 +657,18 @@ def _bounding_sphere(le_vb: bytes, stride: int, indices_le: bytes, start: int, c
     return (*center, max(math.dist(center, point) for point in points))
 
 
+def _dimmed(le_vb: bytes, le_ib: bytes, parts: Sequence[_Submesh], textures: Dict[int, float]) -> bytes:
+    """The colored vertices (binding 3) with those of the parts that have these textures darkened."""
+    out = bytearray(le_vb)
+    for part in parts:
+        amount = textures.get(part.diffuse)
+        if amount is not None:
+            for vertex in set(struct.unpack_from(f"<{part.count + 2}H", le_ib, part.start * 2)):
+                at = vertex * _VERTEX_STRIDE[3] + 12
+                out[at : at + 3] = (round(channel * amount) for channel in le_vb[at : at + 3])
+    return bytes(out)
+
+
 def _build_doa2u_obj_block(
     le_vb: bytes,
     indices_le: bytes,
@@ -1466,6 +1478,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
     for cand in candidates:
         le_vb = bytes(cand[0])
         le_ib = bytes(cand[1])
+        if cand[4] == 3:
+            le_vb = _dimmed(le_vb, le_ib, cand[2], DIMMED.get(stage_code, {}))
         subblocks = [part._replace(diffuse=tex_index[part.diffuse],
                                    maps=tuple(extra._replace(texture=tex_index[extra.texture]) for extra in part.maps))
                      for part in cand[2]]
@@ -2135,6 +2149,10 @@ SKIP_OBJECTS = {
 }
 # Blended objects that hide what is behind them: the sea, sorted by its middle, would cover the palms' trunks.
 DEPTH_WRITERS = {"MK2": {139}}
+# Unlit textures drawn darker than DOA4 has them. DOA2U's fall camera looks down on the white plaster along
+# Seaside Market's stairs, and the stage's glow, which takes 0.9 and more, would burn it out.
+# shortcut: any amount up to 0.9 stops the glow; this one is chosen to match the steps' mortar.
+DIMMED = {"MK": {57: 0.85}}
 # Shared fighter floor-dust particles (DOA4 0x82706050): (scale from 0x82ba5ef0, RGB tint from 0x82ba5ff8).
 FLOOR_DUST: Dict[str, Tuple[float, Tuple[int, int, int]]] = {
     "AQU": (0.35, (255, 235, 210)),
