@@ -65,6 +65,16 @@ static int test_runtime_state_round_trip(void)
     passed &= check_runtime("equal detects xmm", !recomp_runtime_state_equal(saved, other, size));
     recomp_runtime.xmm[3].u[2] ^= 1u;
 
+    recomp_runtime.fpu_stack[4] += 1.0; /* popped */
+    recomp_runtime_state_save(other);
+    passed &= check_runtime("equal ignores popped x87", recomp_runtime_state_equal(saved, other, size));
+    recomp_runtime.fpu_stack[4] -= 1.0;
+
+    recomp_runtime.fpu_stack[5] += 1.0;
+    recomp_runtime_state_save(other);
+    passed &= check_runtime("equal detects live x87", !recomp_runtime_state_equal(saved, other, size));
+    recomp_runtime.fpu_stack[5] -= 1.0;
+
     recomp_runtime.fpu_top = 2u;
     recomp_runtime_state_save(other);
     passed &= check_runtime("equal detects fpu_top", !recomp_runtime_state_equal(saved, other, size));

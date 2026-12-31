@@ -147,6 +147,24 @@ int main(void)
     call(RECOMP_XAPI_SWITCH_TO_FIBER, 1u, arguments);
     check("task's stack rewound", task_passes, 4u);
 
+    /* SyncTest compares the x87 slots a parked fiber still uses, not popped ones. */
+    static const struct { double popped, live; uint32_t equal; } x87[] = {
+        {1.0, 2.0, 1u}, {3.0, 2.0, 1u}, {1.0, 4.0, 0u}};
+    void *states[2] = {calloc(1u, state_size), calloc(1u, state_size)};
+    if (states[0] == NULL || states[1] == NULL) return 1;
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        recomp_runtime.fpu_top = 7u;
+        recomp_runtime.fpu_stack[6] = x87[i].popped;
+        recomp_runtime.fpu_stack[7] = x87[i].live;
+        arguments[0] = second;
+        call(RECOMP_XAPI_SWITCH_TO_FIBER, 1u, arguments);
+        recomp_fiber_adapter_state_save(states[i != 0u]);
+        if (i == 0u) recomp_fiber_adapter_state_save(states[1]);
+        check("x87 compare", recomp_fiber_adapter_state_equal(states[0], states[1], state_size), x87[i].equal);
+    }
+    free(states[0]);
+    free(states[1]);
+
     arguments[0] = second;
     call(RECOMP_XAPI_DELETE_FIBER, 1u, arguments);
     /* Switch off the fiber thread context (current_host_fiber == NULL) and
