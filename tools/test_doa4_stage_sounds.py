@@ -173,8 +173,9 @@ class StageTests(unittest.TestCase):
     def test_the_tables_fit_the_runtime(self):
         for code, events in sounds.EVENTS.items():
             self.assertLessEqual(len(events), 32)
-            self.assertLessEqual(len(sounds.AMBIENCE[code]), 16)
-            for item in [*events.values(), *sounds.AMBIENCE[code]]:
+            ambience = sounds.AMBIENCE.get(code, ())
+            self.assertLessEqual(len(ambience), 16)
+            for item in [*events.values(), *ambience]:
                 self.assertTrue(item.far == 0.0 or item.far >= item.near)
                 self.assertTrue(0.0 <= item.far_volume <= 1.0)
 

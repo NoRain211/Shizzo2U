@@ -66,9 +66,10 @@ typedef struct CustomShockState {
     CustomShockFighter fighters[CUSTOM_SHOCK_FIGHTERS];
 } CustomShockState;
 
-/* The Crash Club's wall when a fighter is thrown into it (DOA4 0x8268c650, effects 0x82ecc788): a white
+/* The Crash Club's wall when a fighter is thrown into it (DOA4 0x8268be18, effects 0x82ecc788): a white
    flash and a disc of lightning on the wall behind them, and the glass in front. It starts when the
-   fighter's wall state becomes the danger state. The stage's middle is its origin. */
+   fighter's wall state becomes the danger state. The stage's middle is its origin. On the area's
+   "danger_floor" the same lies flat under them (effects 0x82ecc870). */
 typedef struct CustomWallBurst {
     bool enabled;
     uint32_t flash_model;
@@ -80,19 +81,30 @@ typedef struct CustomWallBurst {
 } CustomWallBurst;
 
 /* All else follows from the seed and the age, so the state stays small. */
+typedef struct CustomBurst {
+    uint32_t seed;
+    int32_t age; /* updates; -1: none */
+    float pos[3], out[2]; /* where, and the way out through the wall (x, z); 0, 0 on the floor */
+} CustomBurst;
+
 typedef struct CustomBurstState {
     uint32_t magic, stage_id;
-    struct {
-        uint32_t seed;
-        int32_t age; /* updates; -1: none */
-        float pos[3], out[2]; /* where, and the way out through the wall (x, z) */
-    } fighters[CUSTOM_SHOCK_FIGHTERS];
-    uint8_t last_wall_state[CUSTOM_SHOCK_FIGHTERS], pad[2];
+    CustomBurst bursts[2 * CUSTOM_SHOCK_FIGHTERS]; /* each fighter's on the wall, then each one's on the floor */
+    uint8_t last_wall_state[CUSTOM_SHOCK_FIGHTERS];
+    uint8_t hits[CUSTOM_SHOCK_FIGHTERS]; /* CUSTOM_BURST_WALL and _FLOOR to start at the next update */
+    int32_t quiet; /* updates since a burst started */
 } CustomBurstState;
+
+enum { CUSTOM_BURST_WALL = 1, CUSTOM_BURST_FLOOR = 2 };
 
 void custom_stage_burst_reset(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot);
 void custom_stage_burst_update_and_draw(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot, uint32_t model_table,
     uint32_t model_count, bool suspended);
+/* A burst that no wall state tells of: a throw's own slam into the wall, or a slam on the danger floor. */
+void custom_stage_burst_hit(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot, unsigned fighter, uint8_t hit);
+/* How much of the projected dancers shows: none for 10 updates after a burst starts, all after 25
+   (DOA4 0x82684ed8, 0x82689a70). */
+float custom_stage_burst_projector_alpha(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot);
 /* Shard i at an age: false once it is gone. basis is its turned local frame. */
 bool custom_burst_shard(uint32_t seed, unsigned i, int32_t age, const float pos[3], const float out[2], float at[3],
     float basis[9], float *alpha);

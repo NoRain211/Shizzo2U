@@ -59,12 +59,13 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(set(ray_types), {conv.DANGER_WALL_TYPE})
         ray_area = conv.build_manifest("RAY", None, [])["areas"][0]
         self.assertTrue(ray_area["danger_slam"])
-        self.assertFalse(ray_area["danger_throws"])
+        self.assertEqual((ray_area["danger_floor"], ray_area["danger_throws"]), (3.6, False))
         cp_out, cp_types = conv.collision_outline_and_types("CP")
         self.assertIn(conv.DANGER_WALL_TYPE, cp_types)
         self.assertIn(conv.PLAIN_STOP_TYPE, cp_types)
         cp_area = conv.build_manifest("CP", None, [])["areas"][0]
         self.assertTrue(cp_area["danger_walls"] and cp_area["danger_throws"])
+        self.assertNotIn("danger_floor", cp_area)
         self.assertIn(conv.PLAIN_STOP_TYPE + conv.CAMERA_WALL, conv.collision_outline_and_types("NY")[1])
         self.assertEqual(set(conv.collision_outline_and_types("AQU")[1]), {conv.PLAIN_STOP_TYPE})
         pol_out, pol_types = conv.collision_outline_and_types("POL")

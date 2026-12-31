@@ -31,6 +31,15 @@ static bool skip_hidden;
 
 bool recomp_live_skip_hidden_draw(void) { return skip_hidden; }
 
+static float projector_alpha = 1.0f;
+float custom_stage_burst_projector_alpha(const CustomWallBurst *b, uint8_t stage_id, uint32_t slot)
+{
+    (void)b;
+    (void)stage_id;
+    (void)slot;
+    return projector_alpha;
+}
+
 void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, const char *member, int line)
 {
     (void)saved_esp;
@@ -230,7 +239,10 @@ static void test_projectors_and_rollback(void)
     uint8_t snap[sizeof(CustomLightingState)];
     memcpy(snap, recomp_memory(0x00400000u + CUSTOM_LIGHTING_WORK_OFFSET, sizeof snap), sizeof snap);
     const RecompStageScenery at_60 = recomp_stage_scenery;
+    projector_alpha = 0.0f; /* a burst hides them */
     for (unsigned i = 0u; i < 10u; ++i) custom_stage_lighting_begin(&stage, 0u);
+    CHECK(recomp_stage_scenery.projectors[0].enabled && recomp_stage_scenery.projectors[0].color[3] == 0.0f);
+    projector_alpha = 1.0f;
     CHECK(recomp_stage_scenery.frames == 70u);
     memcpy(recomp_memory(0x00400000u + CUSTOM_LIGHTING_WORK_OFFSET, sizeof snap), snap, sizeof snap);
     *recomp_memory(0x00e0d7b8u, 1u) = 1u; /* suspended: publishes frame 60 without advancing */

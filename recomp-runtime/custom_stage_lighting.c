@@ -402,6 +402,7 @@ void custom_stage_lighting_begin(const CustomStage *s, uint32_t slot)
 
     const CustomProjectors *p = &s->effects.projectors;
     if (has_state && p->enabled && p->sequence_count != 0u && !recomp_live_skip_hidden_draw()) {
+        const float shown = custom_stage_burst_projector_alpha(&s->effects.wall_burst, s->id, slot);
         for (unsigned i = 0u; i < p->light_count && i < CUSTOM_PROJECTOR_LIGHT_MAX; ++i) {
             const CustomProjectorSpotState *spot = &st.spots[i];
             const CustomProjectorSeq *seq = &p->sequences[spot->seq % p->sequence_count];
@@ -411,6 +412,7 @@ void custom_stage_lighting_begin(const CustomStage *s, uint32_t slot)
             custom_lighting_projector_matrix(p, spot, camera, dst->at);
             custom_lighting_oscillate_rgba(p->lights[i].base, p->lights[i].amp, spot->osc_t, p->lights[i].period,
                 dst->color);
+            dst->color[3] *= shown;
         }
     }
 }

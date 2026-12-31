@@ -255,6 +255,7 @@ typedef struct CustomArea {
     bool danger_walls; /* a hit on a danger wall (types 0x14, 0x15, 0x26) punishes */
     bool danger_slam;  /* and slams the fighter as any wall does, instead of sending them over it */
     bool danger_throws; /* with danger_slam: a throw into such a wall still becomes the throw made for it */
+    float danger_floor; /* metres around the stage's middle where a slam on the floor hurts; 0: nowhere */
     uint32_t bounce_damage; /* of an area that a fall passes through: its floor throws the body up again once */
 } CustomArea;
 

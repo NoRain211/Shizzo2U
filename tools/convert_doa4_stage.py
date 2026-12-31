@@ -353,6 +353,8 @@ ARENAS = {
 PLAIN_STOP_TYPE = 0x10
 WALL_TYPE = 0x12
 DANGER_WALL_TYPE = 0x14
+# How far from the stage's middle a slam on the floor hurts (0x82685258, 0x822a9f98): over the Crash Club's neon grid.
+DANGER_FLOORS = {"RAY": 3.6}
 # The next type up does the same to a fighter and holds the camera inside too.
 CAMERA_WALL = 1
 
@@ -3542,6 +3544,8 @@ def build_manifest(
         area["danger_walls"] = area["danger_slam"] = True
         # A throw into a wall of type 0x27 becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
         area["danger_throws"] = code != "RAY"
+    if code in DANGER_FLOORS:
+        area["danger_floor"] = DANGER_FLOORS[code]
     manifest = {
         "name": name or meta.get("name", f"DOA4 {code}"),
         "source": {"game": "doa4", "stage": code},

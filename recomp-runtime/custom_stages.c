@@ -225,6 +225,13 @@ void recomp_custom_stage_set_thumb_sprites(uint8_t stage_id, uint32_t normal, ui
 
 static uint8_t guest_byte(uint32_t address) { return *recomp_memory(address, 1u); }
 
+static float guest_float(uint32_t address)
+{
+    float value;
+    memcpy(&value, recomp_memory(address, sizeof value), sizeof value);
+    return value;
+}
+
 static const CustomStage *slot_stage(uint32_t slot)
 {
     return slot < 2u && slot_ready[slot] ? find_stage(guest_byte(STAGE_IDS + slot)) : NULL;
@@ -602,21 +609,44 @@ static void custom_stage_live_walls(void)
     kernel_return_caller_cleanup(a != NULL && a->danger_walls && a->danger_slam ? 1u : 0u);
 }
 
-/* fighter_wall_hit_events_update (0x107b60, void): what a hit on a wall does. */
+/* fighter_wall_hit_events_update (0x107b60, void): a motion script tells with event 1 or 4 that its fighter is
+   slammed on the floor (ops 0x06, 0x88). Retail drops that but on the stages whose floor explodes (0x37, 0x18);
+   what is left, 0x107170 turns into damage. "danger_floor" is another such floor: DOA4 keeps the event within 3.6 m
+   of the Crash Club's middle (0x82685258). DOA4 halved what the events cost, and life is the same in both games. */
 static void custom_stage_wall_hit_events(void)
 {
-    enum { WALL_STATE = 0x0087ae74u, HIT_KIND = 0x00df3a90u, WALL_AIMED = 0x00df3a38u, AIMED_TYPE = 0x00df3e1cu };
+    enum { EVENT = 0x0087ae95u, WALL_STATE = 0x0087ae74u, HIT_KIND = 0x00df3a90u, WALL_AIMED = 0x00df3a38u,
+        AIMED_TYPE = 0x00df3e1cu, SLAM_COST = 0x006a8030u };
+    /* of the damage, and more: event 1; unused; event 4 (0x6a8030; DOA4 0x82c2a6b8) */
+    static const float RETAIL_COST[4] = {0.32009998f, 8.0f, 10.0f, 20.0f}, DOA4_COST[4] = {0.1601f, 4.0f, 10.0f, 10.0f};
     const CustomStage *s = active_stage();
     const CustomArea *a = s != NULL ? custom_area(s, guest_byte(STAGE_AREA)) : NULL;
-    for (unsigned f = 0u; a != NULL && a->danger_slam && f < 2u; ++f) {
-        const uint8_t kind = guest_byte(HIT_KIND + f);
+    if (stage_count != 0u)
+        memcpy(recomp_memory(SLAM_COST, sizeof RETAIL_COST), a != NULL && a->danger_floor > 0.0f ? DOA4_COST : RETAIL_COST,
+            sizeof RETAIL_COST);
+    if (a == NULL || (!a->danger_slam && a->danger_floor <= 0.0f)) {
+        sub_00107B60();
+        return;
+    }
+    uint8_t slams[2] = {0u, 0u};
+    for (unsigned f = 0u; f < 2u; ++f) {
+        const uint8_t event = guest_byte(EVENT + f * FIGHTER_STRIDE), kind = guest_byte(HIT_KIND + f);
         const uint32_t type = *recomp_memory_u32(AIMED_TYPE + f * 4u);
+        const float x = guest_float(FIGHTER_POSITION + f * FIGHTER_STRIDE);
+        const float z = guest_float(FIGHTER_POSITION + 8u + f * FIGHTER_STRIDE);
+        if ((event == 1u || event == 4u) && x * x + z * z < a->danger_floor * a->danger_floor) slams[f] = event;
         /* A fighter knocked at a live wall that the game took for an ordinary hit (DOA4 0x824e69dc). */
         uint8_t *const state = recomp_memory(WALL_STATE + f * FIGHTER_STRIDE, 1u);
-        if (*state == 1u && (kind == 2u || kind == 4u) && guest_byte(WALL_AIMED + f) == 1u &&
+        if (a->danger_slam && *state == 1u && (kind == 2u || kind == 4u) && guest_byte(WALL_AIMED + f) == 1u &&
             (type == 0x14u || type == 0x15u || type == 0x26u)) *state = 4u;
     }
     sub_00107B60();
+    for (unsigned f = 0u; f < 2u; ++f) {
+        uint8_t *const event = recomp_memory(EVENT + f * FIGHTER_STRIDE, 1u);
+        if (slams[f] != 0u) *event = slams[f];
+        const uint8_t hit = slams[f] != 0u ? CUSTOM_BURST_FLOOR : *event == 2u ? CUSTOM_BURST_WALL : 0u;
+        if (hit != 0u) custom_stage_burst_hit(&s->effects.wall_burst, s->id, guest_byte(STAGE_SLOT), f, hit);
+    }
 }
 
 /* 0x14c430 (void): apply manifest shadow intensity after the retail ambient row. */

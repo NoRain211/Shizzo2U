@@ -42,6 +42,15 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
 
 uint32_t *recomp_memory_u32_checked(uint32_t address) { return (uint32_t *)(void *)recomp_memory(address, 4u); }
 
+static const char *last_sound = "";
+static unsigned sound_count;
+void custom_stage_sounds_play_named(const char *name, const float pos[3])
+{
+    (void)pos;
+    last_sound = name;
+    ++sound_count;
+}
+
 static uint32_t called[4096], call_count;
 void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, const char *member, int line)
 {
@@ -204,7 +213,7 @@ static void test_burst(void)
 
     call_count = 0u;
     custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
-    CHECK(call_count == 0u);
+    CHECK(call_count == 0u && custom_stage_burst_projector_alpha(&b, 66u, 0u) == 1.0f);
 
     /* The hit starts it once, however long the wall state lasts. */
     *recomp_memory(0x0087ae74u, 1u) = CUSTOM_SHOCK_DANGER_STATE;
@@ -212,11 +221,13 @@ static void test_burst(void)
     CHECK(count_calls(0x002890f0u) == 2u + 10u && count_calls(0x00289980u) == 2u);
     CustomBurstState st;
     memcpy(&st, recomp_memory(0x00400000u + CUSTOM_BURST_WORK_OFFSET, sizeof st), sizeof st);
-    CHECK(st.fighters[0].age == 0 && st.fighters[1].age == -1 && NEAR(st.fighters[0].out[1], -1.0f));
+    CHECK(st.bursts[0].age == 0 && st.bursts[1].age == -1 && NEAR(st.bursts[0].out[1], -1.0f));
+    CHECK(sound_count == 1u && strcmp(last_sound, "wall_burst") == 0 && custom_stage_burst_projector_alpha(&b, 66u, 0u) == 0.0f);
     for (unsigned i = 0u; i < 20u; ++i) custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
     call_count = 0u;
     custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, true);
     CHECK(count_calls(0x002890f0u) == 1u + 10u); /* the flash is over */
+    CHECK(NEAR(custom_stage_burst_projector_alpha(&b, 66u, 0u), 10.0f / 15.0f));
     for (unsigned i = 0u; i < 80u; ++i) custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
     call_count = 0u;
     custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
@@ -226,9 +237,27 @@ static void test_burst(void)
     for (unsigned i = 0u; i < 96u; ++i)
         for (int32_t age = 0; age < 90; ++age) {
             float at[3], basis[9], alpha;
-            if (!custom_burst_shard(5u, i, age, st.fighters[0].pos, st.fighters[0].out, at, basis, &alpha)) break;
-            CHECK(at[1] >= 1.0f && at[2] >= st.fighters[0].pos[2] && at[2] < 0.0f && alpha > 0.0f && alpha <= 1.0f);
+            if (!custom_burst_shard(5u, i, age, st.bursts[0].pos, st.bursts[0].out, at, basis, &alpha)) break;
+            CHECK(at[1] >= 1.0f && at[2] >= st.bursts[0].pos[2] && at[2] < 0.0f && alpha > 0.0f && alpha <= 1.0f);
         }
+
+    /* A slam on the danger floor: the discs lie flat under the fighter and the glass flies every way. */
+    custom_stage_burst_hit(&b, 66u, 0u, 1u, CUSTOM_BURST_FLOOR);
+    custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, true); /* a pause keeps it for later */
+    CHECK(sound_count == 1u);
+    call_count = 0u;
+    custom_stage_burst_update_and_draw(&b, 66u, 0u, 0x00300000u, 4u, false);
+    memcpy(&st, recomp_memory(0x00400000u + CUSTOM_BURST_WORK_OFFSET, sizeof st), sizeof st);
+    CHECK(count_calls(0x002890f0u) == 2u + 10u && sound_count == 2u && strcmp(last_sound, "floor_burst") == 0);
+    CHECK(st.bursts[3].age == 0 && st.bursts[3].pos[1] < 1.1f && st.bursts[3].out[0] == 0.0f && st.bursts[3].out[1] == 0.0f);
+    CHECK(st.hits[1] == 0u && st.bursts[1].age == -1);
+    unsigned left = 0u, right = 0u;
+    for (unsigned i = 0u; i < 96u; ++i) {
+        float at[3], basis[9], alpha;
+        CHECK(custom_burst_shard(5u, i, 20, st.bursts[3].pos, st.bursts[3].out, at, basis, &alpha) && at[1] >= 1.0f);
+        ++*(at[0] < st.bursts[3].pos[0] ? &left : &right);
+    }
+    CHECK(left > 24u && right > 24u);
 }
 
 int main(void)

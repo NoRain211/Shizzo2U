@@ -60,6 +60,7 @@ static Region regions[] = {
     {0x00df3a38u, 2u, NULL},      /* what throws them: aimed at a wall, */
     {0x00df3a90u, 2u, NULL},      /* how, */
     {0x00df3e1cu, 8u, NULL},      /* at which type of wall */
+    {0x006a8030u, 0x10u, NULL},   /* what a slam costs */
     {0x008a56b0u, 1u, NULL},      /* fog: scene flag */
     {0x00df493cu, 1u, NULL},      /* fog: demo flag */
     {0x00ea64a0u, 0x20u, NULL},   /* g_fog */
@@ -304,7 +305,7 @@ static const char ARENA_JSON[] =
     "  \"areas\": [\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 4, \"height_scale\": 64, \"base_y\": -1,\n"
     "     \"min_x\": -4, \"min_z\": -4, \"max_x\": 4, \"max_z\": 4, \"subarea_index\": 0, \"wall_count\": 1,\n"
-    "     \"danger_walls\": true, \"danger_slam\": true, \"danger_throws\": true},\n"
+    "     \"danger_walls\": true, \"danger_slam\": true, \"danger_throws\": true, \"danger_floor\": 3.6},\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 8, \"height_scale\": 32, \"base_y\": -9.5,\n"
     "     \"min_x\": -8, \"min_z\": -6, \"max_x\": 8, \"max_z\": 6, \"subarea_index\": 1, \"wall_count\": 1,\n"
     "     \"allow_fall\": true}\n"
@@ -619,17 +620,24 @@ static void put_slam(unsigned f, uint8_t event, float x, uint8_t kind, uint32_t 
     *u32(0x00df3e1cu + 4u * f) = wall;
 }
 
-static void test_live_wall_hits(void)
+static void test_danger_floor(void)
 {
     *u8(0x0087d570u) = 0u;
-    put_slam(0u, 0u, 3.5f, 2u, 0x14u);
-    put_slam(1u, 0u, -3.7f, 2u, 0x12u);
+    put_slam(0u, 1u, 3.5f, 2u, 0x14u);
+    put_slam(1u, 4u, -3.7f, 2u, 0x12u);
     call(0x00107b60u, 0u, 0u);
+    CHECK(*u8(0x0087ae95u) == 1u && *u8(0x0087af29u) == 0u); /* only within the circle */
     CHECK(*u8(0x0087ae74u) == 4u && *u8(0x0087af08u) == 1u); /* only at the danger wall */
-    *u8(0x0087d570u) = 1u;
-    put_slam(0u, 0u, 0.0f, 2u, 0x14u);
+    CHECK(f32(0x006a8034u) == 4.0f && f32(0x006a803cu) == 10.0f);
+    put_slam(0u, 2u, 0.0f, 1u, 0x14u);
     call(0x00107b60u, 0u, 0u);
-    CHECK(*u8(0x0087ae74u) == 1u);
+    CHECK(*u8(0x0087ae95u) == 2u && *u8(0x0087ae74u) == 1u); /* a throw's own slam into the wall; not knocked at it */
+    /* An area without them, as a retail stage, costs what it always did. */
+    *u8(0x0087d570u) = 1u;
+    put_slam(0u, 1u, 0.0f, 2u, 0x14u);
+    call(0x00107b60u, 0u, 0u);
+    CHECK(*u8(0x0087ae95u) == 0u && *u8(0x0087ae74u) == 1u && f32(0x006a8034u) == 8.0f && f32(0x006a803cu) == 20.0f);
+    CHECK(*u32(0x006a8030u) == 0x3ea3e425u);
     memset(recomp_memory(0x0087ae30u, 0x128u), 0, 0x128u);
     *u8(0x0087d570u) = 0u;
 }
@@ -997,7 +1005,7 @@ int main(void)
     test_sfx();
     test_collision();
     test_transitions();
-    test_live_wall_hits();
+    test_danger_floor();
     test_shadow();
     test_lighting();
     test_room_camera();
