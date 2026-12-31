@@ -4432,6 +4432,10 @@ void applyQuality(RecompD3dPresenter *presenter)
         releaseMotion(presenter);
         releaseMotionObjects(presenter);
         releaseDlaa(presenter);
+        if (presenter->dlaa_on) {
+            finishDlaa(presenter);
+            recomp_dlaa_release();
+        }
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         applied();
     }

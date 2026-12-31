@@ -285,9 +285,10 @@ static void testEvaluation(FakeStreamline &fake)
     expect("no HUD: evaluated at present", frame(presenter, bare) && fake.evaluations == evaluated + 2u);
 
     // Switched live, as PC SETTINGS does: a new size, then off, then on.
+    const unsigned frees = fake.frees;
     d3d_backend_set_quality(2.0f, 4u, false, 0.0f, true);
     expect("new scale", frame(presenter, {}) && frame(presenter, {}) && fake.options.outputWidth == 640u &&
-        fake.inputs_valid && constants.reset == sl::Boolean::eTrue && fake.inits == 2u);
+        fake.inputs_valid && constants.reset == sl::Boolean::eTrue && fake.inits == 2u && fake.frees == frees + 1u);
     d3d_backend_set_quality(1.0f, 4u, false, 0.0f, false);
     frame(presenter, {});
     const unsigned off = fake.evaluations;
