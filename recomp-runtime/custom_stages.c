@@ -85,10 +85,12 @@ extern void sub_000D42C0(void);
 extern void sub_000D46F0(void);
 extern void sub_000C3DB0(void);
 extern void sub_00100E50(void);
+extern void sub_00101B10(void);
 extern void sub_00101B80(void);
 extern void sub_000E5AD0(void);
 extern void sub_000E5B60(void);
 extern void sub_00101D60(void);
+extern void sub_00107B60(void);
 extern void sub_00143B10(void);
 extern void sub_001441B0(void);
 extern void sub_00144660(void);
@@ -559,27 +561,62 @@ static void custom_stage_allows_fall(void)
     kernel_return_caller_cleanup(allows);
 }
 
+static const CustomArea *custom_area(const CustomStage *s, uint32_t area)
+{
+    return area < s->area_count ? &s->areas[area] : NULL;
+}
+
 /* 0x101b80 (cdecl (stage id, collision area), bool): whether a hit on a danger
    wall punishes. 0x103e30 sets the fighter's wall state (0x87ae74) to 4 for
    wall types 0x14, 0x15 and 0x26 on any stage; while this answers true,
-   0x107b60 keeps it there and stage_boundary_constraint_update (0x107550) sets
-   the danger flag (0xdf3bf0) and starts the danger bounce (move table
-   0x440e88, kind 2). Otherwise it falls back to an ordinary wall hit.
+   0x107b60 keeps it there for a hit head-on from up to 3 m, and
+   stage_boundary_constraint_update (0x107550) sets the danger flag (0xdf3bf0)
+   and starts the danger bounce (move table 0x440e88, kind 2). Otherwise it
+   falls back to an ordinary wall hit.
    That bounce carries the fighter two meters out through the wall and throws them back, as over the
-   ropes of a ring with an exploding floor. "danger_slam" answers false to 0x107550 only: the wall state stays 4,
-   and the fighter gets an ordinary slam with the danger wall's extra damage. */
+   ropes of a ring with an exploding floor. "danger_slam" walls are DOA4's live ones (types 0x25 and 0x27): an
+   ordinary slam with the danger wall's extra damage, at any angle and distance (DOA4 0x824e6498). 0x101b10
+   answers the same for the retail stages that have such walls. 0x106050 asks this one whether a throw into the
+   wall becomes the throw made for it: DOA4 does that at type 0x27 only (0x824e9920). */
 static void custom_stage_danger_walls(void)
 {
-    enum { BOUNDARY_CONSTRAINT_RETURN = 0x0010777du };
+    enum { WALL_THROW_RETURN = 0x0010608eu };
     const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
     if (s == NULL) {
         sub_00101B80();
         return;
     }
-    const uint8_t area = (uint8_t)kernel_arg(2u);
-    const CustomArea *a = area < s->area_count ? &s->areas[area] : NULL;
-    kernel_return_caller_cleanup(a != NULL && a->danger_walls &&
-        !(a->danger_slam && kernel_arg(0u) == BOUNDARY_CONSTRAINT_RETURN) ? 1u : 0u);
+    const CustomArea *a = custom_area(s, (uint8_t)kernel_arg(2u));
+    const bool thrown = kernel_arg(0u) == WALL_THROW_RETURN;
+    kernel_return_caller_cleanup(a != NULL && a->danger_walls && (!a->danger_slam || (thrown && a->danger_throws)) ? 1u : 0u);
+}
+
+static void custom_stage_live_walls(void)
+{
+    const CustomStage *s = find_stage((uint8_t)kernel_arg(1u));
+    if (s == NULL) {
+        sub_00101B10();
+        return;
+    }
+    const CustomArea *a = custom_area(s, (uint8_t)kernel_arg(2u));
+    kernel_return_caller_cleanup(a != NULL && a->danger_walls && a->danger_slam ? 1u : 0u);
+}
+
+/* fighter_wall_hit_events_update (0x107b60, void): what a hit on a wall does. */
+static void custom_stage_wall_hit_events(void)
+{
+    enum { WALL_STATE = 0x0087ae74u, HIT_KIND = 0x00df3a90u, WALL_AIMED = 0x00df3a38u, AIMED_TYPE = 0x00df3e1cu };
+    const CustomStage *s = active_stage();
+    const CustomArea *a = s != NULL ? custom_area(s, guest_byte(STAGE_AREA)) : NULL;
+    for (unsigned f = 0u; a != NULL && a->danger_slam && f < 2u; ++f) {
+        const uint8_t kind = guest_byte(HIT_KIND + f);
+        const uint32_t type = *recomp_memory_u32(AIMED_TYPE + f * 4u);
+        /* A fighter knocked at a live wall that the game took for an ordinary hit (DOA4 0x824e69dc). */
+        uint8_t *const state = recomp_memory(WALL_STATE + f * FIGHTER_STRIDE, 1u);
+        if (*state == 1u && (kind == 2u || kind == 4u) && guest_byte(WALL_AIMED + f) == 1u &&
+            (type == 0x14u || type == 0x15u || type == 0x26u)) *state = 4u;
+    }
+    sub_00107B60();
 }
 
 /* 0x14c430 (void): apply manifest shadow intensity after the retail ambient row. */
@@ -779,7 +816,9 @@ RecompFunction recomp_custom_stages_lookup_manual(uint32_t guest_address)
     case 0x000e5ad0u: return custom_stage_body_fall;
     case 0x00100e50u: return custom_stage_area_shift;
     case 0x00101d60u: return custom_stage_allows_fall;
+    case 0x00101b10u: return custom_stage_live_walls;
     case 0x00101b80u: return custom_stage_danger_walls;
+    case 0x00107b60u: return custom_stage_wall_hit_events;
     case 0x0014c430u: return custom_stage_shadow;
     case 0x00116c30u: return custom_stage_fighter_lights;
     case 0x00118570u: return custom_stage_lights;

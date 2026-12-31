@@ -427,7 +427,7 @@ Suggested `stage.json` schema (tiered by milestone):
 - **Collision (Milestone 1):**
   - `areas[]`: per-area `{grid_w, grid_h, cell_size, height_scale, base_y,
     min_x, min_z, max_x, max_z, subarea_index, wall_count, allow_fall,
-    danger_walls, danger_slam, bounce_damage, next}`. `allow_fall` is for an area a fall only
+    danger_walls, danger_slam, danger_throws, bounce_damage, next}`. `allow_fall` is for an area a fall only
     passes through, such as a slope. `bounce_damage` lets such an area's floor throw the body up
     again once, for that much life, but never the last of it. `next[]` (up to 4 of `{to, min_x, max_z}`)
     is the area a fall from here leads to: the first whose limits hold the
@@ -744,7 +744,11 @@ whose fight is not at its origin.
   `COLLISION_WALLS` have a type for each side: `0x10` stops a fighter, `0x12` is
   a wall to be slammed into, `0x14` a danger wall. DOA2U's danger bounce carries a
   fighter two meters out through the wall and throws them back; in DOA4 they stay
-  at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage. `CP`, `RAY` and `NY`
+  at it, so `CP` and `RAY` have `danger_slam`: an ordinary slam with the extra damage, at any angle and distance
+  (DOA4 `0x824e6498`; DOA2U asks `0x00101b10` for that and `0x00101b80` for its bounce). Life (`0x82c54ec4`,
+  `0x0069262c`: 240) and the extra damage (`0x82c2a6a8`, `0x006a8020`: 10, for a throw 0.1601 of its damage and 4 more)
+  are the same in both games. `danger_throws` is for walls that change a throw into them, DOA4's type `0x27`
+  (`0x824e9920`): `CP`'s, not `RAY`'s. `CP`, `RAY` and `NY`
   take them from DOA4's collision files (`S*_DAT.BIN`), and `TS2` is converted from its file whole, as Seaside Market
   is, so that its walls go around the pillars. `AQU`, `POL` and `KYR` have no collision in DOA4: their bind hook
   (`+0x3c`) is the common `0x82546ca8`, which sets no triangles and no walls, and their files belong to other arenas.

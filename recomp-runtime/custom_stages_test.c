@@ -57,6 +57,9 @@ static Region regions[] = {
     {0x0087ab48u, 1u, NULL},      /* fog: scene */
     {0x0087ae30u, 0x128u, NULL},  /* the two fighters */
     {0x00df3bc4u, 1u, NULL},      /* which of them falls */
+    {0x00df3a38u, 2u, NULL},      /* what throws them: aimed at a wall, */
+    {0x00df3a90u, 2u, NULL},      /* how, */
+    {0x00df3e1cu, 8u, NULL},      /* at which type of wall */
     {0x008a56b0u, 1u, NULL},      /* fog: scene flag */
     {0x00df493cu, 1u, NULL},      /* fog: demo flag */
     {0x00ea64a0u, 0x20u, NULL},   /* g_fog */
@@ -134,6 +137,14 @@ void sub_000E5AD0(void) { ++body_fall_calls; ret(0u); }
 void sub_00101D60(void) { ++retail_calls[5]; ret(0x1d60u); }
 static unsigned danger_calls;
 void sub_00101B80(void) { ++danger_calls; ret(0x1b80u); }
+void sub_00101B10(void) { ret(0x1b10u); }
+/* As the game does on a stage without an exploding floor: it drops a slam's event. */
+void sub_00107B60(void)
+{
+    for (unsigned f = 0u; f < 2u; ++f)
+        if (*recomp_memory(0x0087ae95u + 0x94u * f, 1u) != 2u) *recomp_memory(0x0087ae95u + 0x94u * f, 1u) = 0u;
+    ret(0x7b60u);
+}
 static uint32_t sfx_kind, sfx_id;
 void sub_000D46F0(void)
 {
@@ -293,7 +304,7 @@ static const char ARENA_JSON[] =
     "  \"areas\": [\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 4, \"height_scale\": 64, \"base_y\": -1,\n"
     "     \"min_x\": -4, \"min_z\": -4, \"max_x\": 4, \"max_z\": 4, \"subarea_index\": 0, \"wall_count\": 1,\n"
-    "     \"danger_walls\": true, \"danger_slam\": true},\n"
+    "     \"danger_walls\": true, \"danger_slam\": true, \"danger_throws\": true},\n"
     "    {\"grid_w\": 2, \"grid_h\": 2, \"cell_size\": 8, \"height_scale\": 32, \"base_y\": -9.5,\n"
     "     \"min_x\": -8, \"min_z\": -6, \"max_x\": 8, \"max_z\": 6, \"subarea_index\": 1, \"wall_count\": 1,\n"
     "     \"allow_fall\": true}\n"
@@ -584,13 +595,43 @@ static void test_transitions(void)
     CHECK(step_calls == 1u && body_fall_calls == 1u);
     CHECK(call(0x00101d60u, 67u, 1u) == 1u && call(0x00101d60u, 67u, 0u) == 0u && call(0x00101d60u, 67u, 9u) == 0u);
     CHECK(call(0x00101d60u, 0x12u, 2u) == 0x1d60u);
-    /* Danger walls punish in the areas that say so; retail ids keep theirs. */
-    CHECK(call(0x00101b80u, 67u, 0u) == 1u && call(0x00101b80u, 67u, 1u) == 0u && call(0x00101b80u, 67u, 9u) == 0u);
-    call_return = 0x0010777du; /* the fighter is slammed, not sent over the wall */
-    CHECK(call(0x00101b80u, 67u, 0u) == 0u);
+    /* Live walls in the areas that say so: the fighter is slammed, not sent over the wall, but thrown as at a
+       danger wall. Retail ids keep theirs. */
+    CHECK(call(0x00101b10u, 67u, 0u) == 1u && call(0x00101b10u, 67u, 1u) == 0u && call(0x00101b10u, 67u, 9u) == 0u);
+    CHECK(call(0x00101b10u, 0x0cu, 0u) == 0x1b10u);
+    CHECK(call(0x00101b80u, 67u, 0u) == 0u && call(0x00101b80u, 67u, 1u) == 0u && call(0x00101b80u, 67u, 9u) == 0u);
+    call_return = 0x0010608eu;
+    CHECK(call(0x00101b80u, 67u, 0u) == 1u && call(0x00101b80u, 67u, 1u) == 0u);
     call_return = 0x00123456u;
     CHECK(call(0x00101b80u, 66u, 0u) == 0u && call(0x00101b80u, 0x0cu, 0u) == 0x1b80u && danger_calls == 2u);
     CHECK(retail_calls[4] == 0u && retail_calls[5] == 2u);
+}
+
+/* Fighter f with a motion event at (x, 0), knocked (kind) at a wall that the game took for an ordinary one. */
+static void put_slam(unsigned f, uint8_t event, float x, uint8_t kind, uint32_t wall)
+{
+    *u8(0x0087ae95u + 0x94u * f) = event;
+    put_f32(0x0087ae34u + 0x94u * f, x);
+    put_f32(0x0087ae3cu + 0x94u * f, 0.0f);
+    *u8(0x0087ae74u + 0x94u * f) = 1u;
+    *u8(0x00df3a38u + f) = 1u;
+    *u8(0x00df3a90u + f) = kind;
+    *u32(0x00df3e1cu + 4u * f) = wall;
+}
+
+static void test_live_wall_hits(void)
+{
+    *u8(0x0087d570u) = 0u;
+    put_slam(0u, 0u, 3.5f, 2u, 0x14u);
+    put_slam(1u, 0u, -3.7f, 2u, 0x12u);
+    call(0x00107b60u, 0u, 0u);
+    CHECK(*u8(0x0087ae74u) == 4u && *u8(0x0087af08u) == 1u); /* only at the danger wall */
+    *u8(0x0087d570u) = 1u;
+    put_slam(0u, 0u, 0.0f, 2u, 0x14u);
+    call(0x00107b60u, 0u, 0u);
+    CHECK(*u8(0x0087ae74u) == 1u);
+    memset(recomp_memory(0x0087ae30u, 0x128u), 0, 0x128u);
+    *u8(0x0087d570u) = 0u;
 }
 
 static void test_shadow(void)
@@ -956,6 +997,7 @@ int main(void)
     test_sfx();
     test_collision();
     test_transitions();
+    test_live_wall_hits();
     test_shadow();
     test_lighting();
     test_room_camera();

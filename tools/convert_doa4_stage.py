@@ -3540,6 +3540,8 @@ def build_manifest(
     }
     if DANGER_WALL_TYPE in col_types:
         area["danger_walls"] = area["danger_slam"] = True
+        # A throw into a wall of type 0x27 becomes the throw made for it; at the Crash Club's 0x25 it does not (0x824e9920).
+        area["danger_throws"] = code != "RAY"
     manifest = {
         "name": name or meta.get("name", f"DOA4 {code}"),
         "source": {"game": "doa4", "stage": code},
