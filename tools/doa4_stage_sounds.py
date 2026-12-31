@@ -90,10 +90,19 @@ _AWNINGS = (((-14.268, -0.938, 0.381), 0.3, 200, 600), ((-7.062, -1.391, -3.602)
             ((8.1, 0.089, -0.186), 0.2, 300, 700), ((13.805, -0.925, -0.26), 0.2, 300, 700),
             ((-6.905, 0.615, 3.142), 0.2, 300, 700), ((-11.301, 0.882, 5.889), 0.2, 300, 700))
 AMBIENCE = {
+<<<<<<< HEAD
     "CP": (
         Ambience("street", _car("ambience_stereo", 0.5434)),
         Ambience("casino", _car("casino_stereo", 0.3), (18.843, 2.143, 0.326), 4.04, 46.06, 0.0157 / 0.3),
     ),
+||||||| parent of 794613da (feat(stages): play the Crash Club's hum)
+=======
+    # Sounds 460 and 461 (objects 0x82e725d0, 0x82e72670). DOA4 plays the second from the rear speakers only.
+    "RAY": (
+        Ambience("hum", (CLUB, "ray_ambience_stereo", 0.4)),
+        Ambience("hum_back", (CLUB, "ray_ambience_back_stereo", 0.2)),
+    ),
+>>>>>>> 794613da (feat(stages): play the Crash Club's hum)
     "MK": (
         Ambience("sea", _market("sea_stereo", 0.4)),
         Ambience("gulls", _market("gull_stereo", 0.2)),
