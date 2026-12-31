@@ -285,7 +285,7 @@ bool recomp_dlaa_evaluate(const RecompDlaaFrame &frame)
     sl::Resource color(sl::ResourceType::eTex2d, frame.color, 0u), output(sl::ResourceType::eTex2d, frame.output, 0u);
     sl::Resource depth(sl::ResourceType::eTex2d, frame.depth, 0u), motion(sl::ResourceType::eTex2d, frame.motion, 0u);
     const sl::Extent whole{0u, 0u, frame.width, frame.height};
-    const auto lifetime = sl::ResourceLifecycle::eValidUntilPresent;
+    const auto lifetime = sl::ResourceLifecycle::eValidUntilEvaluate;  // the HUD is drawn over the colour next
     const sl::ResourceTag color_tag(&color, sl::kBufferTypeScalingInputColor, lifetime, &whole);
     const sl::ResourceTag output_tag(&output, sl::kBufferTypeScalingOutputColor, lifetime, &whole);
     const sl::ResourceTag depth_tag(&depth, sl::kBufferTypeDepth, lifetime, &whole);

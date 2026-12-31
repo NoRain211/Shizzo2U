@@ -52,9 +52,10 @@ void finishDlaa(RecompD3dPresenter *presenter)
 {
     const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0u};
     ID3D11Query *query = nullptr;
-    if (presenter->context == nullptr || FAILED(presenter->device->CreateQuery(&desc, &query))) return;
-    presenter->context->End(query);
+    if (presenter->context == nullptr) return;
+    if (SUCCEEDED(presenter->device->CreateQuery(&desc, &query))) presenter->context->End(query);
     presenter->context->Flush();
+    if (query == nullptr) return;
     const ULONGLONG end = GetTickCount64() + 1000u;
     while (presenter->context->GetData(query, nullptr, 0u, 0u) == S_FALSE && GetTickCount64() < end) Sleep(1);
     releaseCom(query);

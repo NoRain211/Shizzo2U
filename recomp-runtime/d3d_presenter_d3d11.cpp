@@ -4432,7 +4432,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         releaseMotion(presenter);
         releaseMotionObjects(presenter);
         releaseDlaa(presenter);
-        if (presenter->dlaa_on) {
+        if (old_dlaa && dlaa) {
             finishDlaa(presenter);
             recomp_dlaa_release();
         }
