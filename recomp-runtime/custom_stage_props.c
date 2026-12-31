@@ -438,6 +438,14 @@ bool custom_stage_in_view(const float at[3], float radius)
     return ahead > -radius && aside < (ahead > 0.0f ? ahead : 0.0f) * slope + radius * (1.0f + slope);
 }
 
+bool custom_stage_camera_near(const float at[3], float distance)
+{
+    float x, z;
+    memcpy(&x, recomp_memory(PROP_EYE[0], 4u), 4u);
+    memcpy(&z, recomp_memory(PROP_EYE[2], 4u), 4u);
+    return hypotf(at[0] - x, at[2] - z) < distance;
+}
+
 void custom_stage_draw_model_at(uint32_t model_table, uint32_t model_count, uint32_t index, const float pos[3],
     const float basis[9], float alpha)
 {

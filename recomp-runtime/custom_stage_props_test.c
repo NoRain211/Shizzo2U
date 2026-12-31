@@ -302,6 +302,7 @@ static int test_view(void)
     memcpy(recomp_memory(0x0087d228u, 4u), &half, 4u);
     CHECK(custom_stage_in_view(ahead, 1.0f) && custom_stage_in_view(edge, 1.0f));
     CHECK(!custom_stage_in_view(behind, 1.0f) && !custom_stage_in_view(aside, 1.0f));
+    CHECK(custom_stage_camera_near(behind, 1000.0f) && !custom_stage_camera_near(behind, 0.0f));
     return 0;
 }
 

@@ -213,8 +213,9 @@ static void test_parse(CustomStage *stages)
     CHECK(load(stages) == 1u);
     CHECK(NEAR(stages[0].effects.flipbooks[0].spin[1], 1.5f) && stages[0].effects.flipbooks[0].blend_into == -1);
     CHECK(NEAR(stages[0].effects.flipbooks[0].instances[0].rot[1], 90.0f));
-    write_bundle("{\"flipbooks\": [{\"frames\": [1, 2], \"blend_into\": 3}]}");
+    write_bundle("{\"flipbooks\": [{\"frames\": [1, 2], \"blend_into\": 3, \"clear\": 3.5}]}");
     CHECK(load(stages) == 1u && stages[0].effects.flipbooks[0].blend_into == 3);
+    CHECK(NEAR(stages[0].effects.flipbooks[0].clear, 3.5f));
 
     write_bundle(EFFECTS);
     CHECK(load(stages) == 1u);

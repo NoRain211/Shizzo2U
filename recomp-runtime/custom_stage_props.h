@@ -139,6 +139,9 @@ bool custom_stage_walls_hit(unsigned first, unsigned count, unsigned total, floa
 /* Whether the camera may see something of a radius there; it takes the middle of the view for its corners. */
 bool custom_stage_in_view(const float at[3], float radius);
 
+/* Whether the camera is that near to a place, on the level. */
+bool custom_stage_camera_near(const float at[3], float distance);
+
 void custom_stage_props_draw_mirrored(const CustomProps *p, uint8_t stage_id, uint32_t slot, uint32_t model_table,
     uint32_t model_count, uint32_t frames);
 

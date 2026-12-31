@@ -89,6 +89,7 @@ typedef struct CustomFlipbook {
     uint32_t wobble_period[3];
     char rot_order[4];
     bool hidden, unmirrored; /* only in the mirror image, or never in it */
+    float clear; /* an instance is not drawn with the camera nearer than this, level */
     int32_t blend_into; /* the model whose vertices are set between two frames and drawn, or -1 */
     CustomFlipbookInstance instances[CUSTOM_FLIPBOOK_INSTANCE_MAX];
 } CustomFlipbook;

@@ -48,6 +48,7 @@ bool custom_stage_walls_hit(unsigned first, unsigned count, unsigned total, floa
     return hits_wall;
 }
 bool custom_stage_in_view(const float at[3], float radius) { (void)at; (void)radius; return true; }
+bool custom_stage_camera_near(const float at[3], float distance) { (void)at; (void)distance; return false; }
 void custom_props_rock(float part, float rx, float rz, const float foot[2], float basis[9], float *lift)
 {
     (void)part; (void)rx; (void)rz; (void)foot; (void)basis;

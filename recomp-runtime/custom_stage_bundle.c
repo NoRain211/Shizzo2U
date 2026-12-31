@@ -875,6 +875,7 @@ static const char *parse_flipbook(Json *j, CustomFlipbook *f)
             f->frame_count = json_ints(j, frames, 1u, CUSTOM_FLIPBOOK_FRAME_MAX, 0, CUSTOM_MODEL_TABLE_MAX - 1);
             for (unsigned i = 0u; i < f->frame_count && i < CUSTOM_FLIPBOOK_FRAME_MAX; ++i) f->frames[i] = (uint32_t)frames[i];
         } else if (strcmp(key, "period") == 0) f->period = json_uint(j, 0x7fffffffu);
+        else if (strcmp(key, "clear") == 0) f->clear = (float)json_number(j);
         else if (strcmp(key, "blend_into") == 0) f->blend_into = json_int(j, 0, CUSTOM_MODEL_TABLE_MAX - 1);
         else if (strcmp(key, "scene") == 0) f->hidden = !json_bool(j);
         else if (strcmp(key, "mirror") == 0) f->unmirrored = !json_bool(j);

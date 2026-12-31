@@ -471,7 +471,8 @@ void custom_stage_actors_update_and_draw(const CustomActors *a, uint8_t stage_id
         memcpy(recomp_memory(state_address(slot), sizeof st), &st, sizeof st);
     }
     for (unsigned i = 0u; i < a->vendor_count; ++i)
-        draw_actor(a, &a->rigs[a->vendors[i].rig], &st.vendors[i].play, a->vendors[i].pos, a->vendors[i].yaw, model_table, model_count);
+        /* Right before the camera one would fill the picture. */
+        if (!custom_stage_camera_near(a->vendors[i].pos, 3.5f)) draw_actor(a, &a->rigs[a->vendors[i].rig], &st.vendors[i].play, a->vendors[i].pos, a->vendors[i].yaw, model_table, model_count);
     for (unsigned i = 0u; i < a->chickens.count; ++i) {
         const CustomChickenState *bird = &st.chickens[i];
         const float yaw = atan2f(bird->way[0], bird->way[1]) * (180.0f / 3.14159265358979f);

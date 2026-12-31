@@ -1025,6 +1025,8 @@ static void traffic_update(const CustomStage *s, uint32_t slot)
     store_traffic(slot, &st);
 }
 
+static const float VEHICLE_EYE_GAP = 0.4f;
+
 static void traffic_draw(const CustomStage *s, uint32_t slot, uint32_t table, uint32_t table_count)
 {
     const CustomTraffic *t = &s->effects.traffic;
@@ -1038,8 +1040,11 @@ static void traffic_draw(const CustomStage *s, uint32_t slot, uint32_t table, ui
         const CustomVehicleType *v = &t->types[t->vehicles[i]];
         float at[3], turn[9];
         vehicle_place(t, car, at, turn);
-        /* The camera can stand on a lane, and from inside a vehicle there is only black to see. */
-        if (custom_effects_vehicle_contact(v, at, turn, eye, 1u) != CUSTOM_VEHICLE_APART) continue;
+        /* The camera can stand on a lane. From inside a vehicle there is only black to see, and right beside one the
+           near plane cuts its side open. */
+        CustomVehicleType around = *v;
+        for (unsigned k = 0u; k < 3u; ++k) around.hit_low[k] -= VEHICLE_EYE_GAP, around.hit_high[k] += VEHICLE_EYE_GAP;
+        if (custom_effects_vehicle_contact(&around, at, turn, eye, 1u) != CUSTOM_VEHICLE_APART) continue;
         draw_models_at(v->models, v->model_count, table, table_count, at, turn);
         for (unsigned w = 0u; w < v->wheel_count; ++w) {
             const float *wheel = v->wheels[w];
@@ -1277,6 +1282,7 @@ static void draw_flipbooks(const CustomEffects *e, const EffectState *st, uint32
         if (mirrored ? book->unmirrored : book->hidden) continue;
         for (unsigned i = 0u; i < book->instance_count; ++i) {
             const CustomFlipbookInstance *in = &book->instances[i];
+            if (!mirrored && book->clear > 0.0f && custom_stage_camera_near(in->pos, book->clear)) continue;
             const uint32_t index = custom_effects_flipbook_frame(book, in, st->frames);
             if (index >= model_count) continue;
             uint32_t model = *recomp_memory_u32(model_table + index * 4u);
