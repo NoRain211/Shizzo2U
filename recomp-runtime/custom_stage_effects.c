@@ -130,11 +130,12 @@ typedef struct EffectState {
 } EffectState;
 
 typedef struct TrafficCar {
-    uint8_t active, lane, segment, pad;
+    uint8_t active, lane, segment;
+    uint8_t turn;        /* updates into a change to this lane from the other one; 0: none */
     uint32_t frame, age; /* updates in the segment, and since it came */
     uint32_t heard;      /* CAR_*: what it plays once */
 } TrafficCar;
-enum { CAR_PASSES = 1u };
+enum { CAR_PASSES = 1u, CAR_HONKS = 2u };
 
 typedef struct TrafficState {
     uint32_t magic, stage_id, rng;
@@ -1091,12 +1092,31 @@ static void traffic_hit_fighters(TrafficState *st, const CustomVehicleType *v, u
     }
 }
 
+/* DOA4's way to the next lane (0x82bcebb0): from where it left its own to so much farther on the other. */
+CustomLaneSegment custom_effects_swerve(const CustomTraffic *t, unsigned lane, unsigned segment, uint32_t frame)
+{
+    const CustomLaneSegment *to = &t->lanes[lane][segment], *from = &t->lanes[to->swerve[2]][segment];
+    CustomLaneSegment way = {.frames = t->swerve_frames};
+    custom_effects_lane_point(from, frame, way.from, way.from_tangent);
+    custom_effects_lane_point(to, frame + t->swerve_advance, way.to, way.to_tangent);
+    for (unsigned k = 0u; k < 3u; ++k) {
+        way.from_tangent[k] *= 1.5f * (float)t->swerve_advance / (float)from->frames;
+        way.to_tangent[k] *= 1.5f * (float)t->swerve_advance / (float)to->frames;
+    }
+    return way;
+}
+
 /* Where a vehicle is, and its right, up and front axes. Returns how far it drives in an update. */
 static float vehicle_place(const CustomTraffic *t, const TrafficCar *car, float at[3], float turn[9])
 {
     const CustomLaneSegment *lane = &t->lanes[car->lane][car->segment];
+    CustomLaneSegment swerve;
+    if (car->turn != 0u) {
+        swerve = custom_effects_swerve(t, car->lane, car->segment, car->frame);
+        lane = &swerve;
+    }
     float heading[3];
-    custom_effects_lane_point(lane, car->frame, at, heading);
+    custom_effects_lane_point(lane, car->turn != 0u ? car->turn : car->frame, at, heading);
     at[1] += 1.0f; /* as every placement */
     /* No sine or cosine: hosts differ in their last bit, and this decides hits in an online fight. */
     const float length = sqrtf(heading[0] * heading[0] + heading[2] * heading[2]);
@@ -1118,13 +1138,31 @@ static bool fighter_before(const float at[3], const float turn[9], float ahead, 
     return false;
 }
 
+/* DOA4 0x825a7950: a vehicle that comes upon a fighter in its lane takes the other one. */
+static void traffic_swerve(const CustomTraffic *t, TrafficCar *car)
+{
+    const int32_t *swerve = t->lanes[car->lane][car->segment].swerve;
+    if (t->swerve_frames == 0u || car->turn != 0u || swerve[1] == 0 || car->frame < (uint32_t)swerve[0] ||
+        car->frame > (uint32_t)swerve[1] || car->frame % t->swerve_every != 0u) return;
+    float at[3], turn[9];
+    vehicle_place(t, car, at, turn);
+    if (!fighter_before(at, turn, t->swerve_ahead, t->swerve_aside)) return;
+    car->lane = (uint8_t)swerve[2];
+    car->turn = 1u;
+}
+
 /* DOA4 0x825a6f48 and 0x825a60f0. */
-static void traffic_sounds(const CustomVehicleType *v, TrafficCar *car, unsigned carrier,
+static void traffic_sounds(const CustomTraffic *t, const CustomVehicleType *v, TrafficCar *car, unsigned carrier,
     const float at[3], const float turn[9])
 {
     static const float NEAR_BY = 15.0f;
     custom_stage_sounds_carry("car_engine", carrier, at, true);
     if (v->siren) custom_stage_sounds_carry("car_siren", carrier, at, true);
+    if (car->turn == 1u) custom_stage_sounds_carry("car_tires", carrier, at, false);
+    if ((car->heard & CAR_HONKS) == 0u && car->turn != 0u && fighter_before(at, turn, NEAR_BY, t->swerve_aside)) {
+        car->heard |= CAR_HONKS;
+        custom_stage_sounds_carry("car_horn", carrier, at, false);
+    }
     if ((car->heard & CAR_PASSES) == 0u && fighter_before(at, turn, NEAR_BY, INFINITY)) {
         car->heard |= CAR_PASSES;
         custom_stage_sounds_carry("car_passing", carrier, at, false);
@@ -1139,7 +1177,12 @@ static void traffic_step(const CustomTraffic *t, TrafficState *st, bool allow_sp
         TrafficCar *car = &st->cars[i];
         if (!car->active) continue;
         ++car->age;
-        if (++car->frame >= t->lanes[car->lane][car->segment].frames) {
+        if (car->turn != 0u) {
+            if (++car->turn >= t->swerve_frames) {
+                car->turn = 0u;
+                car->frame += t->swerve_advance;
+            }
+        } else if (++car->frame >= t->lanes[car->lane][car->segment].frames) {
             car->frame = 0u;
             if (++car->segment >= t->segment_counts[car->lane]) car->active = 0u;
         }
@@ -1212,9 +1255,10 @@ static void traffic_update(const CustomStage *s, uint32_t slot)
     for (unsigned i = 0u; *recomp_memory(GAME_MODE_STATE, 1u) == 5u && i < t->vehicle_count; ++i) {
         const CustomVehicleType *v = &t->types[t->vehicles[i]];
         if (!st.cars[i].active) continue;
+        if (can_hit) traffic_swerve(t, &st.cars[i]);
         float at[3], turn[9];
         const float speed = vehicle_place(t, &st.cars[i], at, turn);
-        traffic_sounds(v, &st.cars[i], i + 1u, at, turn);
+        traffic_sounds(t, v, &st.cars[i], i + 1u, at, turn);
         if (can_hit) traffic_hit_fighters(&st, v, i + 1u, at, turn, speed);
     }
     store_traffic(slot, &st);

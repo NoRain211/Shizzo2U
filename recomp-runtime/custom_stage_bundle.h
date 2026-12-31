@@ -121,6 +121,7 @@ typedef struct CustomStorm {
 typedef struct CustomLaneSegment {
     float from[3], from_tangent[3], to[3], to_tangent[3];
     uint32_t frames;
+    int32_t swerve[3]; /* the first and last update at which a vehicle may leave it, and the lane it changes to */
 } CustomLaneSegment;
 
 /* A vehicle's front is its +z side. A wheel left of the middle is turned around. */
@@ -145,6 +146,10 @@ typedef struct CustomTraffic {
     uint32_t interval; /* the fewest updates between two */
     int32_t chances[CUSTOM_CHANCE_MAX]; /* one in N each update, by how many drive; the last repeats */
     unsigned chance_count;
+    /* A vehicle changes lanes for a fighter in its own, at most swerve_ahead metres before it and swerve_aside
+       beside it. In swerve_frames updates it gets as far as it would drive in swerve_advance; 0: it never does. */
+    float swerve_ahead, swerve_aside;
+    uint32_t swerve_every, swerve_frames, swerve_advance;
 } CustomTraffic;
 
 /* Camera-sorted rain curtain lanes and fixed curtains (DOA4 CP 0x825b9508, 0x825b9b00). */

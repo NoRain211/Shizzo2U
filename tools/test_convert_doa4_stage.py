@@ -481,7 +481,12 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual(car["hit_damage"], 30)
             self.assertEqual((car["hit_low"][2], car["hit_high"][2]), (-3.0, 3.0))
         self.assertEqual([car["siren"] for car in traffic["vehicles"]], [True, False, False, False])
-        for lane in traffic["lanes"]:
+        for i, lane in enumerate(traffic["lanes"]):
+            first, last, other = lane[1]["swerve"]  # to the lane beside it, which goes the same way
+            self.assertGreaterEqual(lane[1]["frames"], last + traffic["swerve"]["advance"])
+            self.assertEqual(traffic["lanes"][other][1]["swerve"], (first, last, i))
+            self.assertAlmostEqual(abs(traffic["lanes"][other][1]["from"][0] - lane[1]["from"][0]), 3.75)
+            self.assertEqual(traffic["lanes"][other][1]["to"][2], lane[1]["to"][2])
             for before, after in zip(lane, lane[1:]):
                 self.assertEqual(before["to"], after["from"])
             # The road is about 0.05 to 0.1 over DOA4's zero, and the arena's floor is 0.1 over it.

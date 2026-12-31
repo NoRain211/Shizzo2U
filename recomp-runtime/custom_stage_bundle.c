@@ -1308,9 +1308,39 @@ static void parse_lane_segment(Json *j, CustomLaneSegment *s)
             json_floats(j, key[0] == 'f' ? s->from_tangent : s->to_tangent, 3u, 3u);
             curved = true;
         } else if (strcmp(key, "frames") == 0) s->frames = json_uint(j, 100000u);
+        else if (strcmp(key, "swerve") == 0) json_ints(j, s->swerve, 3u, 3u, 0, 100000);
         else json_skip(j, 0u);
     }
     for (unsigned k = 0u; !curved && k < 3u; ++k) s->from_tangent[k] = s->to_tangent[k] = s->to[k] - s->from[k];
+}
+
+static void parse_swerve(Json *j, CustomTraffic *t)
+{
+    char key[32];
+    bool first = true;
+    while (json_member(j, &first, key, sizeof key)) {
+        if (strcmp(key, "ahead") == 0) t->swerve_ahead = (float)json_number(j);
+        else if (strcmp(key, "aside") == 0) t->swerve_aside = (float)json_number(j);
+        else if (strcmp(key, "every") == 0) t->swerve_every = json_uint(j, 1000u);
+        else if (strcmp(key, "frames") == 0) t->swerve_frames = json_uint(j, 255u); /* counted in a byte */
+        else if (strcmp(key, "advance") == 0) t->swerve_advance = json_uint(j, 100000u);
+        else json_skip(j, 0u);
+    }
+}
+
+/* A swerve ends within the same segment of the other lane. */
+static bool swerves_ok(const CustomTraffic *t)
+{
+    for (unsigned lane = 0u; t->swerve_frames != 0u && lane < t->lane_count; ++lane)
+        for (unsigned i = 0u; i < t->segment_counts[lane]; ++i) {
+            const int32_t *swerve = t->lanes[lane][i].swerve;
+            if (swerve[1] == 0) continue;
+            const unsigned to = (unsigned)swerve[2];
+            if (to >= t->lane_count || i >= t->segment_counts[to] || t->lanes[to][i].swerve[2] != (int32_t)lane ||
+                (uint32_t)swerve[1] + t->swerve_advance >= t->lanes[to][i].frames ||
+                (uint32_t)swerve[1] >= t->lanes[lane][i].frames) return false;
+        }
+    return t->swerve_frames == 0u || t->swerve_every != 0u;
 }
 
 static const char *parse_traffic(Json *j, CustomTraffic *t)
@@ -1340,10 +1370,12 @@ static const char *parse_traffic(Json *j, CustomTraffic *t)
                 if (*n == 0u) return "a lane has no segments";
                 ++t->lane_count;
             }
-        } else json_skip(j, 0u);
+        } else if (strcmp(key, "swerve") == 0) parse_swerve(j, t);
+        else json_skip(j, 0u);
     }
     if (t->vehicle_count == 0u || t->lane_count == 0u || t->chance_count == 0u)
         return "traffic needs vehicles, lanes and chances";
+    if (!swerves_ok(t)) return "vehicles cannot change lanes like this";
     return NULL;
 }
 

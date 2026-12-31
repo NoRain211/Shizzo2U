@@ -3017,7 +3017,7 @@ def _ny_scripts(movers: Dict[int, List[int]], pieces, outline) -> Tuple[List[Dic
     return extra_models, books, props
 
 
-def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
+def _car_lane(lane: int, x: float, forward: bool) -> List[Dict[str, object]]:
     """In from the side street, 250 m along the lane, and out by the next street."""
     side, way = 1 if x > 0 else -1, 1 if forward else -1
     outer = abs(x) > 4
@@ -3029,7 +3029,8 @@ def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
     return [
         {"frames": 50, "from": (enter, y, begin - 15.0 * way), "from_tangent": (turn, 0.0, 0.0),
          "to": (x, y, begin), "to_tangent": (0.0, 0.0, 20.0 * way)},
-        {"frames": 625, "from": (x, y, begin), "to": (x, y, end)},
+        # A car may leave its lane 50 m or less from the middle of the street (0x825a6030), for the one beside it.
+        {"frames": 625, "from": (x, y, begin), "to": (x, y, end), "swerve": (*((250, 500) if forward else (125, 375)), lane ^ 1)},
         {"frames": 120, "from": (x, y, end), "from_tangent": (0.0, 0.0, 20.0 * way),
          "to": (leave_x, y, leave_z), "to_tangent": (side * 20.0, 0.0, 0.0)},
     ]
@@ -3037,7 +3038,7 @@ def _car_lane(x: float, forward: bool) -> List[Dict[str, object]]:
 
 def _traffic(models: Dict[int, List[int]], origin) -> Dict[str, object]:
     """The Casino's cars (DOA4's 0x825a9c18): four of each kind, on four lanes."""
-    lanes = [_car_lane(x, forward) for x, forward in ((-6.0, True), (-2.25, True), (2.25, False), (6.0, False))]
+    lanes = [_car_lane(i, x, forward) for i, (x, forward) in enumerate(((-6.0, True), (-2.25, True), (2.25, False), (6.0, False)))]
     for lane in lanes:
         for part in lane:
             for end in ("from", "to"):
@@ -3052,6 +3053,9 @@ def _traffic(models: Dict[int, List[int]], origin) -> Dict[str, object]:
                       "body_low": (-1.0, -1.0, -3.83), "body_high": (1.0, 1.2, 1.3), "siren": car[0] == 0x158}
                      for car in CARS],
         "lanes": lanes,
+        # 0x825a7950 and the ways at 0x82bcebb0: 30 m on, in the other lane, in 104 updates.
+        # shortcut: DOA4's lanes meet at x -4 and 4, here half way between them.
+        "swerve": {"ahead": 30.0, "aside": 2.0, "every": 5, "frames": 104, "advance": 75},
     }
 
 

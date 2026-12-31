@@ -27,6 +27,8 @@ void custom_stage_effects_end(const CustomStage *s, uint32_t slot, uint32_t mode
 void custom_stage_effects_draw_mirrored(const CustomStage *s, uint32_t slot, uint32_t model_table, uint32_t model_count);
 /* Where a vehicle is on a lane segment, this many updates in, and the way it faces. */
 void custom_effects_lane_point(const CustomLaneSegment *s, uint32_t frame, float at[3], float heading[3]);
+/* The way a vehicle takes that left the other lane for this one at that update of its segment. */
+CustomLaneSegment custom_effects_swerve(const CustomTraffic *t, unsigned lane, unsigned segment, uint32_t frame);
 typedef enum CustomVehicleContact {
     CUSTOM_VEHICLE_APART,
     CUSTOM_VEHICLE_FRONT,

@@ -1015,6 +1015,32 @@ static void test_traffic(CustomStage *stages)
     CHECK(last_call(0x0010ce00u)->arg == 0x004cu);
     *recomp_memory(0x0087d248u, 1u) = 1u;
 
+    /* Two lanes 4 m apart, a metre an update: a vehicle takes the other one for a fighter in its own. */
+    write_bundle("{\"traffic\": {\"interval\": 500, \"chances\": [1], \"vehicles\": [{\"models\": [3], \"count\": 1,"
+        " \"hit_low\": [-1, -1, -3], \"hit_high\": [1, 1.2, 3], \"hit_direct\": 0.75, \"hit_damage\": 30}],"
+        " \"swerve\": {\"ahead\": 30, \"aside\": 2, \"every\": 5, \"frames\": 40, \"advance\": 30},"
+        " \"lanes\": [[{\"frames\": 200, \"from\": [-2, 0, 0], \"to\": [-2, 0, 200], \"swerve\": [20, 100, 1]}],"
+        " [{\"frames\": 200, \"from\": [2, 0, 0], \"to\": [2, 0, 200], \"swerve\": [20, 100, 0]}]]}}");
+    CHECK(load(stages) == 1u);
+    const CustomLaneSegment turn = custom_effects_swerve(&s->effects.traffic, 1u, 0u, 50u);
+    CHECK(NEAR(turn.from[0], -2.0f) && NEAR(turn.from[2], 50.0f) && NEAR(turn.to[0], 2.0f) && NEAR(turn.to[2], 80.0f));
+    CHECK(turn.frames == 40u && NEAR(turn.from_tangent[2], 45.0f) && NEAR(turn.to_tangent[2], 45.0f));
+    for (int lane = -1; lane <= 1; lane += 2) { /* one stands in each lane in turn; some start in the other */
+        memset(recomp_memory(0x00400000u, 0x1000u), 0, 0x1000u);
+        carried[0] = '\0';
+        stand(0u, 2.0f * (float)lane, 90.0f, 0u, 240u);
+        stand(1u, 50.0f, 90.0f, 0u, 240u);
+        drive(s, false);
+        call_count = 0u;
+        for (unsigned i = 0u; i < 150u; ++i) custom_stage_effects_begin(s, 0u);
+        CHECK(count_calls(0x0010ce00u) == 0u && strchr(carried, 'p') != NULL);
+    }
+    CHECK(strcmp(carried, "p") == 0 || strcmp(carried, "tp") == 0 || strcmp(carried, "thp") == 0 || strcmp(carried, "tph") == 0);
+
+    write_bundle("{\"traffic\": {\"vehicles\": [{\"models\": [3]}], \"chances\": [1], \"swerve\": {\"every\": 5, \"frames\": 40,"
+        " \"advance\": 30}, \"lanes\": [[{\"frames\": 50, \"from\": [0, 0, 0], \"to\": [0, 0, 9], \"swerve\": [1, 40, 7]}]]}}");
+    CHECK(load(stages) == 0u); /* no such lane */
+
     write_bundle("{\"traffic\": {\"vehicles\": [{\"models\": [3]}], \"chances\": [1]}}"); /* no lanes */
     CHECK(load(stages) == 0u);
 }
