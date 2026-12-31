@@ -87,6 +87,13 @@ class TestDoa4Collision(unittest.TestCase):
         self.assertAlmostEqual(height, 0.0, delta=0.05)
         self.assertEqual(_cell(data, row, 9.0, 2.0)[0], collision.OUTSIDE)
 
+    def test_beside_a_slope_the_floor_goes_up_to_the_ground_that_is_seen(self) -> None:
+        level = _level(0, downhill=(-1.0, 0.0), allow_fall=True)
+        bank, roof = ([(3.0, y, 3.9), (5.0, y, 3.9), (4.0, y, 5.5)] for y in (1.0, 4.0))
+        data, row = collision.build_level(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), level, [bank, roof])
+        for z, height in ((3.75, 0.5), (4.25, 0.75), (4.5, 1.0), (5.0, 1.0), (-0.5, 0.5)):
+            self.assertAlmostEqual(_cell(data, row, 4.0, z)[1], height, delta=0.01)
+
     def test_areas_share_a_level(self) -> None:
         level = _level(0, next=({"to": 4},))
         data, rows = collision.build_collision(_dat(_FLOOR, _TRIANGLES, _CORNERS, []), (level, level))

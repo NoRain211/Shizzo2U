@@ -133,6 +133,11 @@ class TestConvertDoa4Stage(unittest.TestCase):
         for piece in pieces:
             self.assertLess(max(max(t) for t in piece["triangles"]), len(piece["vertices"]))
 
+    def test_the_tops_of_low_things_hide_with_their_sides(self) -> None:
+        for y, floor in ((0.0, True), (0.25, True), (0.4, False)):
+            self.assertEqual(conv._is_floor((0, y, 0), (1, y, 0), (0, y, 1)), floor)
+        self.assertFalse(conv._is_floor((0, 0, 0), (1, 0, 0), (0, 0.2, 0)))
+
     def test_a_room_in_one_object_is_cut_into_walls(self) -> None:
         # Kyoto Room's arena, x -2..3, z -3.5..2.5: one strip is the floor, then the west wall, then the east one.
         points = [(-2, 0, -3), (-2, 0, 2), (3, 0, -3), (3, 0, 2), (-2, 3, -3), (-2, 3, 2), (3, 3, -3), (3, 3, 2)]
@@ -435,6 +440,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertLessEqual(max(len(book["frames"]) for book in books), 64)
         self.assertEqual((books[0]["period"], books[0]["frames"]), (40, (movers[0x124][0], movers[0x123][0])))
         self.assertEqual(books[0]["instances"][0]["pos"], [-4.4, -0.1, 0.0])
+        for car, picture in ((0, 0x15A), (2, 0x181)):  # the writing on the doors
+            self.assertIn(movers[picture][0], stage["effects"]["traffic"]["vehicles"][car]["models"])
         self.assertNotIn("scene", books[0])
         self.assertNotIn("mirror", books[0])
         self.assertEqual({b["frames"][0] for b in books if b.get("mirror") is False},
@@ -649,7 +656,7 @@ class TestConvertDoa4Stage(unittest.TestCase):
             self.assertEqual(sorted(model["model_index"] for model in m["models"]), [0, *still])
             effects = m["effects"]
             pieces = effects["fade"]["pieces"]
-            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes) + len(breakables) + 2 * (code == "MK"))
+            self.assertEqual(len(pieces), sum(1 for group in groups if group.volumes or group.palms) + len(breakables) + 2 * (code == "MK"))
             faded = {piece["model_index"] for piece in pieces}
             for book in effects["flipbooks"]:
                 self.assertLessEqual({i["fade_model"] for i in book["instances"] if "fade_model" in i}, faded)

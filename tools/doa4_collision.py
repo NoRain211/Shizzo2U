@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import struct
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 CELL = 0.25
 POLES = 0x100  # past DOA4's own wall ids
@@ -19,7 +19,10 @@ WALL_TYPES = {0x10: 0x10, 0x1C: 0x10, 0x12: 0x12, 0x17: 0x12, 0x1A: 0x12, 0x1F: 
 # DOA4's wall groups: a set bit is an open one. 1 and 11 are open when the fight starts; a broken stall opens its own.
 AT_START, ALL_OPEN = 0x401, 0xFFF
 
+BANK = 2.0  # what is seen higher than this over a slope is not its ground
+
 Point = Tuple[float, float]
+Triangle = Sequence[Tuple[float, float, float]]
 
 
 class Level(NamedTuple):
@@ -131,24 +134,28 @@ def _cells(low: float, high: float, origin: float, count: int) -> range:
     return range(max(math.ceil((low - origin) / CELL - 1e-5), 0), min(math.floor((high - origin) / CELL + 1e-5) + 1, count))
 
 
+def _heights(triangle: Triangle, box, width: int, height: int) -> Iterator[Tuple[Tuple[int, int], float]]:
+    """A triangle's height at each grid point under or over it."""
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = triangle
+    d = (bx - ax) * (cz - az) - (cx - ax) * (bz - az)
+    if abs(d) < 1e-7:
+        return
+    for i in _cells(min(ax, bx, cx), max(ax, bx, cx), box[0], width):
+        x = box[0] + i * CELL - ax
+        for j in _cells(min(az, bz, cz), max(az, bz, cz), box[2], height):
+            z = box[2] + j * CELL - az
+            u, v = (x * (cz - az) - (cx - ax) * z) / d, ((bx - ax) * z - x * (bz - az)) / d
+            if min(u, v) >= -1e-6 and u + v <= 1 + 1e-6:
+                yield (i, j), ay + u * (by - ay) + v * (cy - ay)
+
+
 def _floor(chunk: _Chunk, box, width: int, height: int) -> Dict[Tuple[int, int], Tuple[float, int]]:
     """The highest floor over each grid point, and its tag."""
     floor: Dict[Tuple[int, int], Tuple[float, int]] = {}
     for *corners, tag in chunk.triangles:
-        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = (chunk.vertices[i] for i in corners)
-        d = (bx - ax) * (cz - az) - (cx - ax) * (bz - az)
-        if abs(d) < 1e-7:
-            continue
-        for i in _cells(min(ax, bx, cx), max(ax, bx, cx), box[0], width):
-            x = box[0] + i * CELL - ax
-            for j in _cells(min(az, bz, cz), max(az, bz, cz), box[2], height):
-                z = box[2] + j * CELL - az
-                u, v = (x * (cz - az) - (cx - ax) * z) / d, ((bx - ax) * z - x * (bz - az)) / d
-                if min(u, v) < -1e-6 or u + v > 1 + 1e-6:
-                    continue
-                y = ay + u * (by - ay) + v * (cy - ay)
-                if (i, j) not in floor or y > floor[i, j][0]:
-                    floor[i, j] = y, tag >> 8
+        for at, y in _heights(tuple(chunk.vertices[i] for i in corners), box, width, height):
+            if at not in floor or y > floor[at][0]:
+                floor[at] = y, tag >> 8
     return floor
 
 
@@ -201,21 +208,40 @@ def _spread(heights: Dict[Tuple[int, int], float], width: int, height: int) -> N
         edge = list(ring)
 
 
-def _widen(floor: Dict[Tuple[int, int], Tuple[float, int]], width: int, height: int, downhill: Point) -> None:
+def _widen(floor: Dict[Tuple[int, int], Tuple[float, int]], width: int, height: int, level: Level,
+           ground: Sequence[Triangle]) -> None:
     """Carry a slope's floor sideways and past its end, so that a body that leaves it still tumbles down to where the
-    fall goes on."""
+    fall goes on. Where the ground that is seen there is up to BANK higher the floor goes up to it, one meter up for
+    each one out, or the body would sink in."""
+    downhill = level.downhill
+    seen: Dict[Tuple[int, int], List[float]] = {}
+    for triangle in ground:
+        for at, y in _heights(triangle, level.box, width, height):
+            seen.setdefault(at, []).append(y)
+
+    def across(i: int, j: int) -> float:
+        return i * downhill[1] - j * downhill[0]
+
     def row(i: int, j: int) -> int:
         return round(i * downhill[0] + j * downhill[1])
 
     rows: Dict[int, List[Tuple[float, int]]] = {}
+    sides: Dict[int, List[float]] = {}
     for at, cell in floor.items():
         rows.setdefault(row(*at), []).append(cell)
+        sides.setdefault(row(*at), []).append(across(*at))
     last = max(rows)
     for i in range(width):
         for j in range(height):
-            if (i, j) not in floor and (cells := rows.get(min(row(i, j), last))):
+            here = min(row(i, j), last)
+            if (i, j) not in floor and (cells := rows.get(here)):
                 tags = [tag for _, tag in cells]
-                floor[i, j] = sum(y for y, _ in cells) / len(cells), max(set(tags), key=tags.count)
+                y, tag = sum(y for y, _ in cells) / len(cells), max(set(tags), key=tags.count)
+                if tag not in (level.zones or {}):
+                    s, edges = across(i, j), sides[here]
+                    out = CELL * max(min(edges) - s, s - max(edges), 0.0)
+                    y = max([y] + [min(top, y + out) for top in seen.get((i, j), ()) if top < y + BANK])
+                floor[i, j] = y, tag
 
 
 def _touches(wall: _Wall, play: set, min_x: float, min_z: float) -> bool:
@@ -228,7 +254,7 @@ def _touches(wall: _Wall, play: set, min_x: float, min_z: float) -> bool:
     return False
 
 
-def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
+def build_level(dat: bytes, level: Level, ground: Sequence[Triangle] = ()) -> Tuple[bytes, Dict[str, object]]:
     """One sub-area of collision.bin and the numbers stage.json gives with it, and "wall_runs": where the walls of each of
     DOA4's ids are, as (first, count)."""
     chunk, box = _read_chunk(dat, level), level.box
@@ -254,7 +280,7 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
     floor = {(i - i0, j - j0): floor[i, j] for i, j in play}
     heights = {at: y for at, (y, _) in floor.items()}
     if level.downhill:
-        _widen(floor, width, height, level.downhill)
+        _widen(floor, width, height, level, ground)
         heights = {at: y for at, (y, _) in floor.items()}
     heights = {at: y + level.lift for at, y in heights.items()}
     base_y = math.floor(min(heights.values()) * 4) / 4
@@ -295,10 +321,12 @@ def build_level(dat: bytes, level: Level) -> Tuple[bytes, Dict[str, object]]:
     }
 
 
-def build_collision(dat: bytes, areas: Sequence[Level]) -> Tuple[bytes, List[Dict[str, object]]]:
-    """collision.bin and stage.json's "areas". Areas that are the same level share its data."""
+def build_collision(dat: bytes, areas: Sequence[Level],
+                    ground: Sequence[Triangle] = ()) -> Tuple[bytes, List[Dict[str, object]]]:
+    """collision.bin and stage.json's "areas". Areas that are the same level share its data. ground is what is drawn and
+    lies flat, for the sides of a slope."""
     levels = list(dict.fromkeys(level.chunk for level in areas))
-    built = [build_level(dat, next(level for level in areas if level.chunk == chunk)) for chunk in levels]
+    built = [build_level(dat, next(level for level in areas if level.chunk == chunk), ground) for chunk in levels]
     table, parts = [], b""
     head = 4 * _whole_row(len(levels))
     for data, _ in built:

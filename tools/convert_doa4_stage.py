@@ -1319,6 +1319,12 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
             if sea and obj_idx in sea.under:
                 under_sea[obj_idx] = [[vb, ib, [p._replace(under_floor=True) for p in parts], *rest] for vb, ib, parts, *rest in own]
                 continue
+            if stage_code == "MK" and obj_idx == _FAR_BEACH:
+                movers[_FAR_LEAVES], own = ([
+                    [*_used_vertices(vb, ib, _VERTEX_STRIDE[binding]), parts, bounds, binding]
+                    for vb, all_ib, all_parts, bounds, binding in own
+                    for ib, parts in [_only_parts(all_ib, [p for p in all_parts if (p.diffuse == _LEAVES) == leaves])] if parts
+                ] for leaves in (True, False))
             candidates.extend(own)
             if stage_code == "TS2" and obj_idx == 125:
                 movers[obj_idx] = [list(cand) for cand in own]
@@ -1572,6 +1578,8 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         "xpr0_total_size": total_size,
         "shapes": [{struct.unpack_from("<3f", cand[0], i * _VERTEX_STRIDE[cand[4]])
                     for i in set(struct.unpack(f"<{len(cand[1]) // 2}H", cand[1]))} for cand in candidates],
+        "ground": _ground(candidates, mover_models) if any(
+            level.downhill for level in doa4_collision.AREAS.get(stage_code, ())) else (),
         "movers": mover_models,
         "dust_model": dust_model,
         "spectators": spectator_books,
@@ -1579,6 +1587,25 @@ def convert_xpr2_to_doa2u_xpr0(tp_buf: bytes, *, stage_code: str = "", dat_buf: 
         "actors": _actors(stage_code, mover_models, trees, dat_buf) if stage_code in ACTORS else None,
     }
     return bytes(out), stats
+
+
+def _ground(candidates, movers: Dict[int, List[int]]) -> List[Tuple[Tuple[float, float, float], ...]]:
+    """The triangles drawn in place that one can lie on."""
+    moving = {model for models in movers.values() for model in models}
+    found = []
+    for index, (vb, ib, parts, _, binding) in enumerate(candidates):
+        if index in moving:
+            continue
+        points = [struct.unpack_from("<3f", vb, at) for at in range(0, len(vb), _VERTEX_STRIDE[binding])]
+        indices = struct.unpack(f"<{len(ib) // 2}H", ib)
+        for part in parts:
+            for i in range(part.start, part.start + part.count):
+                a, b, c = (points[n] for n in indices[i : i + 3])
+                u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
+                normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+                if abs(normal[1]) > 0.7 * math.hypot(*normal):
+                    found.append((a, b, c))
+    return found
 
 
 def _sun(pitch: int, yaw: int, color: Tuple[float, float, float]) -> Dict[str, object]:
@@ -1895,7 +1922,7 @@ def _write_external_thumbnail(src_path: Path, dst_path: Path, widescreen: bool) 
 
 # The Casino's cars by the objects each one draws, with the glass last, and what drives them.
 CAR_WHEEL = 0x184
-CARS = ((0x158, 0x159, 0x110), (0x15E, 0x110), (0x17E, 0x180, 0x17F), (0x166, 0x168, 0x167))
+CARS = ((0x158, 0x159, 0x15A, 0x110), (0x15E, 0x110), (0x17E, 0x180, 0x181, 0x17F), (0x166, 0x168, 0x167))
 CAR_OBJECTS = {"CP": {CAR_WHEEL}.union(*CARS)}
 
 # Objects DOA4 draws in turn (the Casino's are at 0x825b3968 and 0x825a5430): updates a loop takes, the
@@ -2163,6 +2190,7 @@ class _FadeGroup(NamedTuple):
     objects: Tuple[int, ...] = ()
     placed: Tuple[Tuple[int, Tuple[float, ...]], ...] = ()
     sway: Optional[Tuple[Tuple[float, float, float], int]] = None  # degrees, and updates; it hangs from the first placed one
+    palms: Tuple[Tuple[float, ...], ...] = ()  # those in it, whose leaves hide it too
 
 
 # The street's ropes of little flags (0x82633508): the object, its place and its turn. The points they hang through are
@@ -2215,6 +2243,8 @@ _MK2_PALMS = (
     (22.573, -17.056, -26.425, -0.1005, -0.6371, 0.0003), (10.324, -16.76, -26.441, 0.9415, -1.7436, -0.9586),
     (-0.15, -16.668, -26.88, -0.0945, 1.0425, -0.0456), (-9.55, -16.967, -27.961, -0.1044, -0.6122, 0.1017),
 )
+# The beach as the street shows it is one object. Its palms' leaves have a texture of their own.
+_FAR_BEACH, _LEAVES, _FAR_LEAVES = 263, 381, -900
 _PALM_SWAY = ((1.8, 0.0, 3.0), 1024)
 
 
@@ -2307,6 +2337,7 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((27, 0, 28), (349,)),
         _FadeGroup((45, 1), (108, 125)),
         _FadeGroup((), (), tuple(_put(obj, x, y, z, 0.0, yaw) for obj, x, y, z, yaw in _ROPES)),
+        _FadeGroup((), (_FAR_LEAVES,), palms=_MK2_PALMS),
     ),
     "MK2": (
         _FadeGroup((0,), (), (_put(20, 0.997, -17.177, -31.393, 0.1426, -2.9514, -0.0201),)),
@@ -2318,7 +2349,7 @@ FADE_GROUPS: Dict[str, Tuple[_FadeGroup, ...]] = {
         _FadeGroup((7,), (13, 113, 115, 116, 131)),
         _FadeGroup((8,), (103, 112, 114)),
         _FadeGroup((9,), (111,)),
-        *(_FadeGroup((10 + i,), (), _palm(139, _MK2_FRONDS, *palm), _PALM_SWAY) for i, palm in enumerate(_MK2_PALMS)),
+        *(_FadeGroup((10 + i,), (), _palm(139, _MK2_FRONDS, *palm), _PALM_SWAY, (palm,)) for i, palm in enumerate(_MK2_PALMS)),
         _FadeGroup((14,), (124,)),
         _FadeGroup((15,), (125, 126)),
         _FadeGroup((16,), (104, 107, 127)),
@@ -3085,10 +3116,19 @@ def _in_reach(points, outline) -> bool:
 
 
 def _is_floor(a, b, c) -> bool:
-    """Whether a triangle lies low and flat."""
+    """Whether a triangle lies flat at the floor's height. The top of a rail or a tub goes with its sides."""
     u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
     normal = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-    return max(a[1], b[1], c[1]) < 0.6 and abs(normal[1]) > 0.7 * math.hypot(*normal)
+    return max(a[1], b[1], c[1]) < 0.3 and abs(normal[1]) > 0.7 * math.hypot(*normal)
+
+
+def _only_parts(ib: bytes, parts: Sequence[_Submesh]) -> Tuple[bytes, List[_Submesh]]:
+    """The indices of some of an object's parts, and those parts on them."""
+    out, kept = b"", []
+    for part in parts:
+        kept.append(part._replace(start=len(out) // 2))
+        out += ib[part.start * 2 : (part.start + part.count + 2) * 2]
+    return out, kept
 
 
 def _split_under_floor(candidates: List[List[object]]) -> List[List[object]]:
@@ -3234,14 +3274,16 @@ def _fade_volumes(dat: bytes, code: str) -> List[Tuple[List[Tuple[float, ...]], 
 
 def _group_fades(code: str, movers: Dict[int, List[int]], volumes) -> Dict[str, object]:
     pieces = []
-    groups = [(group.volumes, movers[_FADE_GROUP_MODELS - i]) for i, group in enumerate(FADE_GROUPS[code])]
-    groups += [((item.volume,), movers[_BREAKABLE_MODELS - 2 * i][:1]) for i, item in enumerate(BREAKABLES.get(code, ()))]
-    groups += [((group.volume,), movers[_LOOSE_MODELS - group.cart][:1]) for group in BALLOONS.get(code, ()) if group.cart is not None]
-    for numbers, models in groups:
+    # DOA4's volumes of the palms are their trunks. DOA2U's fall camera comes down through the leaves.
+    groups = [([volumes[k] for k in group.volumes] + [_box(((x - 5, y + 4.2, z - 5.5), (x + 5, y + 10.5, z + 5.5)))
+                                                      for x, y, z, *_ in group.palms], movers[_FADE_GROUP_MODELS - i])
+              for i, group in enumerate(FADE_GROUPS[code])]
+    groups += [([volumes[item.volume]], movers[_BREAKABLE_MODELS - 2 * i][:1]) for i, item in enumerate(BREAKABLES.get(code, ()))]
+    groups += [([volumes[group.volume]], movers[_LOOSE_MODELS - group.cart][:1]) for group in BALLOONS.get(code, ()) if group.cart is not None]
+    for solids, models in groups:
         vertices: List[Tuple[float, ...]] = []
         triangles: List[Tuple[int, ...]] = []
-        for volume in numbers:
-            corners, faces = volumes[volume]
+        for corners, faces in solids:
             triangles += [tuple(k + len(vertices) for k in face) for face in faces]
             vertices += corners
         if not vertices:
@@ -3351,6 +3393,14 @@ def _split_walls(candidates: List[List[object]], outline) -> List[List[object]]:
     return kept
 
 
+def _box(points) -> Tuple[List[Tuple[float, ...]], List[Tuple[int, ...]]]:
+    """The vertices and triangles of the box around the points."""
+    xs, ys, zs = ((min(axis), max(axis)) for axis in zip(*points))
+    return [(x, y, z) for x in xs for y in ys for z in zs], [
+        (0, 1, 2), (1, 3, 2), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4),
+        (2, 3, 6), (3, 7, 6), (0, 2, 4), (2, 6, 4), (1, 3, 5), (3, 7, 5)]
+
+
 def _fade_effects(shapes, outline, moving=frozenset(), walls=()) -> Dict[str, object]:
     """Hide what stands between the camera and a fighter, for a stage with walls near its arena.
 
@@ -3380,13 +3430,15 @@ def _fade_effects(shapes, outline, moving=frozenset(), walls=()) -> Dict[str, ob
         if not vertices:
             if max(x1 - x0, z1 - z0) > 3:
                 continue
-            vertices = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
-            triangles = [(0, 1, 2), (1, 3, 2), (4, 5, 6), (5, 7, 6), (0, 1, 4), (1, 5, 4),
-                         (2, 3, 6), (3, 7, 6), (0, 2, 4), (2, 6, 4), (1, 3, 5), (3, 7, 5)]
+            vertices, triangles = _box(points)
         center = [(min(axis) + max(axis)) / 2 for axis in zip(*vertices)]
         pieces.append({"model_index": index, "sphere": [*center, max(math.dist(center, v) for v in vertices)],
                        "vertices": vertices, "triangles": triangles})
     return {"fade": {"reach": 0.0, "rate": 0.1, "pieces": pieces}}
+
+
+# A replay's camera can stand right behind a spectator, whose back would fill the picture.
+_SPECTATOR_CLEAR = 3.5
 
 
 def _spectator_flipbooks(spectators, shapes, pieces, origin, outline) -> List[Dict[str, object]]:
@@ -3422,6 +3474,8 @@ def _spectator_flipbooks(spectators, shapes, pieces, origin, outline) -> List[Di
         book: Dict[str, object] = {"frames": frames, "period": period, "instances": insts}
         if spinning:
             book["spin"] = list(spin)
+        else:
+            book["clear"] = _SPECTATOR_CLEAR
         if not spec["mirror"]:
             book["mirror"] = False
         books.append(book)
@@ -3592,7 +3646,7 @@ def convert_iso_stage(
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "stage.xpr").write_bytes(xpr)
     levels = doa4_collision.AREAS.get(code)
-    collision, areas = doa4_collision.build_collision(dat_buf, levels) if levels else (build_heightmap(code), None)
+    collision, areas = doa4_collision.build_collision(dat_buf, levels, stats["ground"]) if levels else (build_heightmap(code), None)
     (out_dir / "collision.bin").write_bytes(collision)
 
     t4_name: Optional[str] = None
