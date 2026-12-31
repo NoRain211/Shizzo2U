@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "custom_stage_effects.h"
+#include "custom_stage_sounds.h"
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
 #include "live_session.h"
@@ -54,10 +55,12 @@ enum {
     SIDE_DAMAGE = 0x26u,            /* u16: taken off the life by fighter_life_apply_pending (0x119420) */
     SIDE_COMBO_DAMAGE = 0x2au,      /* u16 */
     SIDE_MOVE = 0x32u,              /* u16: g_fighter_move_id */
+    SIDE_NEXT_MOVE = 0x34u,         /* u16: what the player asked for; 0xffff: nothing */
     SIDE_CLASS = 0x37u,             /* u8: g_fighter_motion_class (frame_data.c names them) */
     SIDE_AIRBORNE = 0x3au,          /* u8: g_fighter_airborne */
     SIDE_EVENT = 0x3du,             /* u8: 1 in the live frames of a strike or a hold */
     SIDE_REACTION_KIND = 0x49u,     /* u8: 0 hit from the front, 1 from the back */
+    SIDE_JUMP = 0x46u,              /* u8: 1 rising, 2 falling, 3 landed; then u8 kind and u8 way (0x69e560) */
     SIDE_FLIGHT = 0x4au,            /* u8: 1 to launch, 2 rising, 3 falling, 4 landed */
     SIDE_FALL_FLAG = 0x54u,         /* u8: 1 while falling to another stage area (0x87ae84) */
     /* A launched fighter's flight, a float a side (0xf5f10 / 0xf6a20 move by it). */
@@ -90,14 +93,15 @@ enum {
     KO_KIND = 0x00877cb4u,          /* u8, and 0x87ae07: how a hazard ends a round (0x107170) */
     KO_CAUSE = 0x0087ae07u,
     GROUND_BIND = 0x00144f70u,      /* void (void): rebinds collision for the active stage area */
+    STANCE = 0x0087d248u,           /* s8 a side: 1, or -1 when its motions are mirrored */
     REACTION_START = 0x0010ce00u,   /* cdecl (move, side) */
+    MOVE_START = 0x0010cce0u,       /* cdecl (move, side, 0), fighter_move_start: one of the fighter's own moves */
     SOUND_PLAY = 0x000fe450u,       /* cdecl (sound, 0), game_sfx_play_ex */
     ATAN2_U16 = 0x002836c0u,        /* cdecl (y, x) */
-    /* Moves of the shared reactions, whose records begin at 0x6afbe0 with move 0x1e. Hit from the front;
-       from the back is the next one. */
-    VEHICLE_MOVE_LAUNCH = 0x194u,
-    VEHICLE_MOVE_GLANCE = 0x192u,
-    VEHICLE_MOVE_RECOIL = 0x27cu,   /* a guard's stagger; has no other for the back */
+    /* Moves of the shared reactions, whose records begin at 0x6afbe0 with move 0x1e. */
+    VEHICLE_MOVE_LAUNCH = 0x194u,   /* hit from the front; the next one from the back */
+    VEHICLE_MOVE_GLANCE = 0x4au,    /* a stagger 0.8 m back and aside, to +x and then -x; from the back the next two */
+    VEHICLE_MOVE_RECOIL = 0x30u,    /* every fighter's own jump on the spot: 1.5 m up, 45 updates */
     VEHICLE_SOUND_CRASH = 0x5014u,  /* the shared stage bank's heavy crash (0x268cce) */
     VEHICLE_SOUND_BLOW = 0x0096u,   /* a heavy blow (0x268ce3) */
     /* The effects' own part of the work buffer. */
@@ -128,13 +132,18 @@ typedef struct EffectState {
 typedef struct TrafficCar {
     uint8_t active, lane, segment, pad;
     uint32_t frame, age; /* updates in the segment, and since it came */
+    uint32_t heard;      /* CAR_*: what it plays once */
 } TrafficCar;
+enum { CAR_PASSES = 1u };
 
 typedef struct TrafficState {
     uint32_t magic, stage_id, rng;
     uint32_t since; /* updates since the last vehicle came */
-    uint8_t fighting, struck[2], pad; /* struck: how a vehicle hit a side that still reacts to it */
+    uint8_t fighting, struck[2]; /* how a vehicle hit a side that still reacts to it */
+    uint8_t pad;
     TrafficCar cars[CUSTOM_VEHICLE_MAX];
+    int32_t life[2];             /* a struck side's, less the damage still to come off it */
+    float leap[2][2];            /* x and z in metres an update of a side's leap out of a vehicle's way */
 } TrafficState;
 
 typedef struct RainState {
@@ -785,7 +794,7 @@ static bool is_thrower(uint8_t motion) { return motion == 4u || motion == 6u; }
 static bool is_reaction(uint8_t motion) { return (motion >= 7u && motion <= 9u) || motion == 15u; }
 
 /* DOA4 0x824eb6b0, 0x82500190 and 0x824eb778: of two joined in a throw or a hold, both are hit when one is.
-   The one who holds only recoils, as does a fighter in the live frames of a hold. */
+   The one who holds only leaps aside, as does a fighter in the live frames of a hold. */
 void custom_effects_vehicle_hits(const CustomVehicleVictim victims[2], CustomVehicleHit hits[2])
 {
     const bool joined = (is_thrown(victims[0].motion) && is_thrower(victims[1].motion)) ||
@@ -794,7 +803,8 @@ void custom_effects_vehicle_hits(const CustomVehicleVictim victims[2], CustomVeh
     for (unsigned i = 0u; i < 2u; ++i) {
         const CustomVehicleVictim *f = &victims[i];
         hits[i] = CUSTOM_VEHICLE_MISS;
-        if (f->life == 0u || (f->struck != CUSTOM_VEHICLE_MISS && is_reaction(f->motion))) continue;
+        if (f->life == 0u || f->struck == CUSTOM_VEHICLE_RECOIL ||
+            (f->struck != CUSTOM_VEHICLE_MISS && is_reaction(f->motion))) continue;
         if (joined) {
             if (touched) hits[i] = is_thrower(f->motion) ? CUSTOM_VEHICLE_RECOIL : CUSTOM_VEHICLE_LAUNCH;
         } else if (f->contact == CUSTOM_VEHICLE_APART ||
@@ -843,6 +853,12 @@ static void vehicle_hit_no_more(uint32_t side)
     *recomp_memory(HIT_KIND_DAMAGE + side, 1u) = 0u;
 }
 
+static int32_t life_left(uint32_t side)
+{
+    const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
+    return (int32_t)guest_u16(state + SIDE_LIFE) - (int32_t)guest_u16(state + SIDE_DAMAGE);
+}
+
 static void take_damage(uint32_t side, uint32_t damage)
 {
     const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
@@ -856,20 +872,11 @@ static void take_damage(uint32_t side, uint32_t damage)
 }
 
 /* Starts the reaction as the game's own hit from the stage does (0x10eab0), damages as
-   fighter_hit_frame_process (0x107170) does, and throws the fighter with the vehicle's speed. */
-static void vehicle_hit(uint32_t side, CustomVehicleHit hit, uint32_t damage, const float at[3], const float turn[9], float speed)
+   fighter_hit_frame_process (0x107170) does, and gives the fighter the way of DOA4's motions. */
+static void vehicle_hit(TrafficState *st, uint32_t side, CustomVehicleHit hit, uint32_t damage, unsigned carrier,
+    const float at[3], const float turn[9])
 {
-    /* shortcut: chosen by eye for DOA2U's flight (0xf5f10): DOA4 moves the fighter by the motions 0x43e5, 0x40da
-       and 0x40dc themselves. Along the vehicle in vehicle speeds, then aside and up in metres an update. */
-    static const struct { uint16_t move; float along, aside, up, lift; } THROWS[] = {
-        [CUSTOM_VEHICLE_RECOIL] = {VEHICLE_MOVE_RECOIL, 0.0f, 0.0f, 0.0f, 0.0f},
-        [CUSTOM_VEHICLE_GLANCE] = {VEHICLE_MOVE_GLANCE, 0.45f, 0.14f, 0.09f, 0.0f},
-        [CUSTOM_VEHICLE_LAUNCH] = {VEHICLE_MOVE_LAUNCH, 1.1f, 0.02f, 0.155f, 0.15f},
-    };
     const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
-    const float out = vehicle_side(side, at, turn) < 0.0f ? -1.0f : 1.0f;
-    const float along = THROWS[hit].along * speed, aside = THROWS[hit].aside * out;
-    const float x = turn[6] * along + turn[0] * aside, z = turn[8] * along + turn[2] * aside;
     /* A fighter's yaw is atan2(-z, x) of where it faces. One who faces along the vehicle's way is hit in the back. */
     const float way[2] = {-turn[8], turn[6]};
     uint32_t facing[2];
@@ -878,30 +885,59 @@ static void vehicle_hit(uint32_t side, CustomVehicleHit hit, uint32_t damage, co
     uint32_t yaw = recomp_runtime.registers.eax & 0xffffu;
     const uint32_t back = ((*recomp_memory_u32(state + SIDE_YAW) - yaw + 0x4000u) & 0xffffu) < 0x8000u;
     if (!back) yaw ^= 0x8000u;
+    const bool left = vehicle_side(side, at, turn) < 0.0f;
 
+    if (hit == CUSTOM_VEHICLE_RECOIL) {
+        const uint32_t start[3] = {VEHICLE_MOVE_RECOIL, side, 0u};
+        const float aside = (left ? -1.6f : 1.6f) / 45.0f;
+        kernel_call_guest(MOVE_START, start, 3u);
+        memcpy(recomp_memory(state + SIDE_JUMP, 3u), "\0\0\1", 3u); /* as 0x113550 does before every jump */
+        st->leap[side][0] = turn[0] * aside;
+        st->leap[side][1] = turn[2] * aside;
+        return;
+    }
     *recomp_memory(state + SIDE_REACTION_KIND, 1u) = (uint8_t)back;
-    const uint32_t start[2] = {THROWS[hit].move + (hit != CUSTOM_VEHICLE_RECOIL ? back : 0u), side};
+    /* Its own +x is the vehicle's when both face the same way, unless it stands mirrored. */
+    const uint32_t minus = (left == (back != 0u)) != (*recomp_memory(STANCE + side, 1u) == 0xffu);
+    const uint32_t start[2] = {hit == CUSTOM_VEHICLE_LAUNCH ? VEHICLE_MOVE_LAUNCH + back
+        : VEHICLE_MOVE_GLANCE + 2u * back + minus, side};
     kernel_call_guest(REACTION_START, start, 2u);
     for (unsigned copy = 0u; copy < 3u; ++copy) *recomp_memory_u32(state + SIDE_YAW + copy * 4u) = yaw;
-    const uint32_t sound[2] = {hit == CUSTOM_VEHICLE_LAUNCH ? VEHICLE_SOUND_CRASH : VEHICLE_SOUND_BLOW, 0u};
-    kernel_call_guest(SOUND_PLAY, sound, 2u);
+    if (!custom_stage_sounds_carry(hit == CUSTOM_VEHICLE_LAUNCH ? "car_hit" : "car_graze", carrier, at, false)) {
+        const uint32_t sound[2] = {hit == CUSTOM_VEHICLE_LAUNCH ? VEHICLE_SOUND_CRASH : VEHICLE_SOUND_BLOW, 0u};
+        kernel_call_guest(SOUND_PLAY, sound, 2u);
+    }
     vehicle_hit_no_more(side);
-    if (hit == CUSTOM_VEHICLE_RECOIL) return;
+    take_damage(side, damage);
+    if (hit != CUSTOM_VEHICLE_LAUNCH) return;
 
-    /* In flight already, with the launch 0xf5ad0 would have set from the move's own table. */
+    /* In flight already, with the launch 0xf5ad0 would have set from the move's own table. DOA4's motion of 0x43e5
+       (0x2af in its comon.mot) goes up 5.3 m and lands after 75 updates where it began. */
     *recomp_memory(state + SIDE_FLIGHT, 1u) = 2u;
-    set_guest_float(state + SIDE_POSITION + 4u, guest_float(state + SIDE_POSITION + 4u) + THROWS[hit].lift);
-    set_guest_float(FLIGHT_X + side * 4u, x);
-    set_guest_float(FLIGHT_Y + side * 4u, THROWS[hit].up);
-    set_guest_float(FLIGHT_Z + side * 4u, z);
-    set_guest_float(FLIGHT_GRAVITY + side * 4u, 0.0085f);
-    set_guest_float(FLIGHT_GRAVITY_FALLING + side * 4u, 0.0095f);
-    set_guest_float(FLIGHT_DRAG + side * 4u, 0.93f);
+    set_guest_float(FLIGHT_X + side * 4u, 0.0f);
+    set_guest_float(FLIGHT_Y + side * 4u, 0.283f);
+    set_guest_float(FLIGHT_Z + side * 4u, 0.0f);
+    set_guest_float(FLIGHT_GRAVITY + side * 4u, 0.00754f);
+    set_guest_float(FLIGHT_GRAVITY_FALLING + side * 4u, 0.00754f);
+    set_guest_float(FLIGHT_DRAG + side * 4u, 1.0f);
     set_guest_float(FLIGHT_BRAKE_X + side * 4u, 0.0f);
     set_guest_float(FLIGHT_BRAKE_Z + side * 4u, 0.0f);
     memset(recomp_memory(FLIGHT_MOVED + side * 16u, 12u), 0, 12u);
+}
 
-    take_damage(side, damage);
+/* DOA4's move 0xd3, which each fighter has a motion of their own for: over the vehicle, 0.9 to 2.3 m up and about
+   1.6 m aside in 44 to 54 updates. DOA2U's jump is as long and high; it only has to go aside. Whether it is over. */
+static bool leap_update(const TrafficState *st, uint32_t side)
+{
+    const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
+    const uint8_t jump = *recomp_memory(state + SIDE_JUMP, 1u);
+    if (*recomp_memory(state + SIDE_CLASS, 1u) != 1u || jump == 3u) return true;
+    memset(recomp_memory(state + SIDE_NEXT_MOVE, 2u), 0xff, 2u);
+    if (jump != 0u) {
+        set_guest_float(FLIGHT_X + side * 4u, st->leap[side][0]);
+        set_guest_float(FLIGHT_Z + side * 4u, st->leap[side][1]);
+    }
+    return false;
 }
 
 void custom_stage_hurt(uint32_t side, uint32_t reaction, uint32_t damage)
@@ -999,7 +1035,7 @@ static void bounce_update(const CustomStage *s, EffectState *st)
     }
 }
 
-/* Whoever a vehicle struck without launching is moved out of its way, no faster than it drives. */
+/* Whoever a vehicle grazed is moved out of its way, no faster than it drives. */
 static void vehicle_push(uint32_t side, const CustomVehicleType *v, const float at[3], const float turn[9], float speed)
 {
     const uint32_t position = SIDE_STATE + side * SIDE_STRIDE + SIDE_POSITION;
@@ -1012,7 +1048,8 @@ static void vehicle_push(uint32_t side, const CustomVehicleType *v, const float 
     set_guest_float(position + 8u, z + turn[2] * move);
 }
 
-static void traffic_hit_fighters(TrafficState *st, const CustomVehicleType *v, const float at[3], const float turn[9], float speed)
+static void traffic_hit_fighters(TrafficState *st, const CustomVehicleType *v, unsigned carrier, const float at[3],
+    const float turn[9], float speed)
 {
     /* DOA4's bones (0x82bceb08): the skeletons number them alike. */
     static const uint8_t BONES[] = {0u, 11u, 7u, 13u, 5u, 2u};
@@ -1037,8 +1074,9 @@ static void traffic_hit_fighters(TrafficState *st, const CustomVehicleType *v, c
     custom_effects_vehicle_hits(victims, hits);
     for (uint32_t side = 0u; side < FIGHTER_COUNT; ++side) {
         if (hits[side] != CUSTOM_VEHICLE_MISS) {
-            vehicle_hit(side, hits[side], v->hit_damage, at, turn, speed);
+            vehicle_hit(st, side, hits[side], v->hit_damage, carrier, at, turn);
             st->struck[side] = (uint8_t)hits[side];
+            st->life[side] = life_left(side);
             if (getenv("RECOMP_STAGE_EFFECTS_TRACE") != NULL) {
                 const uint32_t position = SIDE_STATE + side * SIDE_STRIDE + SIDE_POSITION;
                 fprintf(stderr, "recomp stage vehicle: hit %u side %u contact %u class %u move %x life %u at %.2f %.2f %.2f,"
@@ -1048,7 +1086,7 @@ static void traffic_hit_fighters(TrafficState *st, const CustomVehicleType *v, c
                     turn[6], turn[8]);
             }
         }
-        if (st->struck[side] == CUSTOM_VEHICLE_RECOIL || st->struck[side] == CUSTOM_VEHICLE_GLANCE)
+        if (st->struck[side] == CUSTOM_VEHICLE_GLANCE)
             vehicle_push(side, v, at, turn, speed);
     }
 }
@@ -1066,6 +1104,31 @@ static float vehicle_place(const CustomTraffic *t, const TrafficCar *car, float 
     const float axes[9] = {cosine, 0.0f, -sine, 0.0f, 1.0f, 0.0f, sine, 0.0f, cosine};
     memcpy(turn, axes, sizeof axes);
     return length / (float)lane->frames;
+}
+
+/* Whether a fighter is before a vehicle, no farther than ahead, and beside its middle no farther than aside. */
+static bool fighter_before(const float at[3], const float turn[9], float ahead, float aside)
+{
+    for (uint32_t side = 0u; side < FIGHTER_COUNT; ++side) {
+        const uint32_t position = SIDE_STATE + side * SIDE_STRIDE + SIDE_POSITION;
+        const float x = guest_float(position) - at[0], z = guest_float(position + 8u) - at[2];
+        const float along = x * turn[6] + z * turn[8];
+        if (along > 0.0f && along < ahead && fabsf(x * turn[0] + z * turn[2]) < aside) return true;
+    }
+    return false;
+}
+
+/* DOA4 0x825a6f48 and 0x825a60f0. */
+static void traffic_sounds(const CustomVehicleType *v, TrafficCar *car, unsigned carrier,
+    const float at[3], const float turn[9])
+{
+    static const float NEAR_BY = 15.0f;
+    custom_stage_sounds_carry("car_engine", carrier, at, true);
+    if (v->siren) custom_stage_sounds_carry("car_siren", carrier, at, true);
+    if ((car->heard & CAR_PASSES) == 0u && fighter_before(at, turn, NEAR_BY, INFINITY)) {
+        car->heard |= CAR_PASSES;
+        custom_stage_sounds_carry("car_passing", carrier, at, false);
+    }
 }
 
 /* As the DOA4 Casino's 0x825a9c18: at once on an empty road, else at random. */
@@ -1135,17 +1198,24 @@ static void traffic_update(const CustomStage *s, uint32_t slot)
     }
     for (uint32_t side = 0u; st.fighting && side < FIGHTER_COUNT; ++side) {
         const uint32_t state = SIDE_STATE + side * SIDE_STRIDE;
-        const uint16_t move = guest_u16(state + SIDE_MOVE) & 0xfffeu;
-        if (!is_reaction(*recomp_memory(state + SIDE_CLASS, 1u))) st.struck[side] = 0u;
-        else if (st.struck[side] != 0u &&
-            (move == VEHICLE_MOVE_LAUNCH || move == VEHICLE_MOVE_GLANCE || move == VEHICLE_MOVE_RECOIL)) vehicle_hit_no_more(side);
+        const uint16_t move = guest_u16(state + SIDE_MOVE);
+        if (st.struck[side] == CUSTOM_VEHICLE_RECOIL) {
+            if (leap_update(&st, side)) st.struck[side] = 0u;
+        } else if (st.struck[side] != 0u) {
+            const bool own = (move & 0xfffeu) == VEHICLE_MOVE_LAUNCH || (move >= VEHICLE_MOVE_GLANCE && move < VEHICLE_MOVE_GLANCE + 4u);
+            if (own) vehicle_hit_no_more(side);
+            /* DOA4's next vehicle hits again after a blow of the opponent's, which gives the reaction another kind. */
+            if (!is_reaction(*recomp_memory(state + SIDE_CLASS, 1u)) || life_left(side) < st.life[side]) st.struck[side] = 0u;
+        }
     }
     traffic_step(t, &st, mode == TRAFFIC_DRIVE);
-    for (unsigned i = 0u; can_hit && i < t->vehicle_count; ++i) {
+    for (unsigned i = 0u; *recomp_memory(GAME_MODE_STATE, 1u) == 5u && i < t->vehicle_count; ++i) {
+        const CustomVehicleType *v = &t->types[t->vehicles[i]];
         if (!st.cars[i].active) continue;
         float at[3], turn[9];
         const float speed = vehicle_place(t, &st.cars[i], at, turn);
-        traffic_hit_fighters(&st, &t->types[t->vehicles[i]], at, turn, speed);
+        traffic_sounds(v, &st.cars[i], i + 1u, at, turn);
+        if (can_hit) traffic_hit_fighters(&st, v, i + 1u, at, turn, speed);
     }
     store_traffic(slot, &st);
 }
@@ -1168,7 +1238,10 @@ static void traffic_draw(const CustomStage *s, uint32_t slot, uint32_t table, ui
         /* The camera can stand on a lane. From inside a vehicle there is only black to see, and right beside one the
            near plane cuts its side open. */
         CustomVehicleType around = *v;
-        for (unsigned k = 0u; k < 3u; ++k) around.hit_low[k] -= VEHICLE_EYE_GAP, around.hit_high[k] += VEHICLE_EYE_GAP;
+        for (unsigned k = 0u; k < 3u; ++k) {
+            around.hit_low[k] = v->body_low[k] - VEHICLE_EYE_GAP;
+            around.hit_high[k] = v->body_high[k] + VEHICLE_EYE_GAP;
+        }
         if (custom_effects_vehicle_contact(&around, at, turn, eye, 1u) != CUSTOM_VEHICLE_APART) continue;
         draw_models_at(v->models, v->model_count, table, table_count, at, turn);
         for (unsigned w = 0u; w < v->wheel_count; ++w) {

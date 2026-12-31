@@ -1278,11 +1278,18 @@ static const char *parse_vehicle(Json *j, CustomTraffic *t)
         else if (strcmp(key, "wheel_spin") == 0) v->wheel_spin = (float)json_number(j);
         else if (strcmp(key, "hit_low") == 0) json_vec3(j, v->hit_low);
         else if (strcmp(key, "hit_high") == 0) json_vec3(j, v->hit_high);
+        else if (strcmp(key, "body_low") == 0) json_vec3(j, v->body_low);
+        else if (strcmp(key, "body_high") == 0) json_vec3(j, v->body_high);
+        else if (strcmp(key, "siren") == 0) v->siren = json_bool(j);
         else if (strcmp(key, "hit_direct") == 0) v->hit_direct = (float)json_number(j);
         else if (strcmp(key, "hit_damage") == 0) v->hit_damage = json_uint(j, 1000u);
         else json_skip(j, 0u);
     }
     if (v->model_count == 0u) return "a vehicle has no models";
+    if (v->body_high[2] <= v->body_low[2]) {
+        memcpy(v->body_low, v->hit_low, sizeof v->body_low);
+        memcpy(v->body_high, v->hit_high, sizeof v->body_high);
+    }
     if (t->vehicle_count + count > CUSTOM_VEHICLE_MAX) return "more than 32 vehicles";
     for (; count > 0u; --count) t->vehicles[t->vehicle_count++] = (uint8_t)t->type_count;
     ++t->type_count;

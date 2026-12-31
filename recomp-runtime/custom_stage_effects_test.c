@@ -28,6 +28,14 @@ static int failures;
 #define NEAR(a, b) (fabsf((float)(a) - (float)(b)) < 1e-4f)
 
 void custom_stage_sounds_play_named(const char *name, const float pos[3]) { (void)name; (void)pos; }
+static char carried[512]; /* the sounds of vehicles, one letter after "car_" each; a loop's once more each update */
+static bool has_sounds;
+bool custom_stage_sounds_carry(const char *name, unsigned carrier, const float pos[3], bool loop)
+{
+    (void)carrier; (void)pos;
+    if (!loop && strlen(carried) + 1u < sizeof carried) strncat(carried, name + 4, 1u);
+    return has_sounds;
+}
 
 RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
@@ -49,6 +57,7 @@ static Region regions[] = {
     {0x00877ef4u, 4u, NULL},      /* target z */
     {0x00879c00u, 4u, NULL},      /* near plane */
     {0x0087d228u, 4u, NULL},      /* half cos x */
+    {0x0087d248u, 2u, NULL},      /* stances */
     {0x008793f0u, 0x400u, NULL},  /* the fighters' 32 world bone positions */
     {0x00df44a0u, 0x160u, NULL},  /* stage light descriptors */
     {0x00ea6080u, 0x40u, NULL},   /* current matrix */
@@ -105,11 +114,11 @@ void recomp_dispatch_indirect_site(uint32_t guest_address, uint32_t saved_esp, c
         c->edx = recomp_runtime.registers.edx;
         c->arg = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
     }
-    if (guest_address == 0x0010ce00u) { /* the move and its motion class: 9, or 7 for a guard's stagger */
+    if (guest_address == 0x0010ce00u || guest_address == 0x0010cce0u) { /* the move and its class: a reaction, or a jump */
         const uint32_t move = *recomp_memory_u32(recomp_runtime.registers.esp + 4u);
         const uint32_t state = 0x0087ae30u + 0x94u * *recomp_memory_u32(recomp_runtime.registers.esp + 8u);
         memcpy(recomp_memory(state + 0x32u, 2u), &move, 2u);
-        *recomp_memory(state + 0x37u, 1u) = move == 0x27cu ? 7u : 9u;
+        *recomp_memory(state + 0x37u, 1u) = guest_address == 0x0010ce00u ? 9u : 1u;
     }
     if (guest_address == 0x00144f70u && rebind_ground_enabled) put_f32(0x00e0d690u + 8u, rebind_ground_base_y);
     if (guest_address == 0x002836c0u) recomp_runtime.registers.eax = 0xffff4000u;
@@ -601,6 +610,7 @@ static void test_vehicle_hits(void)
     /* A vehicle's own reaction is not hit again, one to a blow is. */
     CHECK(ALONE(.contact = FRONT, .motion = 9u, .struck = CUSTOM_VEHICLE_LAUNCH) == CUSTOM_VEHICLE_MISS);
     CHECK(ALONE(.contact = FRONT, .motion = 9u) == CUSTOM_VEHICLE_LAUNCH);
+    CHECK(ALONE(.contact = FRONT, .motion = 1u, .struck = CUSTOM_VEHICLE_RECOIL) == CUSTOM_VEHICLE_MISS);
 #undef ALONE
     const CustomVehicleVictim ko = {.contact = CUSTOM_VEHICLE_FRONT};
     CHECK(hit_of(ko, away, 0u) == CUSTOM_VEHICLE_MISS);
@@ -704,14 +714,14 @@ static void test_traffic(CustomStage *stages)
     custom_stage_effects_end(s, 0u, 0x00300000u, 64u);
     CHECK(count_calls(0x00288aa0u) == 0u && count_calls(0x0010ce00u) == 0u && get16(side0 + 0x26u) == 0u);
 
-    /* In it, one hit in the back of a fighter with a yaw of 0: the launch along the vehicle's way and faster
-       than its metre an update, the damage once, and the end of the round. Nothing need be drawn. */
+    /* In it, one hit in the back of a fighter with a yaw of 0: the launch straight up, the damage once, and the
+       end of the round. Nothing need be drawn. */
     drive(s, false);
     CHECK(count_calls(0x00288aa0u) == 0u);
     CHECK(count_calls(0x0010ce00u) == 1u && last_call(0x0010ce00u)->arg == 0x0195u);
     CHECK(last_call(0x000fe450u)->arg == 0x5014u);
     CHECK(*recomp_memory_u32(side0 + 0x14u) == 0x4000u && *recomp_memory(side0 + 0x49u, 1u) == 1u);
-    CHECK(*recomp_memory(side0 + 0x4au, 1u) == 2u && get_f32(0x008a9774u) > 1.0f && get_f32(0x008a98d0u) > 0.0f);
+    CHECK(*recomp_memory(side0 + 0x4au, 1u) == 2u && get_f32(0x008a9774u) == 0.0f && get_f32(0x008a98d0u) > 0.2f);
     CHECK(get16(side0 + 0x26u) == 30u && get16(side0 + 0x2au) == 30u && get16(0x008a61ccu + 20u) == 30u);
     CHECK(*recomp_memory(0x00df3a90u, 1u) == 5u && *recomp_memory(0x00df3de0u, 1u) == 0u);
     CHECK(get16(side1 + 0x26u) == 0u && *recomp_memory(side1 + 0x37u, 1u) == 0u);
@@ -955,13 +965,55 @@ static void test_traffic(CustomStage *stages)
     CHECK(last_call(0x0010ce00u)->arg == 0x0194u && *recomp_memory_u32(side0 + 0x14u) == 0xc000u);
     CHECK(*recomp_memory(side0 + 0x49u, 1u) == 0u && *recomp_memory(0x00877cb4u, 1u) == 0u);
 
-    /* The vehicle parts two in a throw: the thrower staggers out of its way unhurt. */
+    /* With the stage's own sounds the game's crash is not heard. */
+    has_sounds = true;
+    carried[0] = '\0';
+    stand(0u, 0.25f, 3.5f, 0u, 240u);
+    drive(s, false);
+    CHECK(count_calls(0x000fe450u) == 0u && strchr(carried, 'h') != NULL);
+    has_sounds = false;
+
+    /* A blow of the opponent's ends a vehicle's hold on its victim: the next vehicle hits again. */
+    *recomp_memory(side0 + 0x37u, 1u) = 9u;
+    memcpy(recomp_memory(side0 + 0x32u, 2u), &(uint16_t){0x0195u}, 2u);
+    call_count = 0u;
+    for (unsigned i = 0u; i < 2u; ++i) custom_stage_effects_begin(s, 0u);
+    CHECK(count_calls(0x0010ce00u) == 0u);
+    memcpy(recomp_memory(side0 + 0x32u, 2u), &(uint16_t){0x01eeu}, 2u); /* it lands */
+    memcpy(recomp_memory(side0 + 0x24u, 2u), &(uint16_t){210u}, 2u);
+    memset(recomp_memory(side0 + 0x26u, 2u), 0, 2u);
+    for (unsigned i = 0u; i < 2u; ++i) custom_stage_effects_begin(s, 0u);
+    CHECK(count_calls(0x0010ce00u) == 0u);
+    memcpy(recomp_memory(side0 + 0x24u, 2u), &(uint16_t){200u}, 2u);
+    for (unsigned i = 0u; i < 14u; ++i) custom_stage_effects_begin(s, 0u);
+    CHECK(count_calls(0x0010ce00u) != 0u);
+
+    /* The vehicle parts two in a throw: the thrower jumps aside unhurt, and nothing the player asks for ends it. */
     stand(0u, 0.25f, 3.5f, 10u, 240u);
     stand(1u, 0.5f, 3.5f, 4u, 240u);
     drive(s, false);
-    CHECK(count_calls(0x0010ce00u) == 2u && last_call(0x0010ce00u)->arg == 0x027cu);
+    CHECK(count_calls(0x0010ce00u) == 1u && count_calls(0x0010cce0u) == 1u && last_call(0x0010cce0u)->arg == 0x0030u);
     CHECK(get16(side0 + 0x26u) == 30u && get16(side1 + 0x26u) == 0u);
-    CHECK(get_f32(side1 + 4u) > 1.0f && NEAR(get_f32(side0 + 4u), 0.25f));
+    *recomp_memory(side1 + 0x46u, 1u) = 1u;
+    memset(recomp_memory(side1 + 0x34u, 2u), 0, 2u);
+    custom_stage_effects_begin(s, 0u);
+    CHECK(get_f32(0x008a97ecu) > 0.03f && NEAR(get_f32(0x008a9778u), 0.0f) && get16(side1 + 0x34u) == 0xffffu);
+    CHECK(count_calls(0x0010cce0u) == 1u);
+    put_f32(0x008a97ecu, 0.0f);
+
+    /* Beside the vehicle's middle a stagger, away from it. */
+    stand(0u, 0.9f, 3.5f, 0u, 240u);
+    stand(1u, 9.0f, 3.5f, 0u, 240u);
+    drive(s, false);
+    CHECK(last_call(0x0010ce00u)->arg == 0x004cu && *recomp_memory(side0 + 0x4au, 1u) == 0u);
+    stand(0u, -0.9f, 3.5f, 0u, 240u);
+    drive(s, false);
+    CHECK(last_call(0x0010ce00u)->arg == 0x004du);
+    *recomp_memory(0x0087d248u, 1u) = 0xffu; /* mirrored */
+    stand(0u, -0.9f, 3.5f, 0u, 240u);
+    drive(s, false);
+    CHECK(last_call(0x0010ce00u)->arg == 0x004cu);
+    *recomp_memory(0x0087d248u, 1u) = 1u;
 
     write_bundle("{\"traffic\": {\"vehicles\": [{\"models\": [3]}], \"chances\": [1]}}"); /* no lanes */
     CHECK(load(stages) == 0u);

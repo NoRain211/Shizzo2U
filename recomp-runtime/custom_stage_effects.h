@@ -35,9 +35,9 @@ typedef enum CustomVehicleContact {
 
 typedef enum CustomVehicleHit {
     CUSTOM_VEHICLE_MISS,
-    CUSTOM_VEHICLE_RECOIL, /* knocked aside, unhurt */
-    CUSTOM_VEHICLE_GLANCE, /* thrown aside */
-    CUSTOM_VEHICLE_LAUNCH, /* carried along and thrown over it */
+    CUSTOM_VEHICLE_RECOIL, /* leaps aside over it, unhurt */
+    CUSTOM_VEHICLE_GLANCE, /* staggers aside */
+    CUSTOM_VEHICLE_LAUNCH, /* thrown up, while it drives on below */
 } CustomVehicleHit;
 
 typedef struct CustomVehicleVictim {

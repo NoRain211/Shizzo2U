@@ -380,7 +380,8 @@ mods/<mod>/stages/<slug>/
 sound of `files` (one of them plays, 16-bit 48 kHz WAV), `volume`, `pitch` (semitones either way), `near`, `range` and
 `far_volume` (metres from the camera), and for ambience `pos` and `every` (seconds between two plays; none: a loop).
 It follows the S.E. Volume option, stays out of guest RAM and out of the digest that online players compare, and a
-frame that rollback runs again does not play its events again.
+frame that rollback runs again does not play its events again. A vehicle's sounds move with it, and its loops end when it
+is gone.
 
 Suggested `stage.json` schema (tiered by milestone):
 
@@ -586,7 +587,7 @@ slot load starts them over. No host clock or host random number is read.
 | `arcs` | `orb_model`, `thin_models[4]`, `thick_models[4]`, `sphere_scale`, `gaps[]` (`pins[6]` in world space, `fade_models[]`), `pylons[]` (`pos`, `gap_index`), per-mode width/jitter/orb-scale/segments/lifetime for `ambient_*`, `fence_*`, `branch_*`, `bolt_*`, plus `ambient_chance`, `ambient_sag`, `bolt_top_y`, `far_bolt_segments`, `far_fork_segments`, `far_fork_min`, `far_fork_max` | Procedural billboarded electric-arc ribbons (`recomp-runtime/custom_stage_ribbons.c`): ambient pylon sparks (`1 in ambient_chance` per update), 3 parallel charged fence arcs per visible gap during near strikes, sky-to-pylon near strike bolts + branching pylon arcs, and multi-fork far sky bolts synced to `storm`. Drawn additively (`render_set_blend_mode` `0x00289980` `SRCALPHA/ONE`) via `model_draw_faded_nocull` (`0x002890f0`) with depth writes disabled; gaps hide while any of their `fade_models` has alpha `< 1.0`. |
 | `wall_burst` | `flash_model`, `arc_models[]` (up to 8), `shard_models[]` (up to 6), `shards` (up to 128) | What a fighter sets off by a danger-wall hit (wall state `4`) or a slam inside `danger_floor` in DOA4's Crash Club (`recomp-runtime/custom_stage_hazards.c`, state at `+0x13000` in the slot work buffer): a white disc for 20 updates and a disc of lightning for 40 on the wall behind them, facing the stage's origin, or flat on the floor under them, and glass that flies inward (from the floor: every way) and drops to the floor. It plays the event `wall_burst` or `floor_burst` and puts `projectors` out for 10 updates, which fade back in until the 25th. |
 | `particles` | `frame_models[16]`, `cloud_model`, `speck_models[2]`, `scale_factor`, `cloud_sphere_scale`, `presets[7]` (`times[3]`, `velocities[3][3]`, `scales[5][2]`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`), `ambient` (`t_min`/`t_max`, `v_min`/`v_max`, `s_min`/`s_max`, `alpha`, `alpha_mul`, `t_grow`, `t_fade`, `life`, `spawn_radius`, `spawn_rate`, `spawn_offset`), `water_y`, `ring_models[]` (up to 15), `splash_models[]` (up to 3), `shore` (up to 16 `[x, z, z]`: where the wet sand starts and where the sea does, which lies towards `-z`) | Shared floor-dust and ambient wind-dust particle pool (`recomp-runtime/custom_stage_particles.c`, up to 64 active puffs). Spawns fighter foot/hand/body dust from DOA2U bone velocities against `g_stage_ground` (`0x00e0d690`) and ambient drifting wind dust + tumbling specks around the camera target. Steps 3-phase eased velocity, 4-phase eased billboard scale, alpha growth/fade, camera-distance fade (`1.5..3.0 m`), and back-to-front sorted billboard draw via `model_draw_faded_nocull` (`0x002890f0`). On a stage with a `shore`, the game's own steps (`0x000e5b60`) and falls (`0x000e5ad0`) play the events `sand_step`, `sand_land_soft` and `sand_land_hard` on wet sand, and `water_step`, `water_land_soft`, `water_land_hard` and `water_fall` in the sea. Where the floor is lower than `water_y`, a fighter raises a ring that grows over the surface, one model after another, and drops instead of dust. |
-| `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of its box, `hit_direct`, `hit_damage`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A vehicle hits a fighter when one of the six bones that DOA4 tests (`0x82bceb08`) is in its box. Nearer the vehicle's middle than `hit_direct` it is a hit from the front, else one from the side. Section 4.1 says what a hit does. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, and steps and hits before anything is drawn, so both online players see the same vehicles and hits. Active vehicles finish driving off without new spawns during KO slow-motion, tag partner swaps and KO replays, and the road is cleared during intros, cutscenes, winposes and result screens; Stage Select previews and saved replays drive without hitting fighters. |
+| `traffic` | `interval`, `chances[]`, `vehicles[]` (`models`, `count`, `wheel_models`, `wheels[]` as positions on the vehicle, `wheel_spin` in degrees per update, `hit_low` and `hit_high` as the corners of the box that hits, `body_low` and `body_high` as those of what is drawn (none: the same), `hit_direct`, `hit_damage`, `siren`), `lanes[]` of segments (`from`, `to`, `from_tangent`, `to_tangent`, `frames`) | Vehicles drive the lanes. On an empty road one starts at once. Otherwise one starts by a chance of 1 in `chances[driving - 1]` per update, at least `interval` updates after the last. A vehicle hits a fighter when one of the six bones that DOA4 tests (`0x82bceb08`) is in its box. Nearer the vehicle's middle than `hit_direct` it is a hit from the front, else one from the side. Section 4.1 says what a hit does. Vehicles play the events `car_engine` and `car_siren` (loops), `car_passing`, `car_hit` and `car_graze` of `sounds.json`, where it has them. `hit_damage` 0 or none: no hits. The traffic starts over when a round's fight starts, seeded from the fight's own random state, and steps and hits before anything is drawn, so both online players see the same vehicles and hits. Active vehicles finish driving off without new spawns during KO slow-motion, tag partner swaps and KO replays, and the road is cleared during intros, cutscenes, winposes and result screens; Stage Select previews and saved replays drive without hitting fighters. |
 | `rain` | `near_min`, `near_max`, `far_min`, `far_max`, `fade_step`, `lanes[]` (`cylinder_model`, `sheet_model`, `cylinder_graze`, `sheet_graze`, `sheet_yaw`, `stations[]`), `fixed[]` (`model`, `pos`, `yaw`, `graze`, `distance_fade`) | Camera-sorted falling rain and mist curtains (DOA4 Casino Street `0x825b9508`, `0x825b9b00`, `0x825ba160`). Each lane sorts its stations by XZ distance in front of the camera (`rank 0` fades across `near_min..near_max`, `rank 1` ramps to 1 by `fade_step`, `rank 2` crossfades with `rank 0`, farther ranks fade out) and draws its cylinder and sheet models with distance and grazing-angle fading; fixed curtains draw at fixed positions. Per-station fade alphas live at `+0x0b00` in the slot work buffer. |
 | `room` | `ceiling` (stage space, optional) | For a closed room with nothing drawn outside (`recomp-runtime/custom_stage_room.c`). The game's camera modes (`0x0003c8d0`, `0x0004b4e0`) see no walls there: beside one they change sides up to twice a second. What they ask for is then fitted between the walls and under `ceiling`, in every mode, in place of `camera_constrain_to_stage` (`0x00039390`). A view with less than 3.3 m of room turns smoothly to a side with more, and cuts to a better one at most every 5 seconds. A view brought nearer keeps its tilt and gets a wider angle. Each camera's state is at `+0x3f000` in the slot work buffer. Needs walls of a type that holds the camera (section 1.3), such as `0x13`. |
 | `vault` | `rails[]` (up to 8, `[x0, x1, z0, z1]`: a low wall along `z` with a floor on both sides), `motions[]` (up to 32, `[fighter, near record, near script, far record, far script]` as offsets in `collision.bin`; the first also serves a fighter that has none) | A way over a wall inside the arena (`recomp-runtime/custom_stage_vault.c`, section 4.1). A fighter knocked straight into a rail flips over it, and one who dashes or runs at it vaults it. No wall stops either until they are past it. A motion record is 44 offsets of a motion's channels, from the file's start; loading makes them addresses. The state is at `+0x3e000` in the slot work buffer. |
@@ -1151,16 +1152,25 @@ opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
 `thumbnail_stage_id`.
 
 **Car hits.** A car hits as in DOA4 (`0x825a81f0`, `0x824eb6b0`, `0x82500190`,
-`0x824eb778`). It deals 30 damage of 240 life through the game's own fields:
+`0x824eb778`). Its box is 2 m wide and reaches 3 m either way from the front axle,
+so it hits about 2 m before the bumper. It deals 30 damage of 240 life through the
+game's own fields:
 
-- From the front, or to a fighter who is down or in the air: thrown up and along
-  the car's way (move `0x194`, or `0x195` when hit in the back).
-- From the side: thrown aside (move `0x192` or `0x193`).
-- In the live frames of a hold: pushed out of the way with a guard's stagger
-  (move `0x27c`), without damage. A plain guard does not help.
-- In a throw: both let go. The victim is thrown, and the thrower staggers without
+- From the front, or to a fighter who is down or in the air: thrown 5.3 m straight
+  up, to land after 75 updates where they stood, as DOA4's motion `0x2af` does
+  (move `0x194`, or `0x195` when hit in the back). DOA4 throws nobody along the street.
+- From the side: a stagger on the feet, away from the car (moves `0x4a` to `0x4d`),
+  as DOA4's `0x40da` and `0x40dc`.
+- In the live frames of a hold: DOA4 plays the fighter's own move `0xd3`, a leap out
+  of the way, without damage. Here it is DOA2U's own jump (move `0x30`), sent 1.6 m
+  aside. No input ends it. A plain guard does not help.
+- In a throw: both let go. The victim is thrown, and the thrower leaps aside without
   damage.
-- While getting up, after a KO, or still reacting to a car: not hit.
+- While getting up, after a KO, or still reacting to a car: not hit. An opponent's
+  blow in between ends that, and the next car hits again.
+
+**Car sounds.** The cars have DOA4's engine, siren (the police car), passing and
+crash sounds (bank `68` of `snd.afs`, `0x825a6f48`, `0x825a9620`).
 
 **Known limits.**
 
@@ -1168,9 +1178,10 @@ opaque interior clear of DOA4's corner mask (and un-squeezes `spStgW` to
   (Tatami's mats, a Dojo window).
 - Sign pictures cut where DOA4 crossfades them. The flame faces the arena, not
   the camera.
-- Cars do not change lanes, brake, sound their horn or cast shadows, and DOA4's
-  30-frame camera cut on a hit is left out. How far and how high a hit throws a
-  fighter, its moves and its sounds are chosen to look like DOA4's, not measured.
+- Cars do not change lanes, sound their horn or cast shadows, and DOA4's 30-frame camera cut on a hit is left out, so a
+  fighter thrown up leaves the picture for a moment. The
+  stagger and the leap are DOA2U's nearest motions: the stagger goes 0.8 m where
+  DOA4's go 2.6 and 3 m.
 - A flip over Casino's median lands 4.7 to 4.8 m on with DOA2U's moves, and 3.9 to 4.2 m with DOA4's. The vault has
   no voice. A round starts where the converted stage always had it, as DOA4's own places for this
   stage were not found.

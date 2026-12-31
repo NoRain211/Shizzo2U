@@ -479,6 +479,8 @@ class TestConvertDoa4Stage(unittest.TestCase):
         self.assertEqual(sum(car["count"] for car in traffic["vehicles"]), 16)
         for car in traffic["vehicles"]:
             self.assertEqual(car["hit_damage"], 30)
+            self.assertEqual((car["hit_low"][2], car["hit_high"][2]), (-3.0, 3.0))
+        self.assertEqual([car["siren"] for car in traffic["vehicles"]], [True, False, False, False])
         for lane in traffic["lanes"]:
             for before, after in zip(lane, lane[1:]):
                 self.assertEqual(before["to"], after["from"])

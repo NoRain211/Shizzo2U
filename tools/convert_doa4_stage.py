@@ -3046,9 +3046,10 @@ def _traffic(models: Dict[int, List[int]], origin) -> Dict[str, object]:
         "interval": 150, "chances": [50, 50, 100, 100, 150, 200],
         "vehicles": [{"models": [i for obj in car for i in models[obj]], "count": 4, "wheel_models": models[CAR_WHEEL],
                       "wheels": [(x, 0.01, z) for x in (0.6354, -0.6354) for z in (0.1126, -2.6074)], "wheel_spin": 60.0,
-                      # DOA4's box (0x825a81f0) and damage (0x824eb778); a full life is 240 in both games.
-                      # shortcut: lengthwise the car's mesh and 0.25 more. DOA4 tests +-3 about its middle.
-                      "hit_low": (-1.0, -1.0, -3.83), "hit_high": (1.0, 1.2, 1.3), "hit_direct": 0.75, "hit_damage": 30}
+                      # DOA4's box (0x825a81f0) and damage (0x824eb778); a full life is 240 in both games. The box is
+                      # about the front axle, where the car's origin is, so it hits 2 m before the bumper.
+                      "hit_low": (-1.0, -1.0, -3.0), "hit_high": (1.0, 1.2, 3.0), "hit_direct": 0.75, "hit_damage": 30,
+                      "body_low": (-1.0, -1.0, -3.83), "body_high": (1.0, 1.2, 1.3), "siren": car[0] == 0x158}
                      for car in CARS],
         "lanes": lanes,
     }
