@@ -331,7 +331,7 @@ bool preview(unsigned slot, int offset, bool random, bool entering = false)
         if (offset < 0) pos = (pos - 1 + n) % n;
         else if (pos >= n) pos = 0;
     }
-    if (entering && suit && p.suitIndex < 0) p.notice = "Check DOAXBV disc";
+    if (entering && suit && p.suitIndex < 0) p.notice = "Check swimsuit disc";
     else p.notice = suit ? "Could not load suit" : "Costume unavailable";
     return false;
 }

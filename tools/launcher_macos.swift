@@ -145,7 +145,8 @@ func isDiscArchiveFile(_ path: String) -> Bool {
     var isDir: ObjCBool = false
     guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { return false }
     let name = (path as NSString).lastPathComponent.lowercased()
-    return name == "bgm.afs" || name == "snd.afs" || name == "datahdd.afs" || name == "datadvd.afs" || name == "bgm.ssw"
+    return name == "bgm.afs" || name == "snd.afs" || name == "datahdd.afs" || name == "datadvd.afs"
+        || name == "werone.afs" || name == "wertwo.afs" || name == "bgm.ssw"
 }
 
 func normalizeDiscPick(_ path: String) -> String {

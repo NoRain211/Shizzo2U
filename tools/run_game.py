@@ -152,6 +152,10 @@ def doaxbv_disc():
                 and resolve_disc_file(path, "datadvd.afs") is not None
                 and resolve_disc_file(path, "datahdd2.afs") is None)
 
+    def is_image(path):
+        # A DOAX2 disc has a name like DOAXBV's, and older launches may have remembered it.
+        return path.is_file() and optional_discs.probe_disc(path) != "doax2"
+
     named = os.environ.get("RECOMP_DOAXBV_DISC")
     if named:
         path = Path(named)
@@ -171,11 +175,11 @@ def doaxbv_disc():
         except (OSError, UnicodeDecodeError):
             lines = []
         remembered = lines[0].strip() if lines else ""
-        if remembered and (Path(remembered).is_file() or suit_folder(Path(remembered))):
+        if remembered and (is_image(Path(remembered)) or suit_folder(Path(remembered))):
             return Path(remembered)
     for image in sorted((ROOT / "private").glob("*.iso")):
         name = image.name.lower()
-        if "xtreme" in name or "doax" in name or "beach" in name:
+        if ("xtreme" in name or "doax" in name or "beach" in name) and is_image(image):
             remember(image)
             return image
     sister = ROOT.parent / "doaxbv-re" / "private" / "disc"
@@ -232,7 +236,7 @@ def swimsuit_env():
         pack = Path(named_pack) if named_pack else suit_pack()
         if pack is not None:
             env = {"RECOMP_DOAXBV_DISC": str(disc), "RECOMP_COSTUME_PACK": str(pack)}
-    doax2 = ROOT / "private" / "doax2-suits.pack"
+    doax2 = Path(os.environ.get("RECOMP_DOAX2_PACK") or ROOT / "private" / "doax2-suits.pack")
     if doax2.is_file():
         env["RECOMP_DOAX2_PACK"] = str(doax2)
     if env and _launcher_json().get("swimsuit_start_favorite"):

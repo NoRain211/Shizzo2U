@@ -395,6 +395,10 @@ class PlanAndPromptTests(unittest.TestCase):
             self.assertTrue(optional_discs.disc_imported(self.root, "doax2"))
             self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doax2",)), {"doax2": disc.resolve()})
             self.assertIn("Restart the game", optional_discs.queue_extras(self.root, disc))
+            doa4 = self.root / "doa4.iso"  # a saved disc with costumes still to import stays out of it
+            make_doa4_iso(doa4)
+            (self.root / "tools/import_doa4_costumes.py").touch()
+            optional_discs.remember_discs(self.root, {"doa4": doa4})
             with contextlib.redirect_stdout(io.StringIO()):
                 optional_discs.import_queued_extras(self.root, run)
         self.assertEqual(run.call_count, 2)

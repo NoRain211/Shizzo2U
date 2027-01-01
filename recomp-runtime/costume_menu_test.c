@@ -140,7 +140,8 @@ int main(void)
 #endif
     disable_physical_pads();
     const char *fav_path = "costume-menu-test-favorites.txt";
-    remove(fav_path);
+    FILE *favorites = fopen(fav_path, "w"); /* a star for a suit whose pack is not here */
+    CHECK(favorites && fputs("tina 1200\n", favorites) >= 0 && fclose(favorites) == 0);
     set_env("RECOMP_DOAXBV_DISC", "stub-disc");
     set_env("RECOMP_COSTUME_PACK", "stub-pack");
     set_env("RECOMP_COSTUME_FAVORITES", fav_path);
@@ -380,6 +381,11 @@ int main(void)
     recomp_input_keyboard_reset();
     recomp_costume_menu_set_editable(-1);
 
+    char kept[64] = "";
+    favorites = fopen(fav_path, "r");
+    CHECK(favorites && fgets(kept, sizeof kept, favorites) && strcmp(kept, "tina 1200\n") == 0);
+    CHECK(fgets(kept, sizeof kept, favorites)); /* beside the stars given above */
+    fclose(favorites);
     remove(fav_path);
     puts("costume menu SDL test: ok");
     return 0;

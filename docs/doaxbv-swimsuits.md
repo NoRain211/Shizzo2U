@@ -63,19 +63,18 @@ line; "not usable" or "unset" there means the disc was not found.
 Choose or drop your DOAX2 `.iso` on **Game** > **Import Disc** in the launcher.
 In the game, **PC SETTINGS** > **Gameplay** > **Costumes & Christie** adds it at
 the next start. The import takes a minute or two and writes
-`private/doax2-suits.pack` (about 140 MB); the game no longer needs the disc
+`private/doax2-suits.pack` (about 225 MB); the game no longer needs the disc
 after that. From a terminal:
 
 ```
 python tools/import_doax2_swimsuits.py <DOAX2 ISO or folder>
 ```
 
-Tina, Helena, Lei Fang, Hitomi and Christie get their own DOAX2 suits, each
-other's and Lisa's, in every colour on the disc that fits their body. They share
-the **DOAXBV** row, with a **DOAX2** group of their own in the browser, and
-everything below works the same for them. DOAX2 has no suits here for Kasumi,
-Ayane or Kokoro, and one see-through style is left out. Suits are named by the
-disc's own code, their colour's number and their owner, such as
+Kasumi, Ayane, Tina, Helena, Lei Fang, Hitomi and Christie get their own DOAX2
+suits, each other's, Lisa's and Kokoro's, in every colour on the disc that fits
+their body. They share the **DOAXBV** row, with a **DOAX2** group of their own
+in the browser, and everything below works the same for them. Suits are named
+by the disc's own code, their colour's number and their owner, such as
 _SP-E 1 Tina (DOAX2)_.
 
 The launcher saves two choices in `private/launcher.json`:
@@ -121,7 +120,7 @@ in the browser jumps straight to that `COS.` row with
 swimsuits cleared so you can confirm it normally. Modded outfits only appear
 under their game when their importer manifest identifies
 them; unlabelled mods are under **Other**. While you hold a direction the
-fighter keeps her costume, and changes into the one you stop on. If you see **Check DOAXBV disc**,
+fighter keeps her costume, and changes into the one you stop on. If you see **Check swimsuit disc**,
 check the disc path in the launcher and restart the game.
 
 Press **F2** in the browser to search every group by name. **Enter** finishes typing
@@ -261,7 +260,8 @@ from.
 - Cloth highlights are a little strong under some stages' lights.
 - DOAX2 suits keep their rest shape: no moving ribbons, skirts or chest. Their
   normal and highlight maps are not used, and the glasses, hats and jewellery
-  DOAX2 sells separately are not imported.
+  DOAX2 sells separately are not imported. Online, a suit is named by its place
+  on the disc, so a release that orders its suits differently would show another.
 
 ## Runtime options
 

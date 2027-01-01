@@ -11,15 +11,19 @@ from costume_doa4_x360 import Chunk, Xpr2, buffers, decls, u32s
 from costume_format import np, require_numpy
 
 # Archive code -> (name in costume_menu.c, body shape, head up, head forward in cm).
-# DOAX2 also has Kasumi, Ayane and Kokoro, who are under 18: no suits for them.
 GIRLS = {
+    "vks": ("kasumi", 0, 6.75, 1.75),
+    "vay": ("ayane", 0, 6.75, 1.75),
     "vtn": ("tina", 3, 7.5, 1.5),
     "vhe": ("helena", 2, 8.25, 1.5),
     "vle": ("leifang", 1, 7.0, -0.5),
     "vht": ("hitomi", 1, 5.75, 1.5),
     "vcr": ("christie", 4, 5.0, 1.25),
 }
-OWNERS = {"vtn": "Tina", "vhe": "Helena", "vle": "Lei Fang", "vht": "Hitomi", "vcr": "Christie", "vls": "Lisa"}
+OWNERS = {
+    "vks": "Kasumi", "vay": "Ayane", "vtn": "Tina", "vhe": "Helena",
+    "vle": "Lei Fang", "vht": "Hitomi", "vcr": "Christie", "vls": "Lisa", "vco": "Kokoro",
+}
 
 # CAT bones past DOA2U's own 0..14 -> DOAXBV's helper bones.
 BONES = {**{bone: bone for bone in range(15)}, 18: 16, 19: 18, 20: 19, 21: 20, 22: 22, 23: 23}
@@ -64,14 +68,19 @@ def draw_lists(cat):
             out.append((bone, u32s(cat, at + 4, 1)[0], mark))
             mark, at = None, at + 8
 
-    # The shapes' list offsets follow the last list. A list can be padded, so look for them.
-    at = 24
-    for at in range(24, min(len(cat) - 28, 4096), 4):
-        table = u32s(cat, at, 7)
+    # The 5 body shapes' list offsets follow the last list. A list can be padded, so look for them.
+    for at in range(24, min(len(cat) - 20, 4096), 4):
+        table = u32s(cat, at, 5)
         used = [offset for offset in table if offset]
         if cat[at - 4:at] == b"\xff" * 4 and used and min(used) == 24 and max(used) < at \
                 and all(offset % 4 == 0 for offset in used):
-            return {shape: read(offset)[0] for shape, offset in enumerate(table) if offset}
+            out = {}
+            for shape, offset in enumerate(table):
+                if offset:
+                    entries = read(offset)[0]
+                    if entries:
+                        out[shape] = entries
+            return out
     raise ValueError("no draw lists in the DOAX2 CAT")
 
 
@@ -280,16 +289,12 @@ def body(code, xpr_bytes, cat, morphs):
 
 
 def suit(xpr_bytes, cat, shape, skeleton, first_texture):
-    """Model of a suit's meshes for one body shape, or None when it has none.
-
-    A suit that covers neither chest nor hips is refused: the body is never drawn bare."""
+    """Model of a suit's meshes for one body shape, or None when it has none."""
     draw_list = draw_lists(cat).get(shape)
-    if draw_list is None:
+    if not draw_list:
         return None
     model = Model(Xpr(xpr_bytes), draw_list, skeleton, cloth=True, first_texture=first_texture)
-    if not {0, 2} <= {bone for bone, _obj, _mark in draw_list} or not model.parts:
-        raise ValueError("DOAX2 suit has no chest or hip piece")
-    return model
+    return model if model.parts else None
 
 
 def header(skeleton, texture_count, part_count):

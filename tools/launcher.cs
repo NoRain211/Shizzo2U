@@ -692,6 +692,8 @@ class LauncherForm : Form
             || string.Equals(name, "snd.afs", StringComparison.OrdinalIgnoreCase)
             || string.Equals(name, "datahdd.afs", StringComparison.OrdinalIgnoreCase)
             || string.Equals(name, "datadvd.afs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "werone.afs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "wertwo.afs", StringComparison.OrdinalIgnoreCase)
             || string.Equals(name, "bgm.ssw", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -2340,7 +2342,7 @@ class LauncherForm : Form
         else if (r.Action == "import")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc", Filter = "DOA disc images|*.iso;*.xiso;*.cue;*.cci;*.3ds;datahdd.afs;datadvd.afs;bgm.afs;snd.afs;bgm.ssw|All files|*.*" })
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc", Filter = "DOA disc images|*.iso;*.xiso;*.cue;*.cci;*.3ds;datahdd.afs;datadvd.afs;werone.afs;wertwo.afs;bgm.afs;snd.afs;bgm.ssw|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(NormalizeDiscPick(dialog.FileName));
         }
         else if (r.Action == "voice-editor")

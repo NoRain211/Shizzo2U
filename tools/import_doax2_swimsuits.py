@@ -10,6 +10,7 @@ Requires numpy (`pip install numpy`).
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import hashlib
 import os
 from pathlib import Path
@@ -30,7 +31,6 @@ PACK_HEAD = struct.pack("<4sI", b"DXP1", 2)
 SUIT_ARCHIVES = ("werone.afs", "wertwo.afs")
 # A suit's number names it to other players online, so it comes from its place on the disc.
 FIRST_ID, ARCHIVE_IDS = 1000, 500
-SHEER = ("vcr_cm_c_m",)  # see-through over the chest, so left out: no fighter is drawn bare
 
 _worker = {}
 
@@ -43,7 +43,7 @@ def list_suits(source):
             for entry in range(0, len(afs.names) - 1, 2):
                 stem = afs.names[entry] or ""
                 owner, _, style = stem.partition("_")
-                if owner not in doax2.OWNERS or stem in SHEER or afs.names[entry + 1] != stem:
+                if owner not in doax2.OWNERS or afs.names[entry + 1] != stem:
                     continue
                 colors[stem] = colors.get(stem, 0) + 1
                 label = style.removesuffix("_m").replace("_", "-").upper()
@@ -72,7 +72,7 @@ def _convert(suit):
     for code, (body, skeleton) in _worker["bodies"].items():
         shape = doax2.GIRLS[code][1]
         try:
-            if shape not in fitted:  # Lei Fang and Hitomi share one
+            if shape not in fitted:  # Kasumi/Ayane and Lei Fang/Hitomi share shapes
                 fitted[shape] = doax2.suit(model, cat, shape, skeleton, len(body.textures))
             if fitted[shape] is not None:
                 dressed[code] = doax2.image_chunks(body, fitted[shape], skeleton)
@@ -161,7 +161,7 @@ def main(argv=None):
         return RUNNING_EXIT
     try:
         return import_doax2(args.source, args.out, args.jobs)
-    except (OSError, ValueError, KeyError, ImportError) as error:
+    except (OSError, ValueError, KeyError, ImportError, struct.error, BrokenProcessPool) as error:
         print(f"DOAX2 swimsuit import failed: {error}", file=sys.stderr)
         return PACKAGES_EXIT if isinstance(error, ImportError) else 1
 

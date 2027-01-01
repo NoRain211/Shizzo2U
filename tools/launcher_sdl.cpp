@@ -670,6 +670,8 @@ bool isDiscArchiveFile(const std::string &path)
         || SDL_strcasecmp(name.c_str(), "snd.afs") == 0
         || SDL_strcasecmp(name.c_str(), "datahdd.afs") == 0
         || SDL_strcasecmp(name.c_str(), "datadvd.afs") == 0
+        || SDL_strcasecmp(name.c_str(), "werone.afs") == 0
+        || SDL_strcasecmp(name.c_str(), "wertwo.afs") == 0
         || SDL_strcasecmp(name.c_str(), "bgm.ssw") == 0;
 }
 

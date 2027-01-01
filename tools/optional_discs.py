@@ -654,7 +654,7 @@ OPTIONAL_DISCS = (
     {
         "id": "doax2",
         "title": "Dead or Alive Xtreme 2",
-        "summary": "DOAX2 swimsuits for Tina, Helena, Lei Fang, Hitomi and Christie",
+        "summary": "DOAX2 swimsuits for Kasumi, Ayane, Tina, Helena, Lei Fang, Hitomi and Christie",
         "settings_key": "doax2_source",
         "assets": (("swimsuits", "DOAX2 swimsuits", _has_doax2_swimsuits, _import_doax2_swimsuits),),
     },
@@ -1067,7 +1067,7 @@ def discover_discs(root, reference_iso=None, needed=None, *, max_dirs=400, steam
                 sub_entries.append(entry)
 
         # Quick check: does this directory itself look like an extracted disc?
-        if ("bgm.afs" in file_names_lower or "snd.afs" in file_names_lower
+        if ("bgm.afs" in file_names_lower or "snd.afs" in file_names_lower or "werone.afs" in file_names_lower
                 or ("doad" in remaining and any(e.name.lower() == "sound" for e in sub_entries))):
             kind = probe_disc(directory)
             rejected = kind in remaining and not accepts(kind, directory)
@@ -1497,7 +1497,9 @@ def import_queued_extras(root, run=subprocess.call):
     if not discs:
         return
     # Christie imports from both discs at once, so a queued DOA3 disc keeps the saved DOA4 one's throws.
-    saved = remembered_discs(root, needed=EXTRA_ASSETS)
+    # DOAX2 suits have nothing to do with either.
+    fighters = {"doa3", "doa4"}
+    saved = remembered_discs(root, needed=fighters if fighters & discs.keys() else ())
     known = {**saved, **discs}
     # A US DOA3 disc has costumes but no Christie: she still comes from a saved Japanese or European one.
     christie_doa3 = next((path for path in (known.get("doa3"), saved.get("doa3"))

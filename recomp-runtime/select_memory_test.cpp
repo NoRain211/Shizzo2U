@@ -1513,7 +1513,7 @@ bool test_browser_filters()
     record(0)[0] = 0u;
     loadAttempts = 0;
     auto firstFail = stepList(1).suits[1];
-    check(!firstFail.active && std::strstr(firstFail.title, "Check DOAXBV disc") != nullptr &&
+    check(!firstFail.active && std::strstr(firstFail.title, "Check swimsuit disc") != nullptr &&
         loadAttempts == 2,
         "suit-only fallback keeps 2-failure budget when preferred and first wrapped suit both fail");
     record(0)[0] = 0u;

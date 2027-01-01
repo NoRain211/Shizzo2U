@@ -286,7 +286,8 @@ def disc_root(folder):
 def open_source(path):
     if os.path.isdir(path):
         return Folder(disc_root(path))
-    if os.path.isfile(path) and os.path.basename(path).lower() in ("bgm.afs", "bgm_stream.xwb", "snd.afs"):
+    if os.path.isfile(path) and os.path.basename(path).lower() in (
+            "bgm.afs", "bgm_stream.xwb", "snd.afs", "werone.afs", "wertwo.afs"):
         return Folder(disc_root(os.path.dirname(os.path.abspath(path))))
     with open(path, "rb") as file:
         file.seek(0x100)

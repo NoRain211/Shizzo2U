@@ -13,13 +13,13 @@ from costume_format import np
 import import_doax2_swimsuits as importer
 
 
-def make_cat(lists, padding=0):
+def make_cat(lists, padding=0, tail=(0, 0)):
     """A CAT whose lists maps a body shape to its words, before the -1 end."""
-    data, table = b"", [0] * 7
+    data, table = b"", [0] * 5
     for shape, words in lists.items():
         table[shape] = 24 + len(data)
         data += struct.pack(f">{len(words) + 1}i", *words, -1)
-    return b"CAT\0" + bytes(20) + data + b"\xff" * padding + struct.pack(">7I", *table) + bytes(16)
+    return b"CAT\0" + bytes(20) + data + b"\xff" * padding + struct.pack(">7I", *table, *tail) + bytes(16)
 
 
 def make_afs(names):
@@ -47,6 +47,8 @@ class ConverterTests(unittest.TestCase):
         want = {1: [(0, 5, None), (5, 9, doax2.SPLIT_FOOT), (2, 7, None)], 3: [(0, 6, None)]}
         for padding in (0, 8):  # some discs' lists are aligned
             self.assertEqual(doax2.draw_lists(make_cat(lists, padding)), want)
+        # Empty shape lists are omitted, and trailing 0xFFFFFFFF padding after the 5-shape table is ignored.
+        self.assertEqual(doax2.draw_lists(make_cat({0: [0, 5], 1: []}, tail=(0, 0xFFFFFFFF))), {0: [(0, 5, None)]})
         for data in (b"XXX\0" + bytes(64), b"CAT\0" + bytes(64)):
             with self.assertRaises(ValueError):
                 doax2.draw_lists(data)
@@ -73,17 +75,15 @@ class ConverterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rows(*weights)
 
-    def test_only_the_adult_fighters_are_dressed_in_suits_that_cover_them(self):
+    def test_all_seven_doa2u_fighters_and_all_nine_doax2_owners_are_included(self):
         self.assertEqual({girl[0] for girl in doax2.GIRLS.values()},
-                         {"tina", "helena", "leifang", "hitomi", "christie"})
-        self.assertFalse({"vks", "vay", "vco"} & (set(doax2.OWNERS) | set(doax2.GIRLS)))
-        with mock.patch.object(doax2, "Xpr"), mock.patch.object(doax2, "Model", return_value=mock.Mock(parts=[b"part"])):
+                         {"kasumi", "ayane", "tina", "helena", "leifang", "hitomi", "christie"})
+        self.assertEqual(set(doax2.OWNERS), {"vks", "vay", "vtn", "vhe", "vle", "vht", "vcr", "vls", "vco"})
+        with mock.patch.object(doax2, "Xpr"), mock.patch.object(doax2, "Model", return_value=mock.Mock(parts=[b"p"])) as model:
             self.assertIsNone(doax2.suit(b"", make_cat({1: [0, 5, 2, 6]}), 3, {}, 0))
             self.assertIsNotNone(doax2.suit(b"", make_cat({3: [0, 5, 2, 6]}), 3, {}, 0))
-            for lists in ({3: [0, 5]}, {3: [2, 6]}):
-                with self.assertRaisesRegex(ValueError, "no chest or hip"):
-                    doax2.suit(b"", make_cat(lists), 3, {}, 0)
-
+            model.return_value.parts = []
+            self.assertIsNone(doax2.suit(b"", make_cat({3: [0, 5, 2, 6]}), 3, {}, 0))
 
     def test_a_forearm_follows_only_its_bone_and_an_upper_arm_its_half_twist_bone(self):
         rest = {node: np.array([x, 0, 0], np.float32) for node, x in ((11, 0.25), (12, 0.5), (18, 0.0))}
@@ -114,15 +114,22 @@ class PackTests(unittest.TestCase):
     def test_suits_are_numbered_by_their_place_on_the_disc(self):
         pair = lambda stem: [stem, stem]
         disc = FakeDisc({
-            "werone.afs": make_afs(pair("vtn_sp_e_m") + pair("vks_sp_a_m") + pair("vay_sp_a_m") + pair("vco_sp_a_m")
-                                   + pair("vtn_sp_e_m")),
-            "wertwo.afs": make_afs(pair("vls_on_y_m") + ["vhe_on_a_m", "other"] + pair(importer.SHEER[0])),
+            "werone.afs": make_afs(pair("dmy_aa_a_m") + pair("vtn_sp_e_m") + pair("vks_sp_a_m") + pair("vay_sp_a_m")
+                                   + pair("vco_sp_a_m") + pair("vtn_sp_e_m")),
+            "wertwo.afs": make_afs(pair("vls_on_y_m") + ["vhe_on_a_m", "other"] + pair("vcr_cm_c_m")),
         })
         with mock.patch.object(importer.AfsReader, "open_disc",
                                lambda source, name: importer.AfsReader(*source.open_file(name)[:1])):
             suits = importer.list_suits(disc)
-        self.assertEqual(suits, [(1000, "werone.afs", 0, "SP-E 1 Tina (DOAX2)"), (1004, "werone.afs", 8, "SP-E 2 Tina (DOAX2)"),
-                                 (1500, "wertwo.afs", 0, "ON-Y 1 Lisa (DOAX2)")])
+        self.assertEqual(suits, [
+            (1001, "werone.afs", 2, "SP-E 1 Tina (DOAX2)"),
+            (1002, "werone.afs", 4, "SP-A 1 Kasumi (DOAX2)"),
+            (1003, "werone.afs", 6, "SP-A 1 Ayane (DOAX2)"),
+            (1004, "werone.afs", 8, "SP-A 1 Kokoro (DOAX2)"),
+            (1005, "werone.afs", 10, "SP-E 2 Tina (DOAX2)"),
+            (1500, "wertwo.afs", 0, "ON-Y 1 Lisa (DOAX2)"),
+            (1502, "wertwo.afs", 4, "CM-C 1 Christie (DOAX2)"),
+        ])
 
     def test_pack_stores_equal_chunks_once(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -135,11 +142,11 @@ class PackTests(unittest.TestCase):
             self.assertEqual(out.getvalue(), "Skipped A: Helena: damaged\n")
             data = path.read_bytes()
             girls, suits, chunks, refs = struct.unpack_from("<4I", data, 8)
-            self.assertEqual((data[:8], girls, suits, chunks, refs), (importer.PACK_HEAD, 5, 3, 4, 6))
-            self.assertEqual(struct.unpack_from("<16s2f", data, 24)[0].rstrip(b"\0"), b"tina")
+            self.assertEqual((data[:8], girls, suits, chunks, refs), (importer.PACK_HEAD, 7, 3, 4, 6))
+            self.assertEqual(struct.unpack_from("<16s2f", data, 24)[0].rstrip(b"\0"), b"kasumi")
             records = [struct.unpack_from("<2I48s2I", data, 24 + 24 * girls + 64 * i) for i in range(suits)]
             self.assertEqual([(girl, number, name.rstrip(b"\0")) for girl, number, name, _first, _count in records],
-                             [(0, 1000, b"A"), (0, 1001, b"B"), (1, 1001, b"B")])
+                             [(2, 1000, b"A"), (2, 1001, b"B"), (3, 1001, b"B")])
             at = 24 + 24 * girls + 64 * suits
             numbers = struct.unpack_from(f"<{refs}I", data, at)
             places = [struct.unpack_from("<2I", data, at + 4 * refs + 8 * i) for i in range(chunks)]

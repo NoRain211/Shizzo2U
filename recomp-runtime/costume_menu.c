@@ -14,6 +14,7 @@
 #include <windows.h>
 #endif
 #include <SDL3/SDL.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -194,6 +195,30 @@ static void scroll_team(unsigned team, int steps, uint64_t now)
     if (t < RECOMP_COSTUME_TEAMS && !menu.picker_active[t]) scroll_bank(active_bank(t), steps, now);
 }
 
+static bool is_favorite(uint32_t i, const char *name, int id)
+{
+    return menu.girl[i] >= 0 && (int)recomp_suit_pack_suit(menu.pack, i)->suit == id &&
+        strcmp(girls[menu.girl[i]], name) == 0;
+}
+
+/* Keeps the stars of suits whose disc or pack is not here now. */
+static bool favorites_save_others(FILE *f)
+{
+    FILE *old = fopen(menu.favorites_path, "r");
+    if (!old) return errno == ENOENT;
+    char name[32];
+    int id;
+    bool ok = true;
+    while (ok && fscanf(old, "%31s %d", name, &id) == 2) {
+        bool here = false;
+        for (uint32_t i = 0; i < menu.count && !here; ++i) here = is_favorite(i, name, id);
+        if (!here) ok = fprintf(f, "%s %d\n", name, id) > 0;
+    }
+    if (ferror(old)) ok = false;
+    fclose(old);
+    return ok;
+}
+
 static bool favorites_save(void)
 {
     if (!menu.favorites_path[0]) return false;
@@ -201,7 +226,7 @@ static bool favorites_save(void)
     snprintf(tmp, sizeof tmp, "%s.tmp", menu.favorites_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return false;
-    bool ok = true;
+    bool ok = favorites_save_others(f);
     for (uint32_t i = 0; i < menu.count && ok; ++i)
         if (menu.fav[i] && menu.girl[i] >= 0)
             ok = fprintf(f, "%s %u\n", girls[menu.girl[i]], recomp_suit_pack_suit(menu.pack, i)->suit) > 0;
@@ -243,9 +268,7 @@ static void favorites_load(void)
     int id;
     while (fscanf(f, "%31s %d", name, &id) == 2)
         for (uint32_t i = 0; i < menu.count; ++i)
-            if (menu.girl[i] >= 0 && (int)recomp_suit_pack_suit(menu.pack, i)->suit == id &&
-                strcmp(girls[menu.girl[i]], name) == 0)
-                menu.fav[i] = true;
+            if (is_favorite(i, name, id)) menu.fav[i] = true;
     fclose(f);
 }
 
@@ -366,14 +389,17 @@ static void suit_line_bank(unsigned bank, char *line, size_t size)
     const char *tag = bank >= RECOMP_COSTUME_TEAMS && teams.bank_girl[bank] >= 0 &&
         teams.bank_girl[bank] != teams.team_girl[team] ? "b" : "";
     int pos = 0, total = 0;
-    for (uint32_t k = 0; k < menu.count; ++k)
-        if (g >= 0 && menu.girl[k] == g && (!fav_only || menu.fav[k])) {
-            ++total;
-            if ((int)k == i) pos = total;
-        }
+    bool any = false;
+    for (uint32_t k = 0; k < menu.count; ++k) {
+        if (g < 0 || menu.girl[k] != g) continue;
+        any = true;
+        if (fav_only && !menu.fav[k]) continue;
+        ++total;
+        if ((int)k == i) pos = total;
+    }
     const char *mode = fav_only ? " fav" : "";
     const char *pend = is_pending ? " ..." : "";
-    if (g < 0) snprintf(line, size, "P%u%s  no suits for this fighter", team + 1u, tag);
+    if (!any) snprintf(line, size, "P%u%s  no suits for this fighter", team + 1u, tag);
     else if (!total) snprintf(line, size, "P%u%s%s  no favorites yet (X / B in the L3 menu)", team + 1u, tag, mode);
     else if (i < 0) snprintf(line, size, "P%u%s%s  stock%s", team + 1u, tag, mode, pend);
     else snprintf(line, size, "P%u%s%s  %d / %d  %s%s%s", team + 1u, tag, mode, pos, total, suit_label(i),

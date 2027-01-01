@@ -72,8 +72,8 @@ Voices on AUDIO; intro skip, unlocks, CPU costumes, dedication card, Stage
 Select layout, free camera, swimsuits, texture dump, keyboard player and Key
 Bindings on GAMEPLAY; and Music Folder on JUKEBOX. Choose Import Disc on GAME
 (or drop an optional disc image or folder on the window) to import DOA3, DOA4,
-DOAXBV or decrypted Dimensions soundtracks and extras (DOA3 costumes and
-Christie, DOA4 hit voices/costumes/slope throws, DOAXBV swimsuits; DOA4
+DOAXBV, DOAX2 or decrypted Dimensions soundtracks and extras (DOA3 costumes and
+Christie, DOA4 hit voices/costumes/slope throws, DOAXBV and DOAX2 swimsuits; DOA4
 soundtrack and voice imports require `ffmpeg` with the `xma1` decoder installed
 on your system, e.g. `sudo apt install ffmpeg`). Drop Disc 2 on the window or
 choose Disc 2 ISO on GAME to build the game, then choose START GAME on the GAME

@@ -617,6 +617,11 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 (private / "doaxbv-path.txt").unlink()
                 with patch.object(Path, "write_text", side_effect=OSError("read-only")):
                     self.assertEqual(doaxbv_disc(), image)  # failure to remember does not fail discovery
+                doax2 = private / "Xtreme 2.iso"
+                doax2.write_bytes(b"")
+                (private / "doaxbv-path.txt").write_text(str(doax2))
+                with patch("optional_discs.probe_disc", side_effect=lambda path: "doax2" if path == doax2 else None):
+                    self.assertEqual(doaxbv_disc(), image)  # neither remembered nor found by its name
                 os.environ["RECOMP_DOAXBV_DISC"] = "named"
                 self.assertEqual(doaxbv_disc(), Path("named"))
 
@@ -696,7 +701,12 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     self.assertEqual(swimsuit_env(), {**expected, "RECOMP_DOAX2_PACK": str(doax2)})
                 with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None):
                     self.assertEqual(swimsuit_env(), {"RECOMP_DOAX2_PACK": str(doax2)})
-                    doax2.unlink()
+                    with patch.dict(os.environ, {"RECOMP_DOAX2_PACK": str(root / "private/launcher.json")}):
+                        (root / "private/launcher.json").write_text(json.dumps({"swimsuit_start_favorite": True}))
+                        doax2.unlink()
+                        self.assertEqual(swimsuit_env(), {"RECOMP_DOAX2_PACK": str(root / "private/launcher.json"),
+                                                          "RECOMP_COSTUME_START_FAVORITE": "1"})
+                    (root / "private/launcher.json").unlink()
                 os.environ["RECOMP_COSTUME_PACK"] = "custom.pack"
                 with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
                         patch("run_game.suit_pack") as unpack:

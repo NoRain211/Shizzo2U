@@ -521,7 +521,7 @@ saved `private/launcher.json` settings.
 
 - **All platforms:** **Game** (Start Game, Disc 2 ISO, Import Disc; choosing or
   dropping Disc 2 starts the build, and choosing or dropping a DOA3, DOA4,
-  DOAXBV, DOAX2, or Dimensions disc imports its soundtrack and supported extras), **Video**
+  DOAXBV, DOAX2, or Dimensions disc imports what the game can use from it), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
   Ambient Occlusion, Lighting, UI Upscaling, VRR), **Audio** (Output, Hit Voices), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Dedication Card, Stage Select,
