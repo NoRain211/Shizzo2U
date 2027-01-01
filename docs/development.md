@@ -108,7 +108,7 @@ when it is missing. Change the schema and the launchers together;
 `--seconds <n>` runs a bounded probe instead of `--play`:
 
 ```powershell
-python tools/run_game.py --play --resolution 2160 --widescreen --msaa 8 --smaa --sharpen medium --ao
+python tools/run_game.py --play --resolution 2160 --widescreen --msaa 8 --smaa --sharpen medium
 python tools/run_game.py --play --no-widescreen --msaa 1 --no-smaa --sharpen off
 python tools/run_game.py --play --resolution 1440 --screen 3440:1440
 ```
@@ -129,9 +129,7 @@ window is resizable and fits the picture the same way. MSAA resolves before
 SMAA, and gamma applies last; **Sharpening** adds AMD FidelityFX CAS after
 anti-aliasing, from **Off** through **Low**, **Medium** and **High**
 (`--sharpen off|low|medium|high`, or `RECOMP_D3D_SHARPEN=0`, `0.3`, `0.6` or
-`1`). **Ambient occlusion** (`--ao`, or `RECOMP_D3D_AO=1`) darkens creases and
-contact areas of the 3D scene; it runs before the HUD and screen effects, so
-they stay as the game drew them, and it is off by default. **Lighting:
+`1`). **Lighting:
 Per-pixel** (`--lighting per-pixel`, `RECOMP_D3D_LIGHTING=per-pixel`) evaluates
 the game's fixed-function lights for each pixel instead of each vertex, so
 point lights and highlights fall between vertices; it changes the authentic

@@ -85,15 +85,14 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
 
 /* Whether r still holds for a draw bound to bound, once useTarget has run:
    nothing it names retired, no visibility test open, the same target, size,
-   scale and samples, and the same ambient occlusion progress and depth sinks. */
+   scale and samples, and the same depth-copy sink state. */
 bool stillValid(const RecompD3dPresenter *presenter, const ResolvedDraw &r, const BoundTarget &bound)
 {
     return r.generation == presenter->resource_generation && !presenter->visibility_open &&
         bound.color == r.color && bound.depth == r.depth &&
         bound.host_width == r.host_width && bound.host_height == r.host_height &&
         bound.scale_x == r.scale_x && bound.scale_y == r.scale_y && bound.samples == r.samples &&
-        presenter->ao_done == r.ao_done && presenter->segment.depth_copy == r.depth_copy &&
-        presenter->segment.replay_depth == r.replay_depth;
+        presenter->segment.depth_copy == r.depth_copy;
 }
 
 /* Resolves draw against its target: shaders, scissor, textures, pipelines,
@@ -172,11 +171,11 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     out.drawn = shaders;
     ShaderKey drawn_key = key;
     if (presenter->segment.depth_copy != nullptr) {
-        const uint8_t copy_output = presenter->ao_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
+        const uint8_t copy_output = presenter->msaa_depth_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
         drawn_key = withOutput(key, copy_output);
         out.drawn = lookupShaders(presenter, shader_key, drawn_key);
         if (out.drawn.vertex == nullptr) {
-            dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Copy);
+            dropMsaaDepthSink(presenter, bound.color, bound.depth);
             out.drawn = shaders;
             drawn_key = key;
         }
@@ -214,21 +213,6 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         : draw.slope_scaled_depth_bias;
     out.pipeline = lookupPipeline(presenter, state);
     if (out.pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
-    // Only depth-writing draws without stencil tests write ambient occlusion's depth.
-    const bool stencil_tested = draw.depth.stencil_enable && draw.depth.stencil_func != RECOMP_D3D_COMPARE_ALWAYS;
-    if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
-        draw.depth.depth_write_enable && !stencil_tested) {
-        PipelineState replay_state = state;
-        replay_state.shader_key = depthOnlyKey(key);
-        replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), replay_state.shader_key);
-        replay_state.depth_only = true;
-        replay_state.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
-        replay_state.depth_format = presenter->ao_replay_format;
-        replay_state.samples = SDL_GPU_SAMPLECOUNT_1;
-        out.replay_fragment = replay_state.shaders.ps_buffers != 0u;
-        if (replay_state.shaders.vertex != nullptr) out.replay_pipeline = lookupPipeline(presenter, replay_state);
-        if (out.replay_pipeline == nullptr) dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Replay);
-    }
 
     const bool volume = draw.texture.volume_depth != 0u;
     DrawBindings &bindings = out.bindings;
@@ -316,9 +300,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     out.scale_x = bound.scale_x;
     out.scale_y = bound.scale_y;
     out.samples = bound.samples;
-    out.ao_done = presenter->ao_done;
     out.depth_copy = presenter->segment.depth_copy;
-    out.replay_depth = presenter->segment.replay_depth;
     return RECOMP_D3D_PRESENTER_OK;
 }
 

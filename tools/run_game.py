@@ -120,7 +120,7 @@ def saved_settings():
         options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
         options["dump_textures"] = saved["textureDump"]
-    for key, option in (("ambientOcclusion", "ao"), ("smaa", "smaa"), ("widescreen", "widescreen"),
+    for key, option in (("smaa", "smaa"), ("widescreen", "widescreen"),
                         ("vrr", "vrr"), ("skipIntro", "skip_intro"),
                         ("surround", "surround"), ("unlockAll", "unlock_all"), ("vulkan", "vulkan"),
                         ("d3d12", "d3d12"), ("freeCamera", "free_camera"), ("randomCpuCostumes", "random_cpu_costumes"),
@@ -259,7 +259,7 @@ def settings_env(env, cli, saved, swimsuits=None):
     options.update((name, value) for name, value in cli.items() if value is not None)
     env = dict(env)
     for name, option in (("RECOMP_D3D_WIDESCREEN", "widescreen"),
-                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"), ("RECOMP_D3D_AO", "ao"),
+                         ("RECOMP_D3D_MSAA", "msaa"), ("RECOMP_D3D_SMAA", "smaa"),
                          ("RECOMP_AUDIO_SURROUND", "surround"), ("RECOMP_D3D_VRR", "vrr"),
                          ("RECOMP_FREE_CAMERA", "free_camera"),
                          ("RECOMP_RANDOM_CPU_COSTUMES", "random_cpu_costumes"),
@@ -604,7 +604,7 @@ def show_error(game, message):
 
 
 def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), analog_polls=(),
-        widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
+        widescreen=None, msaa=None, smaa=None, sharpen=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
         dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None,
@@ -627,7 +627,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
-    cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, ao=ao, resolution=resolution,
+    cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, resolution=resolution,
                surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
                dump_textures=dump_textures, lighting=lighting, fps=fps,
                ui_upscale=ui_upscale, menu_categories=menu_categories)
@@ -837,8 +837,8 @@ if __name__ == "__main__":
                         help="Apply SMAA Ultra after MSAA resolve")
     parser.add_argument("--sharpen", choices=("off", "low", "medium", "high"),
                         help="Sharpens after anti-aliasing with AMD FidelityFX CAS")
-    parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None,
-                        help="Darkens creases and contact areas with screen-space ambient occlusion")
+    # Shortcuts made for older builds still pass --ao; it is ignored.
+    parser.add_argument("--ao", action=argparse.BooleanOptionalAction, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--lighting", choices=("original", "per-pixel"),
                         help="Lights characters and stages per pixel instead of per vertex")
     parser.add_argument("--ui-upscale", action=argparse.BooleanOptionalAction, default=None,
@@ -899,6 +899,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     gui_errors = wants_dialog(args.gui_errors or args.launcher, args.play)
     game = args.game
+    if args.ao:
+        print("--ao was removed and is ignored", file=sys.stderr)
     try:
         if args.launcher and not open_launcher():
             raise SystemExit(0)
@@ -910,7 +912,7 @@ if __name__ == "__main__":
                              args.input_a_pulse_at, args.isolated, args.input_buttons_pulse_at,
                              args.input_analog_pulse_at,
                              args.screen if args.screen is not None else args.widescreen,
-                             args.msaa, args.smaa, args.sharpen, args.ao, args.resolution, args.story_finale,
+                             args.msaa, args.smaa, args.sharpen, args.resolution, args.story_finale,
                              args.skip_intro or saved.get("skip_intro", False),
                              args.unlock_all and saved.get("unlock_all", True),
                              args.surround, args.vrr,

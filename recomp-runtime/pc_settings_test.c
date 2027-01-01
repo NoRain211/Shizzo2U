@@ -527,7 +527,7 @@ int main(void)
 {
     recomp_runtime.registers.esp = STACK;
     make_layout();
-    const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
+    const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
     host.microphone = host_microphone;
@@ -564,10 +564,9 @@ int main(void)
         rd32(0x0067afa0u + 4u * 19u) != 0u && rd32(0x0067af00u + 4u * 19u) != 0u &&
         rd32(0x0067b040u + 4u * 19u) != 0u);
     expect("choices kept", recomp_pc_settings_choice(RECOMP_PC_SCREEN) == 4u &&
-        recomp_pc_settings_choice(RECOMP_PC_INTRO) == 1u && recomp_pc_settings_choice(RECOMP_PC_SHARPEN) == 0u &&
-        recomp_pc_settings_choice(RECOMP_PC_AO) == 0u);
+        recomp_pc_settings_choice(RECOMP_PC_INTRO) == 1u && recomp_pc_settings_choice(RECOMP_PC_SHARPEN) == 0u);
     expect("choice counts", recomp_pc_settings_choices(RECOMP_PC_MSAA) == 4u &&
-        recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u && recomp_pc_settings_choices(RECOMP_PC_AO) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
@@ -609,14 +608,13 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_MICROPHONE) &&
         recomp_pc_settings_applies_now(RECOMP_PC_SOCD) && recomp_pc_settings_applies_now(RECOMP_PC_STICK_DEADZONE) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
-        !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
+        !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
     recomp_pc_settings_set_live(RECOMP_PC_MSAA, true);
     recomp_pc_settings_set_live(RECOMP_PC_SHARPEN, true);
-    recomp_pc_settings_set_live(RECOMP_PC_AO, true);
     recomp_pc_settings_set_live(RECOMP_PC_FREE_CAMERA, false); /* as online */
     expect("renderer rows", recomp_pc_settings_applies_now(RECOMP_PC_MSAA) &&
-        recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) && recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS));
 
     /* Row counts: the top list is the game's, page 19 Display's six settings, others the game's. */
@@ -686,14 +684,14 @@ int main(void)
     expect("labels only while drawing", hook(0x000910a0u, (uint32_t[2]){19u, 0u}, 2u) == 0x9900u &&
         hook(0x00090ad0u, &category_layout_page, 1u) == layout);
 
-    /* Down to Graphics shows its five settings; right goes into them. */
+    /* Down to Graphics shows its four settings; right goes into them. */
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("graphics", rd16(CURSORS + 2u) == 1u && label_cursors[0] == 1u && label_list_counts[1] == 5u &&
-        ascii(label_lists[1][0]) == 'M' && ascii(label_lists[1][4]) == 'L' && changed_setting == 99u);
+    expect("graphics", rd16(CURSORS + 2u) == 1u && label_cursors[0] == 1u && label_list_counts[1] == 4u &&
+        ascii(label_lists[1][0]) == 'M' && ascii(label_lists[1][3]) == 'L' && changed_setting == 99u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
@@ -702,7 +700,7 @@ int main(void)
     expect("into the settings", rd16(CURSORS + 2u) == 0u && label_cursors[0] == 1u && mark_cursors[0] == 0xffffu &&
         label_cursors[1] == 0u && mark_cursors[1] == 0u && changed_setting == 99u);
     const uint32_t msaa_help[3] = {19u, 0u, 0u}, smaa_help[3] = {19u, 1u, 0u}, sharpen_help[3] = {19u, 2u, 0u},
-        lighting_help[3] = {19u, 4u, 0u};
+        lighting_help[3] = {19u, 3u, 0u};
     /* A setting's help says what it does; a live one adds nothing about timing. */
     hook(0x00091560u, msaa_help, 3u);
     expect("live help", help_page == 0u && help_cursor == 0u &&
@@ -721,7 +719,7 @@ int main(void)
     hook(0x00091560u, sharpen_help, 3u);
     expect("sharpen help", strcmp(help_line(help_text), "FidelityFX CAS sharpening applied after anti-aliasing.") == 0);
     hook(draw, &context, 1u);
-    expect("values", value_count == 5u && ascii(values[2]) == 'L' && ascii(values[4]) == 'O'); /* Low, Original */
+    expect("values", value_count == 4u && ascii(values[2]) == 'L' && ascii(values[3]) == 'O'); /* Low, Original */
     /* Back returns to the categories, on Graphics; confirm goes in again. */
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -1631,10 +1629,10 @@ int main(void)
     expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 6u && titles == 1u &&
         title_width > 0x1000u && descriptions == 1u && left_texts == 6u && centred_texts == 6u && right_texts == 6u &&
         sounds == 0u);
-    quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
+    quick_press(0x2u);   /* Down: the next category, drawn with its four settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
+    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 4u);
     quick_press(0x1u);   /* Up: back to the first */
     quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has seven in Quick Settings */
     plates = 0u;

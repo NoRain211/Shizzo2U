@@ -128,7 +128,7 @@ once the build succeeds.
 
 `./launcher.sh` opens the same menu as the Windows launcher: choose **DOA2
 Ultimate** or **DOA1 Ultimate** under **Title** on the **GAME** page, plus
-resolution, MSAA, SMAA, sharpening, ambient occlusion, lighting and widescreen on
+resolution, MSAA, SMAA, sharpening, lighting and widescreen on
 **VIDEO**, stereo or 5.1 on **AUDIO** and, for DOA2 Ultimate, the intro skip on
 **GAMEPLAY**. **Start Game** on the **GAME** page saves them to `private/launcher.json` and starts the chosen
 game. A `private/launcher-background.png` (or `.jpg` on macOS) replaces its
@@ -264,7 +264,7 @@ it cannot find the disc, run it once with the ISO path as before.
 
 - MSAA stops at the 8x SDL_GPU supports (Apple GPUs at 4x); a higher choice
   falls back as on Windows. SMAA runs the same upstream shader, and CAS
-  sharpening follows it. With MSAA, ambient occlusion reads a copy of the
+  sharpening follows it. With MSAA, motion vectors read a copy of the
   depth that the scene's draws write and resolve, since SDL_GPU cannot sample
   a multisampled depth.
 - SDL_GPU has no geometry shaders or occlusion queries. Wide and antialiased

@@ -554,12 +554,12 @@ class SchemaTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
             (Path(folder) / "private").mkdir()
             self.assertIs(run_game.swimsuits_enabled(), SCHEMA["swimsuits"]["default"])
-            options = {"height": "resolution", "textureDump": "dump_textures", "ambientOcclusion": "ao",
+            options = {"height": "resolution", "textureDump": "dump_textures",
                        "skipIntro": "skip_intro", "unlockAll": "unlock_all", "freeCamera": "free_camera",
                        "randomCpuCostumes": "random_cpu_costumes", "uiUpscale": "ui_upscale",
                        "menuCategories": "menu_categories"}
             # run_game.py passes these on; the runner reads the rest of launcher.json itself.
-            for key in ("game", "height", "msaa", "sharpen", "lighting", "fps", "textureDump", "ambientOcclusion",
+            for key in ("game", "height", "msaa", "sharpen", "lighting", "fps", "textureDump",
                         "smaa", "vrr", "skipIntro", "surround", "unlockAll", "vulkan", "freeCamera",
                         "randomCpuCostumes", "uiUpscale", "menuCategories"):
                 for value in values(key):
@@ -585,13 +585,13 @@ $asm = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE)
 $asm.GetType('Game').GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
 $type = $asm.GetType('LauncherForm')
 $form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
-foreach ($name in 'smaa', 'ao', 'vrr') {
+foreach ($name in 'smaa', 'freeCamera', 'vrr') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     "$($row.Label)|$($row.Index)|$($row.Default)|$(($row.Names -join ','))"
 }
 '''
         changed = json.loads(json.dumps(SCHEMA))
-        for key, default in (("smaa", False), ("ambientOcclusion", True)):
+        for key, default in (("smaa", False), ("freeCamera", True)):
             changed[key].update(label="From schema", default=default)
         # Reversed choice order is incompatible with the launcher's index mapping and must be rejected as a unit.
         changed["vrr"].update(label="Reversed", default=True, choices=list(reversed(changed["vrr"]["choices"])))
@@ -601,7 +601,7 @@ foreach ($name in 'smaa', 'ao', 'vrr') {
             (root / "private").mkdir()
             (root / "tools").mkdir()
             (root / NAME).write_text(json.dumps(changed), encoding="utf-8")
-            (root / "private/launcher.json").write_text(json.dumps({"ambientOcclusion": False}))
+            (root / "private/launcher.json").write_text(json.dumps({"freeCamera": False}))
             env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
                        RECOMP_LAUNCHER_TEST_ROOT=str(root))
             result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",

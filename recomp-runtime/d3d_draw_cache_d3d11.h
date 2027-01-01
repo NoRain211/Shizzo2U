@@ -386,9 +386,6 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         : validateDraw(draw, resolved.layout, resolved.topology);
     if (valid != RECOMP_D3D_PRESENTER_OK) return valid;
 
-    // Before the layer this draw starts, so ambient occlusion cannot touch it.
-    recompD3dAoDrawBoundary(presenter->ao, presenter->ao_scene, presenter->ao_done,
-        presenter->ao_projection, presenter->ao_fog, draw, resolved.layout, [presenter] { runAo(presenter); });
     recompD3dMotionDrawBoundary(presenter->motion.vectors, presenter->motion_scene,
         presenter->motion_done, presenter->motion_camera, presenter->motion_jitter,
         mainWidth(presenter), mainHeight(presenter), presenter->config.width,
