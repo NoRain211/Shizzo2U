@@ -195,7 +195,7 @@ static unsigned christie_base_count = 5u;
 static bool manifest_mods = false;
 static bool duplicate_mod = false;
 static const char *manifest_paths[8];
-static struct { char stem[12], path[2][48]; } hair_mods[64]; /* Kasumi's only mods while there are any */
+static struct { char stem[12], path[2][48]; } hair_mods[72]; /* Kasumi's only mods while there are any */
 static unsigned hair_mod_count;
 static void stub_christie_unlocked(void)
 {
@@ -537,11 +537,29 @@ static void add_hair_mod(const char *mod, const char *stem)
     ++hair_mod_count;
 }
 
+/* Another name for the files of the last mod added as stem. */
+static void copy_hair_mod(const char *stem, const char *copy)
+{
+    unsigned from = hair_mod_count;
+    while (from-- > 0u && strcmp(hair_mods[from].stem, stem) != 0) {}
+    CHECK(from < hair_mod_count);
+    if (from >= hair_mod_count) return;
+    hair_mods[hair_mod_count] = hair_mods[from];
+    snprintf(hair_mods[hair_mod_count++].stem, sizeof hair_mods[0].stem, "%s", copy);
+}
+
 static void remove_hair_mods(void)
 {
     for (unsigned i = 0u; i < hair_mod_count; ++i)
         for (unsigned k = 0u; k < 2u; ++k) remove(hair_mods[i].path[k]);
     hair_mod_count = 0u;
+}
+
+static void reinstall_hair_mods(void)
+{
+    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+    ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+    recomp_extra_costumes_install();
 }
 
 /* A player with one DOA4 outfit on Cos. 1, one of two colors in slot 30, their other
@@ -559,13 +577,75 @@ static unsigned install_hair_mods(unsigned first, unsigned own, const char *own_
         snprintf(stem, sizeof stem, "%02u", slot);
         add_hair_mod("mine", stem);
     }
-    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
-    ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
-    recomp_extra_costumes_install();
+    reinstall_hair_mods();
     const RecompCostumeUnit *mine;
     const unsigned count = recomp_extra_costumes_units(&mine);
     memcpy(units, mine, count * sizeof *units);
     return count;
+}
+
+/* Duplicates are found whatever the slots left, and take none. */
+static void test_duplicate_outfits(void)
+{
+    const RecompCostumeUnit *units;
+    uint8_t g = 0u, c = 0u;
+    char stem[12];
+    remove_hair_mods();
+    add_hair_mod("mine", "00");
+    add_hair_mod("mine", "00_1");
+    for (unsigned i = 0u; i < 45u; ++i) { /* 47 of the 48 slots */
+        if (i % 8u == 0u) snprintf(stem, sizeof stem, "%02u", 1u + i / 8u);
+        else snprintf(stem, sizeof stem, "%02u_%u", 1u + i / 8u, i % 8u);
+        add_hair_mod("mine", stem);
+    }
+    copy_hair_mod("00", "10");
+    copy_hair_mod("00_1", "10_1");
+    copy_hair_mod("00", "11"); /* shares only its first color, and has one slot left */
+    add_hair_mod("mine", "11_1");
+    copy_hair_mod("00", "12"); /* no slot left */
+    copy_hair_mod("00_1", "12_1");
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 8u && units[7].variants == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "10_1", 20u, &g, &c) && g == 20u && c == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "11", 20u, &g, &c) && g == 27u && c == 0u);
+    CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "11_1", 20u, &g, &c));
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "12_1", 20u, &g, &c) && g == 20u && c == 1u);
+
+    /* More discarded files than slots, one with a hairstyle that cannot load. */
+    remove_hair_mods();
+    add_hair_mod("mine", "00");
+    add_hair_mod("mine", "00_1");
+    add_hair_mod("mine", "00_2");
+    for (unsigned slot = 1u; slot < 20u; ++slot) {
+        for (unsigned col = 0u; col < 3u; ++col) {
+            char from[12];
+            snprintf(from, sizeof from, col == 0u ? "00" : "00_%u", col);
+            snprintf(stem, sizeof stem, col == 0u ? "%02u" : "%02u_%u", slot, col);
+            copy_hair_mod(from, stem);
+        }
+    }
+    add_hair_mod("mine", "19h1");
+    remove(hair_mods[hair_mod_count - 1u].path[1]);
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 1u);
+    for (unsigned slot = 1u; slot < 20u; ++slot) {
+        snprintf(stem, sizeof stem, "%02u_2", slot);
+        CHECK(recomp_extra_costume_resolve_stem(CHARACTER, stem, 20u, &g, &c) && g == 20u && c == 2u);
+    }
+
+    /* Outfits on a stock row, whose duplicate has a hairstyle too. */
+    remove_hair_mods();
+    add_hair_mod("mine", "s00_0");
+    add_hair_mod("mine", "s00_0h1");
+    copy_hair_mod("s00_0", "s00_1");
+    copy_hair_mod("s00_0h1", "s00_1h1");
+    copy_hair_mod("s00_0", "s00_2"); /* without the hairstyle */
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 2u);
+    uint8_t kept = 0u;
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "s00_0h1", 20u, &g, &kept));
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "s00_1h1", 20u, &g, &c) && c == kept);
+    remove_hair_mods();
 }
 
 static unsigned file_of(unsigned id) { return WORD(WORD(PAIRS_AT) + id * 4u) & 0xffffu; }
@@ -722,7 +802,7 @@ static void test_doa4_hairs(void)
     CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "47", 20u, &g, &c) && ram[WORD(WIDTHS_AT)] == 4u);
     CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "30h1", 20u, &g, &c));
 
-    remove_hair_mods();
+    test_duplicate_outfits();
     remove("ec_hair_test/doa4/costumes/._doa4_manifest.json");
     for (unsigned i = sizeof DIRS / sizeof DIRS[0]; i-- > 0u;) test_rmdir(DIRS[i]);
 }

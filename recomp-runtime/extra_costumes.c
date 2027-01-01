@@ -120,7 +120,8 @@ typedef struct CostumeRow {
     uint8_t added, added_groups, standalone_added, stock_replaced;
     uint8_t extra[SLOTS];
     char extra_stem[SLOTS][20];
-    struct { char stem[20]; uint8_t id; } aliases[SLOTS];
+    /* Duplicate outfits left out, by the name of their first file, and the one listed instead. */
+    struct { char stem[8], kept[8]; } aliases[SLOTS + MAX_STOCK_GROUPS * MAX_STOCK_EXTRAS];
     uint8_t alias_count;
     uint8_t extra_source[SLOTS];
     char extra_orig_stem[SLOTS][20];
@@ -749,43 +750,45 @@ static bool same_local_files(unsigned c, const char *a, const char *b)
     return true;
 }
 
-/* A matching base can still have a DOA4 hairstyle waiting for a free slot.
-   Keep both outfits in that case, including their saved hairstyle keys. */
-static bool has_pending_hair(const CostumeRow *row, const RecompCostumeUnit *unit, unsigned base)
+static bool pair_loads(unsigned c, const char *stem)
 {
-    for (unsigned v = 0u; v < unit->variants; ++v) {
-        const unsigned next = variant_hairs(unit, v);
-        if (next < MAX_HAIRS) {
-            char key[48];
-            snprintf(key, sizeof key, "costumes/%02u/%sh%u.xpr", unit->character, row->extra_stem[base], next);
-            if (recomp_mod_replacement(key)) return true;
-        }
-        base += next;
-    }
-    return false;
+    CostumeFile pair[2];
+    return costume_pair_inspect(c, stem, NULL, pair);
 }
 
-static void add_local_unit(CostumeRow *row, const RecompCostumeUnit *unit, unsigned first)
+/* Compares every color and hairstyle by name, loaded or not: a DOA4 hairstyle, or
+   a color past the last slot, still tells two outfits apart. */
+static bool same_outfit(unsigned c, const char *a, const char *b, unsigned cols)
 {
-    /* The DOA3 disc and Booster Pack can supply the same outfit. Keep the
-       first complete row and resolve remembered picks from either import. */
-    const unsigned count = row->added - first;
-    for (unsigned i = 0u; i < row->unit_count && row->alias_count + count <= SLOTS; ++i) {
-        if (!same_unit(&row->units[i], unit)) continue;
-        const unsigned kept = row->unit_first[i];
-        if (has_pending_hair(row, unit, first) || has_pending_hair(row, unit, kept)) continue;
-        unsigned k = 0u;
-        while (k < count && same_local_files(unit->character, row->extra_stem[kept + k],
-            row->extra_stem[first + k])) ++k;
-        if (k != count) continue;
-        for (k = 0u; k < count; ++k) {
-            memcpy(row->aliases[row->alias_count].stem, row->extra_stem[first + k], sizeof row->extra_stem[0]);
-            row->aliases[row->alias_count++].id = (uint8_t)(FIRST_EXTRA + kept + k);
+    for (unsigned col = 0u; col < cols; ++col) {
+        for (unsigned h = 0u; h < MAX_HAIRS; ++h) {
+            char tail[8] = "", left[20], right[20];
+            if (col != 0u && h != 0u) snprintf(tail, sizeof tail, "_%uh%u", col, h);
+            else if (col != 0u) snprintf(tail, sizeof tail, "_%u", col);
+            else if (h != 0u) snprintf(tail, sizeof tail, "h%u", h);
+            snprintf(left, sizeof left, "%.8s%s", a, tail);
+            snprintf(right, sizeof right, "%.8s%s", b, tail);
+            if (same_local_files(c, left, right)) continue;
+            if ((col == 0u && h == 0u) || pair_loads(c, left) || pair_loads(c, right)) return false;
+            break; /* neither has it, nor any hairstyle after it */
         }
-        row->added = (uint8_t)first;
-        return;
     }
-    place_unit(row, unit, first, BOTH_OWN, (uint8_t)first);
+    return true;
+}
+
+/* The DOA3 disc and Booster Pack can supply the same outfit. Lists only the
+   first, and remembers the other's name for picks saved with it. */
+static bool alias_duplicate(unsigned c, CostumeRow *row, const char *stem, unsigned group)
+{
+    for (unsigned i = 0u; i < row->unit_count; ++i) {
+        const char *kept = row->extra_stem[row->unit_first[i]];
+        if (row->units[i].group != group ||
+            !same_outfit(c, kept, stem, group == RECOMP_COSTUME_STANDALONE ? MAX_COLS : 1u)) continue;
+        snprintf(row->aliases[row->alias_count].stem, sizeof row->aliases[0].stem, "%.7s", stem);
+        snprintf(row->aliases[row->alias_count++].kept, sizeof row->aliases[0].kept, "%.7s", kept);
+        return true;
+    }
+    return false;
 }
 
 static void list_local_unit(unsigned c, const CostumeRow *row, unsigned at)
@@ -921,30 +924,34 @@ static void install_row(unsigned c)
 
     /* Mod variants attached to stock rows: costumes/<cc>/s<stock_group>_<col>[h<h>]. */
     const unsigned sg_limit = row->stock_groups < MAX_STOCK_GROUPS ? row->stock_groups : MAX_STOCK_GROUPS;
-    for (unsigned g = 0u; g < sg_limit && row->added < SLOTS; ++g) {
-        for (unsigned col = 0u; col < MAX_STOCK_EXTRAS && row->added < SLOTS; ++col) {
+    for (unsigned g = 0u; g < sg_limit; ++g) {
+        for (unsigned col = 0u; col < MAX_STOCK_EXTRAS; ++col) {
             char stem[20];
             snprintf(stem, sizeof stem, "s%02u_%u", g, col);
             RecompCostumeUnit unit = {.character = (uint8_t)c, .group = (uint8_t)g, .variants = 1u};
             const unsigned first = row->added;
-            if (!load_costume_pair(c, row, stem, &unit)) continue;
+            if (alias_duplicate(c, row, stem, g) || row->added == SLOTS ||
+                !load_costume_pair(c, row, stem, &unit)) continue;
             for (unsigned h = 1u; h < MAX_HAIRS && row->added < SLOTS; ++h) {
                 snprintf(stem, sizeof stem, "s%02u_%uh%u", g, col, h);
                 if (stem_source(c, stem) == RECOMP_COSTUME_SOURCE_DOA4) break; /* add_doa4_hairs */
                 if (!load_costume_pair(c, row, stem, &unit)) break;
                 ++unit.hairs;
             }
-            add_local_unit(row, &unit, first);
+            place_unit(row, &unit, first, BOTH_OWN, (uint8_t)first);
         }
     }
 
     /* Standalone extra rows: costumes/<cc>/<slot>[_<col>][h<h>]. */
     uint8_t order[SLOTS];
     order_slots(c, order);
-    for (unsigned at = 0u; at < SLOTS && row->added < SLOTS; ++at) {
+    for (unsigned at = 0u; at < SLOTS; ++at) {
         const unsigned slot = order[at];
         RecompCostumeUnit unit = {.character = (uint8_t)c, .group = RECOMP_COSTUME_STANDALONE};
         const unsigned first = row->added;
+        char name[20];
+        snprintf(name, sizeof name, "%02u", slot);
+        if (alias_duplicate(c, row, name, RECOMP_COSTUME_STANDALONE)) continue;
         for (unsigned col = 0u; col < MAX_COLS && row->added < SLOTS; ++col) {
             char stem[20];
             if (col == 0u) snprintf(stem, sizeof stem, "%02u", slot);
@@ -962,7 +969,7 @@ static void install_row(unsigned c)
             }
             ++unit.variants;
         }
-        if (unit.variants != 0u) add_local_unit(row, &unit, first);
+        if (unit.variants != 0u) place_unit(row, &unit, first, BOTH_OWN, (uint8_t)first);
     }
     add_doa4_hairs(c, row);
 
@@ -1053,9 +1060,13 @@ bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, uns
             return recomp_extra_costume_position(character, FIRST_EXTRA + i, unlocked, group_out, col_out);
         }
     }
-    for (unsigned i = 0u; i < row->alias_count; ++i)
-        if (strcmp(row->aliases[i].stem, stem) == 0)
-            return recomp_extra_costume_position(character, row->aliases[i].id, unlocked, group_out, col_out);
+    for (unsigned i = 0u; i < row->alias_count; ++i) {
+        const size_t length = strlen(row->aliases[i].stem);
+        if (strncmp(row->aliases[i].stem, stem, length) != 0 || strchr("_h", stem[length]) == NULL) continue;
+        char kept[20]; /* its color and hairstyle, of the outfit listed instead */
+        snprintf(kept, sizeof kept, "%s%.11s", row->aliases[i].kept, stem + length);
+        return recomp_extra_costume_resolve_stem(character, kept, unlocked, group_out, col_out);
+    }
     return false;
 }
 
