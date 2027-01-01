@@ -25,6 +25,9 @@ void recomp_live_set_accessory_item_body(RecompFunction body);
 /* The same for the 0x286790 view test hook. */
 void recomp_live_set_view_test_body(RecompFunction body);
 
+/* Shared by the offline shadow-map hook and Live's hidden replay frames. */
+void recomp_fighter_ground_shadow(void);
+
 /* netplay_session.cpp: Live / rollback session state for this boot. Declared
    here because live_fight.c is C and netplay_session.h is C++. */
 bool recomp_netplay_session_live(void);

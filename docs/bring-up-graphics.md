@@ -56,13 +56,16 @@ before gamma. Both can run together. SDL_GPU's main depth is D32F with stencil;
 format. Each falls back to the other where unsupported. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
 adds AMD FidelityFX CAS sharpening after anti-aliasing; unset or 0 leaves it
 off. SDL_GPU can neither sample nor resolve a multisampled depth, so with
-MSAA, motion vectors read a single-sample copy: the
+MSAA, dynamic shadows and motion vectors read a single-sample copy: the
 main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
-1 - z without motion vectors) color target, which they resolve and
+1 - z without motion vectors) color target, which those passes resolve and
 read; silhouette edges then see the samples' average depth. Direct3D 11 reads
-sample 0 of its multisampled depth; at feature level 10.0 it cannot, and motion
-vectors stay off with MSAA.
-`RECOMP_D3D_LIGHTING=realistic` (PC SETTINGS **Lighting: Realistic**) reruns the
+sample 0 of its multisampled depth; at feature level 10.0 it cannot, and the
+passes that read it stay off with MSAA. The scene helpers they share (the
+depth-written scene draw test, the projection and table fog, the working size)
+live in `d3d_scene.h`.
+`RECOMP_D3D_LIGHTING=realistic` (PC SETTINGS **Lighting: Realistic**, and Shadows: Map
+for fighters) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
 position; vertex programs keep their own lighting. On a scaled target a
 slope-scaled depth bias is exact per guest pixel: the pixel shader writes
@@ -98,6 +101,26 @@ texture, so the render scale already reaches it and the game's own soft edge is
 all there is. The stage floor mirror's 512x256 target is not a shadow: it has its own
 depth and scales with the render scale. Bloom looks the same as at 480. SDL_GPU
 parity (MSAA above 8x) is separate work.
+
+**Optional lighting.** Shadow Map uses a separate host depth target.
+The hook at `0x632e0` in `fighter_shadow.c` consumes the pending stencil flag
+at `0x854de0` on hidden rollback draws and while a replacement shadow is
+available. The Live session test replays the same delayed inputs under both
+settings and compares the confirmed frame 30 hashes. It uses an in-memory
+peer and a stub for the guest draw body.
+While a map is up, `fighter_draw` (`0x5b490`, `program_manual.c`) draws body
+parts the camera culls, so a fighter's shadow stays whole at the edge of the
+screen. Only the model draws skip the view-cone test: a thrown accessory uses
+the same test to come to rest, which is fight state. The hook also marks the
+fighters' draws; every other caster is stage and stays cached off screen.
+A cached caster the guest stops drawing in plain view beyond the fighters (smashed
+props, landed debris) is dropped. All of them are dropped when the fighters
+enter another area of the stage (`0x8783a9`, `0x87d570`): each area has its own
+coordinates, and a round reset can go back to the first with no blank frame.
+A shadow fades out 8 to 14 m from its caster, because the guest's light is
+nearly level on some stages and a far wall would cover the whole arena.
+Interpolated frames reuse 60 Hz shadow maps.
+See [development.md](development.md) for settings and diagnostics.
 
 **Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180
 or 240 fps interpolates frames in the presenter (`d3d_interp.h`,

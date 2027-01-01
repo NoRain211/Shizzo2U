@@ -3,7 +3,7 @@
 // (Roslyn targeting net48):
 //   Launcher.exe builds the game from your Disc 2 ISO, picks resolution,
 //     display mode, anti-aliasing, SMAA, sharpening,
-//     lighting, texture filtering, widescreen,
+//     lighting, texture filtering, dynamic shadows, widescreen,
 //     the renderer (Direct3D 11, Vulkan or Direct3D 12),
 //     VRR, the intro skip, 5.1 surround, the free camera and texture dumping,
 //     remembers them in private\launcher.json, then plays.
@@ -559,6 +559,7 @@ class LauncherForm : Form
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "21:9", "32:9" };
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
     static readonly string[] Lightings = { "original", "realistic" };
+    static readonly string[] Shadows = { "original", "map" };
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
@@ -588,7 +589,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, lighting, anisotropy, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, lighting, anisotropy, shadows, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -804,6 +805,7 @@ class LauncherForm : Form
             case "msaa": expectedValues = Samples.Cast<object>().ToArray(); break;
             case "sharpen": expectedValues = Sharpens.Cast<object>().ToArray(); break;
             case "lighting": expectedValues = Lightings.Cast<object>().ToArray(); break;
+            case "shadows": expectedValues = Shadows.Cast<object>().ToArray(); break;
             case "vulkan": expectedValues = new object[] { false, true, true }; break;
             case "hitVoiceVolume": expectedValues = new object[] { null, "quiet", "normal", "loud" }; break;
             case "voiceChat": expectedValues = VoiceChats.Cast<object>().ToArray(); break;
@@ -911,6 +913,9 @@ class LauncherForm : Form
             Index = Math.Max(0, Array.IndexOf(Lightings, Game.Str(settings, "lighting", "original"))) };
         bool savedAniso = Game.Bool(settings, "anisotropy", false) || Game.Int(settings, "anisotropy", 0) >= 2; // older files hold the filter level
         anisotropy = Choice("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles", new[] { "Off", "16x" }, savedAniso, 0);
+        shadows = new Row { Label = "Dynamic Shadows", Info = "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
+            Names = new[] { "Original", "Shadow Map" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(Shadows, Game.Str(settings, "shadows", "original"))) };
         uiUpscale = Choice("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", new[] { "Off", "On" }, Game.Bool(settings, "uiUpscale", true), 1, true);
         advancedRow = new Row { Label = "Advanced", Action = "toggle-advanced", Info = "Show or hide graphics backend (Renderer) and Variable Refresh Rate (VRR)" };
         renderer = new Row { Label = "Renderer", Advanced = true, Info = "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on AMD handhelds",
@@ -965,8 +970,8 @@ class LauncherForm : Form
             new Page { Name = "Game", Info = "", Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
                 gameRow, chooseGame, importRow } },
-            new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, lighting, and graphics backend settings",
-                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, uiUpscale, advancedRow, renderer, vrr } },
+            new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, lighting, shadow, and graphics backend settings",
+                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, shadows, uiUpscale, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voices, voice clips and online chat",
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" },
@@ -985,7 +990,7 @@ class LauncherForm : Form
         var schema = Game.LoadSchema();
         foreach (var pair in new Dictionary<string, Row> {
             { "game", gameRow }, { "game_source", chooseGame }, { "height", resolution }, { "displayMode", displayModeRow }, { "screen", screen }, { "fps", fps },
-            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "lighting", lighting }, { "anisotropy", anisotropy },
+            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "lighting", lighting }, { "anisotropy", anisotropy }, { "shadows", shadows },
             { "uiUpscale", uiUpscale }, { "vulkan", renderer }, { "vrr", vrr }, { "surround", surround },
             { "hitVoiceVolume", voiceSetting }, { "voiceChat", voiceChat }, { "textChat", textChat },
             { "skipIntro", intro }, { "menuCategories", mainMenu }, { "unlockAll", unlock },
@@ -1266,6 +1271,7 @@ class LauncherForm : Form
         merged["sharpen"] = Sharpens[sharpen.Index];
         merged["lighting"] = Lightings[lighting.Index];
         merged["anisotropy"] = anisotropy.Index == 1;
+        merged["shadows"] = Shadows[shadows.Index];
         // Recalculate an unchanged ultrawide size on Play only if the game hasn't changed it.
         if (screen.Index != savedScreenIndex || (!merged.ContainsKey("screen") && !merged.ContainsKey("widescreen")) ||
             (forPlay && screen.Index == 3 && Game.ScreenShape(merged) == savedShape))

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // macOS launcher: build the game from your Disc 2 ISO and pick resolution, display mode,
-// anti-aliasing, sharpening, lighting, texture filtering, widescreen,
+// anti-aliasing, sharpening, lighting, texture filtering, dynamic shadows, widescreen,
 // VRR, 5.1 surround, DOA4 hit voices, the free camera, the intro skip, unlocks,
 // costumes, the staff-roll dedication card, texture dumping and keyboard bindings, plus Jukebox
 // imports; remember them in private/launcher.json, then exit 0 so launcher.sh starts the game.
@@ -22,6 +22,7 @@ let samples = [1, 2, 4, 8]
 let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
 let lightings = ["original", "realistic"]
+let shadowModes = ["original", "map"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
@@ -249,6 +250,7 @@ func expectedSchemaChoices(_ key: String) -> [(SchemaValue, [String: SchemaValue
     case "msaa": return samples.map { (.int($0), [:]) }
     case "sharpen": return sharpens.map { (.string($0), [:]) }
     case "lighting": return lightings.map { (.string($0), [:]) }
+    case "shadows": return shadowModes.map { (.string($0), [:]) }
     case "hitVoiceVolume": return [(.null, ["hitVoices": .bool(false)]), (.string("quiet"), ["hitVoices": .bool(true)]),
                                    (.string("normal"), ["hitVoices": .bool(true)]), (.string("loud"), ["hitVoices": .bool(true)])]
     case "voiceChat": return voiceChats.map { (.string($0), [:]) }
@@ -456,6 +458,8 @@ final class LauncherView: NSView {
                        ["Original", "Realistic"], lightings.firstIndex(of: stringSetting("lighting", "original")) ?? 0, defaultIndex: 0)
     let anisotropy = Row("Texture Filtering", "16x anisotropic filtering sharpens floors and textures at oblique angles",
                          ["Off", "16x"], anisotropySetting() ? 1 : 0, defaultIndex: 0)
+    let shadows = Row("Dynamic Shadows", "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
+                      ["Original", "Shadow Map"], shadowModes.firstIndex(of: stringSetting("shadows", "original")) ?? 0, defaultIndex: 0)
     let uiUpscale = Row("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", ["Off", "On"],
                         boolSetting("uiUpscale", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let vrr = Row("VRR", "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled",
@@ -521,8 +525,8 @@ final class LauncherView: NSView {
     lazy var pages: [Page] = [
         Page(name: "Game", info: "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs",
              rows: [playRow, gameRow, chooseGame, importDiscRow], hasDefaults: false),
-        Page(name: "Video", info: "Display, frame rate, anti-aliasing, and lighting settings",
-             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, uiUpscale, vrr], hasDefaults: true),
+        Page(name: "Video", info: "Display, frame rate, anti-aliasing, lighting, and shadow settings",
+             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, lighting, anisotropy, shadows, uiUpscale, vrr], hasDefaults: true),
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume and online chat",
              rows: [surround, hitVoices, voiceChat, textChat], hasDefaults: true),
         Page(name: "Gameplay", info: gameplayHint,
@@ -631,7 +635,7 @@ final class LauncherView: NSView {
         }
         let schemaRows: [String: Row] = [
             "game": gameRow, "game_source": chooseGame, "height": resolution, "displayMode": displayMode, "screen": screen, "fps": fps,
-            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "lighting": lighting, "anisotropy": anisotropy,
+            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "lighting": lighting, "anisotropy": anisotropy, "shadows": shadows,
             "uiUpscale": uiUpscale, "vrr": vrr, "surround": surround, "hitVoiceVolume": hitVoices,
             "voiceChat": voiceChat, "textChat": textChat,
             "skipIntro": intro, "menuCategories": mainMenu, "unlockAll": unlock, "randomCpuCostumes": cpuCostumes,
@@ -724,6 +728,7 @@ final class LauncherView: NSView {
             "sharpen": sharpens[sharpen.index],
             "lighting": lightings[lighting.index],
             "anisotropy": anisotropy.index == 1,
+            "shadows": shadowModes[shadows.index],
             "uiUpscale": uiUpscale.index == 1,
             "menuCategories": mainMenu.index == 0,
             "vrr": vrr.index == 1,

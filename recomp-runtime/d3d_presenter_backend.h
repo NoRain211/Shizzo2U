@@ -2,6 +2,7 @@
 #define DOAXBV_RECOMP_D3D_PRESENTER_BACKEND_H
 
 #include "d3d_presenter.h"
+#include "d3d_presenter_capture.h"
 
 #include <string>
 #include <vector>
@@ -76,6 +77,10 @@ void d3d_backend_replay_counts(uint64_t counts[5]);
 void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting);
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
+/* D3dInterpReplayHost::prepare_shadow_packet: marks an interpolated pass
+   (!final_sub) so shadows reuse 60 Hz state, then builds the shadow map
+   from the packet before its pass draws (final_sub), or keeps the 60 Hz map. */
+void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dCapturePacket *packet, bool final_sub);
 /* Ends a frame without a flip: sends its other work (offscreen draws, copies,
    visibility tests) and clears what a PRESENT clears for the next frame. */
 void d3d_backend_discard_present(RecompD3dPresenter *presenter);

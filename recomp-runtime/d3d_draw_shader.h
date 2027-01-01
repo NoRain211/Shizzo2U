@@ -11,12 +11,35 @@
    SDL_GPU presenters. Both compile the same HLSL: D3D11 with D3DCompile, the
    SDL_GPU presenter through SPIR-V (d3d_shader_compiler.h). */
 
+// Evaluate the comparisons at texel centres, then filter the binary results.
+// Quadratic weights agree across texel boundaries as the receiver moves.
+// A shadow fades out from 8 to 14 m from its caster (the map is 48 m deep). The map's right half leaves
+// out far casters, whose fading shadow would hide a nearer one's (kRecompShadowTiles, d3d_shadow.h).
+#define RECOMP_SHADOW_PCF_HLSL \
+    "float3 recompShadowWeights(float d) {\n" \
+    " float2 a = float2(0.5 - d, 0.5 + d);\n" \
+    " return float3(0.5 * a.x * a.x, 0.75 - d * d, 0.5 * a.y * a.y); }\n" \
+    "float recompShadowOcclusion(float2 uv, float z, float texel) {\n" \
+    " float2 p = uv / texel;\n" \
+    " float2 centre = floor(p) + 0.5;\n" \
+    " float3 wx = recompShadowWeights(p.x - centre.x);\n" \
+    " float3 wy = recompShadowWeights(p.y - centre.y);\n" \
+    " float2 occ = 0.0;\n" \
+    " [unroll] for (int y = 0; y < 3; ++y) {\n" \
+    "  [unroll] for (int x = 0; x < 3; ++x) {\n" \
+    "   float2 tap = (centre + float2(x - 1, y - 1)) * texel * float2(0.5, 1.0);\n" \
+    "   float2 gap = z - float2(recompShadowMapAt(tap), recompShadowMapAt(tap + float2(0.5, 0.0)));\n" \
+    "   occ += (gap > 0.0 ? saturate((14.0 - gap * 48.0) / 6.0) : 0.0) * (wx[x] * wy[y]);\n" \
+    "  }\n" \
+    " }\n" \
+    " return max(occ.x, occ.y); }\n"
+
 /* Split into four constant buffers so 2D/unlit draws only upload the small
    core block (672 B) and shader stages bind only what they read:
      b0 Transform         (168 floats,  672 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter/material
      b1 ProgramConstants  (768 floats, 3072 B): vertex program vc[192] (VS only)
-     b2 LightingConstants (336 floats, 1344 B): normal/world matrices, 8 lights and the eye
-                                                position (VS; PS if per-pixel)
+     b2 LightingConstants (360 floats, 1440 B): normal/world matrices, 8 lights, eye pos and the
+                                                forward shadow map (336..359; VS; PS if per-pixel)
      b3 ExtraTransform    (232 floats,  928 B): reflection & projected matrices (VS/PS only when used) */
 constexpr uint32_t kRecompD3dDrawCoreFloats = 168u;
 constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
@@ -25,9 +48,13 @@ constexpr uint32_t kRecompD3dDrawMaterialOffset = 164u;
    fragment shader can read is at or after it (d3d_draw_shader_test checks). */
 constexpr uint32_t kRecompD3dDrawFragmentCoreOffset = 64u;
 constexpr uint32_t kRecompD3dDrawProgramFloats = 192u * 4u;
-constexpr uint32_t kRecompD3dDrawLightingFloats = 336u;
+constexpr uint32_t kRecompD3dDrawLightingFloats = 360u;
 // light_eye_pos: world-space camera position, w = 1 when valid (Realistic local-viewer specular).
 constexpr uint32_t kRecompD3dDrawEyeOffset = 332u;
+// shadow_light_vp, shadow_params and shadow_sun (d3d_shadow.h recomp_shadow_forward_constants).
+constexpr uint32_t kRecompD3dDrawShadowOffset = 336u;
+constexpr uint32_t kRecompD3dDrawShadowFloats = kRecompD3dDrawLightingFloats - kRecompD3dDrawShadowOffset;
+static_assert(kRecompD3dDrawEyeOffset + 4u == kRecompD3dDrawShadowOffset, "eye position sits right before the shadow block");
 constexpr uint32_t kRecompD3dDrawExtraFloats = 232u;
 
 struct RecompD3dDrawConstants {
@@ -95,11 +122,18 @@ inline bool recomp_d3d_draw_lit_layout(const RecompD3dVertexLayout &layout)
 bool recomp_d3d_draw_shader_source(
     const RecompD3dDrawShaderKey &key, RecompD3dVertexLayout &layout, std::string &source);
 
-/* The live lighting and anisotropy settings. */
+/* The live lighting, anisotropy and shadow settings. */
 bool recomp_d3d_draw_per_pixel_lighting();
 uint32_t recomp_d3d_draw_lighting_mode();
 bool recomp_d3d_draw_smooth_normals();
 uint32_t recomp_d3d_draw_anisotropy();
+uint32_t recomp_d3d_draw_shadows_mode();
+// Lighting and shadow modes together: either decides whether a draw is lit per pixel.
+inline uint32_t recomp_d3d_draw_lighting_state()
+{
+    return recomp_d3d_draw_lighting_mode() | recomp_d3d_draw_shadows_mode() << 8u;
+}
+void recomp_d3d_publish_shadow_map(bool ready);
 
 /* The bound target when a draw is recorded. */
 struct RecompD3dDrawTargetState {

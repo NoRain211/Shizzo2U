@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The SDL_GPU presenter's MSAA depth copy that motion vectors read, included inside its anonymous namespace after the helpers it
+/* The SDL_GPU presenter's MSAA depth copy that dynamic shadows and motion
+   vectors read, included inside its anonymous namespace after the helpers it
    reuses. */
 #ifndef DOA2U_RECOMP_D3D_DEPTH_COPY_SDL_H
 #define DOA2U_RECOMP_D3D_DEPTH_COPY_SDL_H
 
 /* SDL_GPU can neither sample nor resolve a multisampled depth target, so with
    MSAA the main target's draws also write their depth to a second color target
-   (msaaDepthCopy) that motion vectors read after resolveDepthCopy. */
+   (msaaDepthCopy) that these passes read after resolveDepthCopy. */
 void releaseMsaaDepthCopy(RecompD3dPresenter *presenter)
 {
     ++presenter->resource_generation;  // ResolvedDraw names the depth copy and its shaders
@@ -22,16 +23,18 @@ void releaseMsaaDepthCopy(RecompD3dPresenter *presenter)
     presenter->segment.depth_copy = nullptr;
 }
 
-// Motion vectors read the depth copy until they have run this frame.
+// Motion vectors and dynamic shadows read the depth copy until each has run this frame.
 bool depthCopyPending(const RecompD3dPresenter *p)
 {
-    return p->motion.vectors && !p->motion_done;
+    return (p->motion.vectors && !p->motion_done) ||
+        (recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP && !p->shadow_scene.done && !p->shadow_failed);
 }
 
 // Whether the settings have draws write the depth copy at all.
 bool depthCopyWanted(const RecompD3dPresenter *presenter)
 {
-    return presenter->msaa_count > 1u && presenter->motion.vectors;
+    return presenter->msaa_count > 1u && (presenter->motion.vectors ||
+        recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP);
 }
 
 // Whether the main target's draws with MSAA also write the depth copy.
@@ -42,8 +45,24 @@ bool msaaDepthSink(const RecompD3dPresenter *presenter, SDL_GPUTexture *color, S
     return depthCopyPending(presenter) && !presenter->msaa_depth_copy_failed;
 }
 
+bool depthCopySupports(const RecompD3dPresenter *presenter, SDL_GPUTextureFormat format)
+{
+    return SDL_GPUTextureSupportsSampleCount(presenter->device, format, presenter->msaa) &&
+        SDL_GPUTextureSupportsFormat(presenter->device, format, SDL_GPU_TEXTURETYPE_2D,
+            SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+}
+
+/* Without motion vectors, the copy stores 1 - z in R16_FLOAT: reversed float keeps
+   ~0.1% relative depth precision all the way to the far plane while halving
+   4K 8x MSAA VRAM & ROP traffic. */
+bool depthCopyReversed(const RecompD3dPresenter *presenter)
+{
+    return presenter->msaa_count > 1u && !presenter->motion.vectors &&
+        depthCopySupports(presenter, SDL_GPU_TEXTUREFORMAT_R16_FLOAT);
+}
+
 /* The draws write their depth to this second color target too, which the
-   motion pass resolves. Null when the device cannot make it. */
+   shadow and motion passes resolve. Null when the device cannot make it. */
 SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter)
 {
     if (presenter->msaa_depth_copy != nullptr) {
@@ -55,22 +74,10 @@ SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter)
         }
         return presenter->msaa_depth_copy;
     }
-    /* Without motion vectors, store 1 - z in R16_FLOAT: reversed float keeps
-       ~0.1% relative depth precision all the way to the far plane while halving
-       4K 8x MSAA VRAM & ROP traffic. */
-    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
-    bool reversed = false;
-    const auto formatSupported = [presenter](SDL_GPUTextureFormat fmt) {
-        return SDL_GPUTextureSupportsSampleCount(presenter->device, fmt, presenter->msaa) &&
-            SDL_GPUTextureSupportsFormat(presenter->device, fmt, SDL_GPU_TEXTURETYPE_2D,
-                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
-    };
-    if (!presenter->motion.vectors && formatSupported(SDL_GPU_TEXTUREFORMAT_R16_FLOAT)) {
-        format = SDL_GPU_TEXTUREFORMAT_R16_FLOAT;
-        reversed = true;
-    }
+    const bool reversed = depthCopyReversed(presenter);
+    const SDL_GPUTextureFormat format = reversed ? SDL_GPU_TEXTUREFORMAT_R16_FLOAT : SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
     const uint32_t width = mainWidth(presenter), height = mainHeight(presenter);
-    if (formatSupported(format)) {
+    if (depthCopySupports(presenter, format)) {
         presenter->msaa_depth_copy = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, format,
             SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, width, height, 1u, 1u, presenter->msaa);
         presenter->msaa_depth_copy_resolved = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, format,
@@ -78,7 +85,7 @@ SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter)
     }
     if (presenter->msaa_depth_copy == nullptr || presenter->msaa_depth_copy_resolved == nullptr) {
         std::fprintf(stderr, "recomp d3d presenter: no depth-copy target at MSAA %u;"
-            " motion vectors stay off\n", presenter->msaa_count);
+            " shadows and motion vectors that need it stay off\n", presenter->msaa_count);
         releaseMsaaDepthCopy(presenter);
         presenter->msaa_depth_copy_failed = true;
         return nullptr;
@@ -94,13 +101,16 @@ SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter)
 }
 
 /* Resolves the MSAA depth copy once per scene/draw batch; discards the MSAA
-   source once no pass still needs it this frame. */
-void resolveDepthCopy(RecompD3dPresenter *presenter)
+   source once no pass still needs it this frame. False when it could not: the
+   resolved copy still holds an older frame. */
+bool resolveDepthCopy(RecompD3dPresenter *presenter)
 {
-    if (presenter->depth_copy_state != DepthCopyState::Dirty) return;
+    if (presenter->depth_copy_state != DepthCopyState::Dirty) return true;
     const bool discard = !depthCopyPending(presenter);
-    resolveTarget(presenter, presenter->msaa_depth_copy, presenter->msaa_depth_copy_resolved, discard);
+    if (!resolveTarget(presenter, presenter->msaa_depth_copy, presenter->msaa_depth_copy_resolved, discard))
+        return false;
     presenter->depth_copy_state = discard ? DepthCopyState::Discarded : DepthCopyState::Resolved;
+    return true;
 }
 
 /* A draw whose depth-copy shader failed draws on without it, and the copy is
@@ -121,15 +131,27 @@ void restartPrecompile(RecompD3dPresenter *presenter)
     presenter->precompile_stop = true;
     if (presenter->precompile.joinable()) presenter->precompile.join();
     presenter->precompile_stop = false;
+    presenter->depth_copy_wanted = depthCopyWanted(presenter);
     try {
         presenter->precompile = std::thread([presenter, scale = presenter->scale, msaa = presenter->msaa_count,
-                depth_copy = depthCopyWanted(presenter), motion = presenter->motion.vectors] {
+                depth_copy = presenter->depth_copy_wanted, motion = presenter->motion.vectors] {
             precompileDrawShaders(presenter, scale != 1.0f && !presenter->native_depth_bias, msaa, depth_copy, motion);
             precompilePipelines(presenter, scale, msaa);
         });
     } catch (const std::system_error &) {
         // They then compile on first use.
     }
+}
+
+/* Shadows switch live, between frames: compile the depth copy's shaders when
+   something starts to read it, and free it when nothing does. */
+void updateMsaaDepthCopy(RecompD3dPresenter *presenter)
+{
+    if (depthCopyWanted(presenter) == presenter->depth_copy_wanted) return;
+    if (!presenter->depth_copy_wanted) return restartPrecompile(presenter);
+    presenter->depth_copy_wanted = false;
+    flushAllSegments(presenter);
+    releaseMsaaDepthCopy(presenter);
 }
 
 /* The draw shader's color as usual and, in a second target, the depth it writes.

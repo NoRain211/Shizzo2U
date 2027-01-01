@@ -101,7 +101,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     // Whatever this draw evicts itself leaves the result stale for later passes.
     out.generation = resource_generation;
     // Read before their use: a change during the draw also leaves it stale.
-    out.lighting_mode = recomp_d3d_draw_lighting_mode();
+    out.lighting_state = recomp_d3d_draw_lighting_state();
     out.anisotropy = recomp_d3d_draw_anisotropy();
     out.host_texture = false;
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
@@ -166,6 +166,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     out.views[4] = sidecars.normal;
     out.views[5] = sidecars.material;
     out.views[6] = sidecars.emissive;
+    out.views[7] = nullptr;  // submitDraw binds the live shadow map
     std::memcpy(out.material_flags, sidecars.flags, sizeof out.material_flags);
 
     const uint32_t aniso = recompD3dDrawAnisotropy(draw, out.layout.pretransformed, out.anisotropy);
@@ -274,6 +275,7 @@ void bindDrawState(
     for (UINT i = 0u; i < 3u; ++i) {
         if (resolved.samplers[i] != nullptr) bindSampler(presenter, i, resolved.samplers[i]);
     }
+    if (presenter->shadow_map_ready) bindSampler(presenter, 3u, presenter->shadow_sampler);
     if (bound.raster != resolved.raster) {
         context->RSSetState(resolved.raster);
         bound.raster = resolved.raster;
@@ -300,14 +302,20 @@ void bindDrawState(
 }
 
 /* Computes and binds draw's constants, or binds the ring slots an earlier pass
-   wrote for its record: the draw is the packet's own, so only its target could
-   have changed them. */
+   wrote for its record: the draw is the packet's own, so only its target and
+   the shadow map, which the packet's last pass rebuilds, could have changed them. */
 RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const ResolvedDraw &resolved, ReplayDraw *record, bool hit, bool geometry_line)
 {
     if (record != nullptr && !presenter->replay_packet_draw) record = nullptr;
+    float shadow[kRecompD3dDrawShadowFloats]{};  // all zero without a forward shadow
+    if (presenter->shadow_map_ready && recomp_d3d_draw_uses_per_pixel_lighting(draw)) {
+        recomp_shadow_forward_constants(presenter->shadow_scene,
+            recomp_shadow_fighters_drawing(presenter->shadow_scene), shadow);
+    }
     if (record != nullptr && hit && record->constant_epoch != 0u &&
-        record->constant_epoch == presenter->constant_epoch) {
+        record->constant_epoch == presenter->constant_epoch &&
+        std::memcmp(record->shadow, shadow, sizeof shadow) == 0) {
         ++presenter->draw_counts.constant_hits;
         bindConstantSlots(presenter, record->constants, geometry_line);
         return RECOMP_D3D_PRESENTER_OK;
@@ -336,12 +344,16 @@ RecompD3dPresenterError bindReplayConstants(RecompD3dPresenter *presenter, const
     }
     std::memcpy(constants.core + kRecompD3dDrawMaterialOffset, resolved.material_flags,
         sizeof resolved.material_flags);
+    if (constants.has_pixel_lighting) {
+        std::memcpy(constants.lighting + kRecompD3dDrawShadowOffset, shadow, sizeof shadow);
+    }
     ConstantSlots slots;
     if (!bindDrawConstants(presenter, constants, geometry_line, slots)) return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     // Without the ring every draw overwrites the same buffers.
     if (record != nullptr && presenter->constant_ring != nullptr) {
         record->constants = slots;
         record->constant_epoch = presenter->constant_epoch;
+        std::memcpy(record->shadow, shadow, sizeof shadow);
     }
     return RECOMP_D3D_PRESENTER_OK;
 }
@@ -404,7 +416,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     ResolvedDraw &resolved = record != nullptr ? record->resolved : presenter->unrecorded_draw;
     const auto holds = [&] {
         return resolved.valid && resolved.generation == resource_generation &&
-            resolved.lighting_mode == recomp_d3d_draw_lighting_mode() &&
+            resolved.lighting_state == recomp_d3d_draw_lighting_state() &&
             resolved.anisotropy == recomp_d3d_draw_anisotropy();
     };
     bool hit = holds();
@@ -413,6 +425,9 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         : validateDraw(draw, resolved.layout, resolved.topology);
     if (valid != RECOMP_D3D_PRESENTER_OK) return valid;
 
+    // An open occlusion query would count the shadow passes; the next draw or copy after it runs them.
+    if (presenter->visibility_active == nullptr || recompD3dSceneDraw(draw, resolved.layout))
+        sceneLightingBoundary(presenter, draw, resolved.layout);
     recompD3dMotionDrawBoundary(presenter->motion.vectors, presenter->motion_scene,
         presenter->motion_done, presenter->motion_camera, presenter->motion_jitter,
         mainWidth(presenter), mainHeight(presenter), presenter->config.width,
@@ -450,6 +465,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     const RecompD3dPresenterError constant_result =
         bindReplayConstants(presenter, draw, resolved, record, hit, geometry_line);
     if (constant_result != RECOMP_D3D_PRESENTER_OK) return constant_result;
+    resolved.views[7] = presenter->shadow_map_ready ? presenter->shadow_srv : nullptr;
     bindDrawState(presenter, draw, resolved, vertex_offset, geometry_line);
 
     /* D3D8 maps clip space onto the viewport and clips there, so a sub-rect

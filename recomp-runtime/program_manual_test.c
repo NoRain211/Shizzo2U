@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "program_manual.h"
+#include "d3d_presenter.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
+#include "pc_settings.h"
 #include "xbox_memory_layout.h"
 #include <setjmp.h>
 #include <stdarg.h>
@@ -27,7 +29,7 @@ static float nine_sixteenths = 0.5625f, seen_shape; /* 0x3c2cec */
 static float back_buffer_shape = 1.5f, seen_reflection; /* 0x877ea0 */
 static uint32_t video_flags;
 static float screen_aspect = 16.0f / 9.0f;
-static uint8_t bgm_mode, bgm_players, bgm_stage_slot, bgm_stage_ids[4];
+static uint8_t bgm_mode, bgm_players, stage_area, bgm_stage_slot, bgm_stage_ids[4];
 static uint8_t bgm_side0_human, bgm_side0_char, bgm_side1_char;
 static uint8_t bgm_story_char, bgm_opp_index, bgm_online_active;
 static uint32_t bgm_frontend_mode, bgm_ret_eax;
@@ -54,6 +56,7 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address == 0x0087cfa0u && width == 1u) return &bgm_mode;
     if (address == 0x008783a8u && width == 1u) return &bgm_players;
     if (address == 0x008783a9u && width == 1u) return &bgm_stage_slot;
+    if (address == 0x0087d570u && width == 1u) return &stage_area;
     if (address >= 0x0087cfa4u && address + width <= 0x0087cfa8u && width == 1u)
         return &bgm_stage_ids[address - 0x0087cfa4u];
     if (address == 0x0087ae30u && width == 1u) return &bgm_side0_human;
@@ -465,6 +468,43 @@ void sub_00279D60(void) { seen_reflection = back_buffer_shape; }
 void sub_0027A070(void) { seen_reflection = back_buffer_shape; }
 void sub_0027A430(void) { seen_reflection = back_buffer_shape; }
 void sub_00280460(void) { seen_reflection = back_buffer_shape; }
+void recomp_fighter_ground_shadow(void) {}
+bool game_render_draw_offscreen;
+static bool shadow_map_active, fighter_drawn_whole;
+bool recomp_d3d_presenter_shadow_active(void) { return shadow_map_active; }
+uint8_t recomp_d3d8_drawing_fighter;
+uint16_t recomp_d3d8_stage_area;
+static uint8_t seen_fighter;
+void sub_0005B490(void)
+{
+    fighter_drawn_whole = game_render_draw_offscreen;
+    seen_fighter = recomp_d3d8_drawing_fighter;
+}
+void sub_00288A00(void) { seen_fighter = recomp_d3d8_drawing_fighter; }
+
+/* Fighters are drawn whole only while a shadow map is up. Their draws, and the
+   first queue flush after them, are marked as fighter draws. */
+static int test_fighter_draw(void)
+{
+    const RecompFunction flush = recomp_lookup_manual(0x00288a00u);
+    for (int i = 0; i < 2; ++i) {
+        shadow_map_active = i != 0;
+        recomp_lookup_manual(0x0005b490u)();
+        if (fighter_drawn_whole != shadow_map_active || game_render_draw_offscreen ||
+            seen_fighter != RECOMP_D3D_FIGHTER_DRAW || recomp_d3d8_drawing_fighter != 0u) return 0;
+        flush();
+        if (seen_fighter != RECOMP_D3D_FIGHTER_QUEUE || recomp_d3d8_drawing_fighter != 0u) return 0;
+        flush();
+        if (seen_fighter != 0u) return 0;
+    }
+    bgm_stage_slot = 1u;
+    stage_area = 3u;
+    recomp_lookup_manual(0x0005b490u)();
+    bgm_stage_slot = stage_area = 0u;
+    if (recomp_d3d8_stage_area != 0x103u) return 0;
+    flush();
+    return 1;
+}
 
 /* The culling views see the screen's shape during the call; the shared values come back after. */
 static int test_culling_shape(void)
@@ -918,10 +958,11 @@ int main(void)
     if (recomp_lookup_manual(0x000d9300u) != NULL || recomp_lookup_manual(0x00069180u) != NULL) return 1;
     recomp_skip_intro = true;
     if (!test_fmod() || !test_startup_legal_skip() || !test_startup_logo_skip() ||
-        !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
+        !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() || !test_fighter_draw() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
         !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
-        !test_extra_costumes_christie_chaining() || !test_stream_middleware_tick()) return 1;
+        !test_extra_costumes_christie_chaining() || !test_stream_middleware_tick() ||
+        recomp_lookup_manual(0x000632e0u) != recomp_fighter_ground_shadow) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

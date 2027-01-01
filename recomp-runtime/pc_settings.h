@@ -57,6 +57,7 @@ enum RecompPcSetting {
     RECOMP_PC_SOCD,          /* Neutral, Up Priority, Last Input, Off (RecompInputSocd, input_host_win32.h) */
     RECOMP_PC_STICK_DEADZONE, /* Off, 10-30%: both sticks' radial deadzone (RECOMP_PC_DEADZONES) */
     RECOMP_PC_ANISOTROPY,    /* Off, 16x: 3D anisotropic texture filtering */
+    RECOMP_PC_SHADOWS,       /* Original, Shadow Map: dynamic directional shadow map */
     RECOMP_PC_SETTING_COUNT
 };
 

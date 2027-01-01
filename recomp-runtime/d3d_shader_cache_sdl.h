@@ -168,7 +168,7 @@ ShaderPair lookupShaders(RecompD3dPresenter *presenter, const RecompD3dDrawShade
         pair.ps_buffers = ps_buffers;
         pair.vertex = createShader(presenter, hlsl, true, defines, 0u, vs_buffers);
         pair.fragment = pair.vertex
-            ? createShader(presenter, hlsl, false, defines, 7u, ps_buffers) : nullptr;
+            ? createShader(presenter, hlsl, false, defines, 8u, ps_buffers) : nullptr;
         if (pair.fragment == nullptr && pair.vertex != nullptr) {
             SDL_ReleaseGPUShader(presenter->device, pair.vertex);
             pair.vertex = nullptr;
@@ -362,7 +362,7 @@ SDL_GPUGraphicsPipeline *createPipeline(SDL_GPUDevice *device, const PipelineKey
    (<hash of these bytes>.pipeline): the shaders by key instead of pointer, and
    the backend and settings it was built for, since another resolution, sample
    count or depth format draws with different ones. Written and read as bytes. */
-constexpr uint32_t kPipelineRecordVersion = 4u;  // bump when a key field's meaning changes
+constexpr uint32_t kPipelineRecordVersion = 5u;  // bump when a key field's meaning changes
 struct PipelineRecord {
     uint32_t version, shader_format, msaa, depth_format;
     float scale;

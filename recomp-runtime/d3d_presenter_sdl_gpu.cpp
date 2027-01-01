@@ -24,6 +24,7 @@
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_shader_cache.h"
 #include "d3d_shader_compiler.h"
+#include "d3d_shadow.h"
 #include "d3d_smooth_normals.h"
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
@@ -306,8 +307,8 @@ struct QueuedDraw {
     uint32_t vertex_stride = 0u;
     uint32_t index_offset = 0u;
     uint32_t index_count = 0u;
-    SDL_GPUTexture *textures[7]{};
-    SDL_GPUSampler *samplers[7]{};
+    SDL_GPUTexture *textures[8]{};
+    SDL_GPUSampler *samplers[8]{};
     uint32_t uniform_offset = 0u;
     uint32_t program_offset = UINT32_MAX;
     uint32_t lighting_offset = UINT32_MAX;
@@ -353,8 +354,8 @@ struct PacketGeometry {
 
 /* Everything a queued draw needs beyond its pipeline. */
 struct DrawBindings {
-    SDL_GPUTexture *textures[7];
-    SDL_GPUSampler *samplers[7];
+    SDL_GPUTexture *textures[8];  // t7: the forward shadow map (applyShadowForward)
+    SDL_GPUSampler *samplers[8];
     float sampler_bias[4];
     SDL_FColor blend_constants;
     SDL_GPUViewport viewport;
@@ -367,7 +368,7 @@ struct DrawBindings {
 struct ResolvedDraw {
     uint64_t serial = 0u;      // the replay serial it was resolved in; 0 holds nothing
     uint64_t generation = 0u;  // RecompD3dPresenter::resource_generation then
-    uint32_t lighting_mode = 0u;
+    uint32_t lighting_state = 0u;
     uint32_t anisotropy = 0u;
     SDL_GPUTexture *color = nullptr, *depth = nullptr, *depth_copy = nullptr;
     uint32_t host_width = 0u, host_height = 0u;
@@ -409,7 +410,7 @@ struct ReplayDraw {
 struct LastDraw {
     bool valid = false;  // draw holds a draw's state
     uint32_t index = UINT32_MAX;  // the previous draw's record in replay_draws, if it has one
-    uint32_t lighting_mode = 0u;
+    uint32_t lighting_state = 0u;
     uint32_t anisotropy = 0u;
     RecompD3dPresenterDrawCommand draw{};
     ResolvedDraw resolved;
@@ -636,12 +637,13 @@ struct RecompD3dPresenter {
     float sharpen = 0.0f;  // RECOMP_D3D_SHARPEN: CAS sharpness in the gamma pass, 0 for off
     /* SDL_GPU cannot sample or resolve a multisampled depth target, so with MSAA
        the main target's draws also write their depth to msaa_depth_copy (msaaDepthCopy) for
-       motion vectors. */
+       dynamic shadows and motion vectors. */
     SDL_GPUTexture *msaa_depth_copy = nullptr;           // R16_FLOAT (reversed) or R32_FLOAT at main samples
-    SDL_GPUTexture *msaa_depth_copy_resolved = nullptr;  // msaa_depth_copy resolved, what they read
+    SDL_GPUTexture *msaa_depth_copy_resolved = nullptr;  // msaa_depth_copy resolved, what those passes read
     SDL_GPUTextureFormat msaa_depth_copy_format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
     bool msaa_depth_copy_reversed = false;
     bool msaa_depth_copy_failed = false;
+    bool depth_copy_wanted = false;  // depthCopyWanted when last acted on (updateMsaaDepthCopy)
     DepthCopyState depth_copy_state = DepthCopyState::Discarded;  // msaa_depth_copy's
     float last_depth_clear = 1.0f;
     /* RECOMP_D3D_MOTION_VECTORS, _JITTER and _MOTION_DEBUG (d3d_motion.h).
@@ -657,6 +659,20 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *motion_texture = nullptr;  // R16G16_FLOAT at the main size
     uint32_t motion_width = 0u, motion_height = 0u;
     SDL_GPUSampleCount motion_samples = SDL_GPU_SAMPLECOUNT_1;  // the debug pipeline's
+    /* Opt-in dynamic directional shadow map (d3d_shadow.h / d3d_shadow_sdl.h). */
+    RecompShadowScene shadow_scene;
+    SDL_GPUGraphicsPipeline *shadow_caster_pipeline = nullptr;
+    SDL_GPUGraphicsPipeline *shadow_apply_pipeline = nullptr;
+    SDL_GPUTexture *shadow_map = nullptr;
+    SDL_GPUBuffer *shadow_vb = nullptr, *shadow_ib = nullptr;
+    SDL_GPUTransferBuffer *shadow_transfer = nullptr;
+    uint32_t shadow_vb_cap = 0u, shadow_ib_cap = 0u, shadow_transfer_cap = 0u;
+    SDL_GPUSampleCount shadow_samples = SDL_GPU_SAMPLECOUNT_1;
+    bool shadow_depth_reversed = false;
+    bool shadow_failed = false;
+    bool shadow_reuse_map = false;
+    // The packet's map is built before its draws (recomp_shadow_prepare_packet), and ready for them.
+    bool shadow_map_ready = false, shadow_packet_prepared = false;
     SDL_GPUGraphicsPipeline *smaa_pipelines[3]{};  // edges, weights, blend
     SDL_GPUTexture *smaa_textures[5]{};  // edges, area, search, weights, output
     SDL_GPUTexture *smaa_stencil = nullptr;  // edges mark kept pixels in it, weights tests them
@@ -1015,8 +1031,8 @@ void flushAllPendingClears(RecompD3dPresenter *presenter)
 
 /* Resolves a multisampled color target into its single-sample twin with an
    empty pass that loads and resolves. When discard_msaa is true, the MSAA
-   source is not stored back to VRAM. */
-void resolveTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source, SDL_GPUTexture *destination,
+   source is not stored back to VRAM. False when the pass could not begin. */
+bool resolveTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source, SDL_GPUTexture *destination,
     bool discard_msaa = false)
 {
     flushPendingClearFor(presenter, source);
@@ -1026,9 +1042,10 @@ void resolveTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source, SDL_GP
     color.load_op = SDL_GPU_LOADOP_LOAD;
     color.store_op = discard_msaa ? SDL_GPU_STOREOP_RESOLVE : SDL_GPU_STOREOP_RESOLVE_AND_STORE;
     color.resolve_texture = destination;
-    if (SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commandBuffer(presenter), &color, 1, nullptr)) {
-        SDL_EndGPURenderPass(pass);
-    }
+    SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commandBuffer(presenter), &color, 1, nullptr);
+    if (pass == nullptr) return false;
+    SDL_EndGPURenderPass(pass);
+    return true;
 }
 
 void flushSegment(RecompD3dPresenter *presenter);
@@ -1038,7 +1055,7 @@ RecompD3dPresenterError bindTarget(RecompD3dPresenter *presenter,
 void applyQuality(RecompD3dPresenter *presenter);
 void applyDisplayMode(RecompD3dPresenter *presenter);
 void setWindowMode(RecompD3dPresenter *presenter, unsigned mode);
-// d3d_depth_copy_sdl.h: the single-sample depth motion vectors read with MSAA.
+// d3d_depth_copy_sdl.h: the single-sample depth shadows and motion vectors read with MSAA.
 void releaseMsaaDepthCopy(RecompD3dPresenter *presenter);
 bool msaaDepthSink(const RecompD3dPresenter *presenter, SDL_GPUTexture *color, SDL_GPUTexture *depth);
 SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter);
@@ -1052,6 +1069,13 @@ bool runMotion(RecompD3dPresenter *presenter);
 void clearMotion(RecompD3dPresenter *presenter);
 bool motionJitters(const RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
+void releaseShadow(RecompD3dPresenter *presenter);
+const DrawBindings &applyShadowForward(const RecompD3dPresenter *presenter, const DrawBindings &bindings,
+    DrawBindings &shadowed, RecompD3dDrawConstants &constants);
+bool runShadow(RecompD3dPresenter *presenter);
+void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout);
+void finishSceneLighting(RecompD3dPresenter *presenter);
 
 void resolveMain(RecompD3dPresenter *presenter)
 {
@@ -1293,6 +1317,7 @@ RecompD3dPresenterError submitCopyMainColor(RecompD3dPresenter *presenter, const
 {
     if (destination.width != presenter->config.width || destination.height != presenter->config.height)
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
+    finishSceneLighting(presenter);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     RecompD3dPresenterTarget target{};
     target.offscreen = true;
@@ -1894,6 +1919,7 @@ RecompD3dPresenterError submitClear(RecompD3dPresenter *presenter, const RecompD
     if (clear.clear_color && !clear.target.offscreen) {
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
+        recompSceneLightingReset(*presenter, false);
     }
     BoundTarget bound;
     const RecompD3dPresenterError error = bindTarget(presenter, clear.target, bound);
@@ -2186,6 +2212,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         : recompD3dValidateDrawCommon(draw, kMipLodBiasMin, kMipLodBiasMax, layout);
     if (valid != RECOMP_D3D_PRESENTER_OK) return valid;
     if (lookup.cached != nullptr) layout = lookup.cached->layout;
+    sceneLightingBoundary(presenter, draw, layout);
     motionDrawBoundary(presenter, draw, layout);
     if (draw.primitive_type == 2u && (draw.index_count < 2u || draw.index_count % 2u != 0u))
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
@@ -2213,12 +2240,14 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     DrawConstants constants;
     if (!resolveConstants(presenter, lookup, draw, resolved, target_state, constants))
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
+    DrawBindings shadowed;
+    const DrawBindings &bindings = applyShadowForward(presenter, resolved.bindings, shadowed, *constants.values);
 
     SegmentDraw queued;
     queued.pipeline = resolved.pipeline;
     queued.merge_mode = resolved.merge_mode;
     queued.constants = constants.values;
-    queued.bindings = &resolved.bindings;
+    queued.bindings = &bindings;
     queued.stencil_ref = static_cast<uint8_t>(draw.depth.stencil_ref);
     queued.ps_buffers = resolved.drawn.ps_buffers;
     const RecompD3dPresenterError geometry_error = expandGeometry(presenter, draw, layout, constants, queued);
@@ -2655,6 +2684,19 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
 #include "d3d_depth_copy_sdl.h"
 #include "d3d_hdr_sdl.h"
 #include "d3d_motion_sdl.h"
+#include "d3d_shadow_sdl.h"
+
+void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    const RecompD3dVertexLayout &layout)
+{
+    recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
+        [presenter] { return runShadow(presenter); });
+}
+
+void finishSceneLighting(RecompD3dPresenter *presenter)
+{
+    recompSceneLightingFinish(*presenter, [presenter] { return runShadow(presenter); });
+}
 
 /* Blits the picture to the window's acquired image in the game's aspect and
    draws the overlay over it. When apply_output_pass is true and the picture
@@ -2833,6 +2875,8 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     // Sleeps, GPU waits and the submit below are outside the frame's CPU time.
     const int64_t outside_cpu_ns = perf.ns[kSleepNs] + perf.ns[kGpuWaitNs] + perf.ns[kPresentSubmitNs];
     PerfTimer post_timer(perf, kPostNs);
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
@@ -2966,6 +3010,7 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     if (!present.pacing.intermediate) {
         updateFramesInFlight(presenter);
         applyQuality(presenter);
+        updateMsaaDepthCopy(presenter);
         applyDisplayMode(presenter);
         if (presenter->hdr.changed) updateHdr(presenter);
         applyPresentMode(presenter);
@@ -3032,6 +3077,7 @@ void releasePresenter(RecompD3dPresenter *presenter)
     releaseGamma(presenter);
     releaseMsaaCopy(presenter);
     releaseMsaaDepthCopy(presenter);
+    releaseShadow(presenter);
     releaseMotion(presenter);
     releaseSmaa(presenter);
     if (presenter->hdr.pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->hdr.pipeline);
@@ -3206,7 +3252,7 @@ void applyQuality(RecompD3dPresenter *presenter)
     const SDL_GPUSampleCount msaa = supportedSamples(presenter->device, presenter->depth_format,
         std::clamp(want.msaa, 1u, 32u));
     if (scale == presenter->scale && msaa == presenter->msaa) {
-        if (!presenter->motion.vectors) {
+        if (!depthCopyWanted(presenter)) {
             flushAllSegments(presenter);
             releaseMsaaDepthCopy(presenter);
         }
@@ -3311,6 +3357,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         *texture = nullptr;
     }
     releaseMsaaDepthCopy(presenter);
+    releaseShadow(presenter);
     releaseMotion(presenter);
     presenter->motion_previous = {};  // its viewport is in the old target's pixels
     releaseGamma(presenter);
@@ -3684,6 +3731,8 @@ RecompD3dPresenterError d3d_backend_release_memory(
     uint32_t any_tex = 0u;
     for (uint32_t i = 0u, count = presenter->texture_count; i < count; ++i) any_tex |= addresses[i] - base < size;
     presenter->fingerprint_memo.clear();
+    // Before the early return: the shadow stage cache is keyed by vertex addresses, not textures.
+    recomp_shadow_release(presenter->shadow_scene, base, size);
     if (!any_rt && !any_dt && any_tex == 0u) return RECOMP_D3D_PRESENTER_OK;
     // Queued draws may still bind what is released here.
     flushAllSegments(presenter);
@@ -3808,10 +3857,22 @@ void d3d_backend_flush(RecompD3dPresenter *presenter)
     submitCommands(presenter);
 }
 
+void d3d_backend_prepare_shadow_packet(RecompD3dPresenter *presenter, const D3dCapturePacket *packet, bool final_sub)
+{
+    if (presenter == nullptr) return;
+    presenter->shadow_reuse_map = !final_sub;
+    if (checkOwner(presenter) != RECOMP_D3D_PRESENTER_OK || packet == nullptr) return;
+    recomp_shadow_prepare_packet(*presenter, *packet, final_sub, presenter->shadow_map != nullptr,
+        [presenter] { return ensureShadow(presenter); },
+        [presenter](const RecompShadowConstants &c) { return rasterizeShadow(presenter, c); });
+}
+
 void d3d_backend_discard_present(RecompD3dPresenter *presenter)
 {
     if (presenter == nullptr) return;
     flushAllSegments(presenter);
+    finishSceneLighting(presenter);
+    recompSceneLightingReset(*presenter, true);
     // The game's front buffer is this frame, shown or not (submitPresent).
     if (presenter->previous_frame != nullptr) {
         copyGuestBuffer(presenter, presenter->previous_frame, false);

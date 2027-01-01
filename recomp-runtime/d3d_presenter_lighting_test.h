@@ -3,6 +3,8 @@
    expect, clearCommand); it sits in its own file to keep that one under
    public-export.json's file size limit. */
 
+#include "d3d_interp_math.h"
+
 /* Reads one pixel of a 320x240 24-bit BMP frame dump (bottom-up rows). */
 static bool readBmpPixel(const char *file_path, int x, int y, unsigned char bgr[3])
 {
@@ -32,7 +34,7 @@ static void deleteDumpFrames(const char *base, unsigned count)
 }
 
 /* A point light over the middle of a quad, out of range of its corners: per vertex the
-   middle keeps only the emissive base; per pixel it lights up. Left is Original, right Realistic. */
+   middle keeps only the emissive base; per pixel it lights up. Left is Original, right Per-pixel (via Shadows: Map). */
 static bool testPerPixelLighting()
 {
     char folder[MAX_PATH], path[MAX_PATH];
@@ -50,7 +52,7 @@ static bool testPerPixelLighting()
             {-0.4f, -0.4f, 0.5f, 0, 0, 1, 0, 1}, {0.4f, -0.4f, 0.5f, 0, 0, 1, 1, 1}};
         const uint16_t indices[] = {0, 1, 2, 3};
         for (unsigned i = 0; i < 2 && passed; ++i) {
-            recomp_d3d_presenter_set_lighting_mode(i == 1 ? RECOMP_D3D_LIGHTING_REALISTIC : RECOMP_D3D_LIGHTING_ORIGINAL);
+            recomp_d3d_presenter_set_shadows_mode(i == 1 ? RECOMP_D3D_SHADOWS_MAP : RECOMP_D3D_SHADOWS_ORIGINAL);
             RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
             auto &draw = command.data.draw;
             draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
@@ -81,17 +83,19 @@ static bool testPerPixelLighting()
             light.attenuation[0][3] = 0.3f;
             passed &= expect("per-pixel lighting draw", d3d_backend_submit(presenter, &command));
         }
-        recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
         RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
         present.data.present = {5, 1};
         passed &= expect("per-pixel lighting present", d3d_backend_submit(presenter, &present));
         passed &= expect("destroy per-pixel lighting", d3d_backend_destroy(&presenter));
+        const int expected[] = {26, 230};
         for (unsigned i = 0; i < 2; ++i) {
             unsigned char bgr[3]{};
             passed &= readBmpPixel(path, i == 0 ? 80 : 240, 120, bgr);
             for (unsigned c = 0; c < 3; ++c) {
-                const bool pixel_ok = i == 0 ? std::abs(int(bgr[c]) - 26) <= 2 : bgr[c] > 180;
-                if (!pixel_ok) std::fprintf(stderr, "FAIL per-pixel lighting %u channel=%u actual=%u\n", i, c, bgr[c]);
+                const bool pixel_ok = std::abs(int(bgr[c]) - expected[i]) <= 2;
+                if (!pixel_ok) std::fprintf(stderr, "FAIL per-pixel lighting %u channel=%u actual=%u expected=%d\n",
+                    i, c, bgr[c], expected[i]);
                 passed &= pixel_ok;
             }
         }
@@ -202,6 +206,390 @@ static bool testReplaySettings()
     deleteDumpFrames(path, kFrames);
     DeleteFileA(path);
     if (passed) std::puts("PASS a replayed draw follows lighting and filtering changes");
+    return passed;
+}
+
+#ifndef RECOMP_TEST_D3D11
+/* Whether the presenter holds the MSAA depth copy shadows read (d3d_test_hooks_sdl.h). */
+bool d3d_backend_has_depth_copy(const RecompD3dPresenter *presenter);
+
+/* With MSAA, shadows read a depth copy: its draw shaders compile ahead of the
+   first frame that needs them, and it is freed once shadows are off again. */
+static bool testDepthCopyFollowsSettings()
+{
+    _putenv_s("RECOMP_D3D_MSAA", "4");
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create without depth copy", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        const auto frame = [&] {
+            auto clear = clearCommand();
+            clear.data.clear.clear_depth = true;
+            clear.data.clear.z = 1.0f;
+            struct Vertex { float x, y, z, rhw; uint32_t color; };
+            const Vertex quad[] = {{0, 0, 0.5f, 1, 0xffffffffu}, {99, 0, 0.5f, 1, 0xffffffffu},
+                {0, 99, 0.5f, 1, 0xffffffffu}, {99, 99, 0.5f, 1, 0xffffffffu}};
+            const uint16_t indices[] = {0, 1, 2, 3};
+            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = command.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4u;
+            draw.triangle_count = 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.fvf = 0x44u;
+            draw.vertex_bytes = quad;
+            draw.index_bytes = indices;
+            draw.blend.color_write_mask = 15u;
+            draw.depth.depth_test_enable = draw.depth.depth_write_enable = true;
+            draw.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
+            RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+            present.data.present = {5u, 1u};
+            return d3d_backend_submit(presenter, &clear) == RECOMP_D3D_PRESENTER_OK &&
+                d3d_backend_submit(presenter, &command) == RECOMP_D3D_PRESENTER_OK &&
+                d3d_backend_submit(presenter, &present) == RECOMP_D3D_PRESENTER_OK;
+        };
+        const unsigned plain = d3d_backend_draw_shader_count(presenter);
+        passed &= frame() && !d3d_backend_has_depth_copy(presenter);
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+        passed &= frame() && d3d_backend_has_depth_copy(presenter);
+        const unsigned switched = d3d_backend_draw_shader_count(presenter);
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+        passed &= frame() && !d3d_backend_has_depth_copy(presenter);
+        if (!passed) std::fprintf(stderr, "FAIL the depth copy did not follow the shadow setting\n");
+        passed &= expect("destroy without depth copy", d3d_backend_destroy(&presenter));
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+        passed &= expect("create with depth copy", d3d_backend_create(&config, &presenter));
+        const unsigned started = presenter != nullptr ? d3d_backend_draw_shader_count(presenter) : 0u;
+        if (started <= plain || switched < started) {
+            std::fprintf(stderr, "FAIL depth copy shaders: %u without, %u switched on, %u started with\n",
+                plain, switched, started);
+            passed = false;
+        }
+        passed &= expect("destroy with depth copy", d3d_backend_destroy(&presenter));
+    }
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+    _putenv_s("RECOMP_D3D_MSAA", "");
+    if (passed) std::puts("PASS the MSAA depth copy compiles ahead and follows the shadow setting");
+    return passed;
+}
+#endif
+
+/* Exercises Realistic lighting, 16x anisotropy, and the dynamic directional
+   shadow map on the active presenter backend. Verifies the shadow map actually darkens the floor
+   under an elevated caster relative to an unshadowed floor pixel. */
+static bool testRealisticLightingAndShadows(unsigned msaa = 1u)
+{
+    char folder[MAX_PATH], path[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "rgi", 0, path)) return false;
+
+    const auto identity4 = [](float m[16]) {
+        std::memset(m, 0, 64u);
+        m[0] = m[5] = m[10] = m[15] = 1.0f;
+    };
+    // Camera at (0, 4, -8) looking at (0, 0, 0), LH row-vector convention.
+    float view[16]{};
+    {
+        const float ex = 0.0f, ey = 4.0f, ez = -8.0f;
+        const float flen = std::sqrt(0.0f + 16.0f + 64.0f);
+        const float fx = 0.0f, fy = -4.0f / flen, fz = 8.0f / flen;
+        const float rx = 1.0f, ry = 0.0f, rz = 0.0f;
+        const float ux = fy * rz - fz * ry, uy = fz * rx - fx * rz, uz = fx * ry - fy * rx;
+        view[0] = rx; view[1] = ux; view[2] = fx; view[3] = 0.0f;
+        view[4] = ry; view[5] = uy; view[6] = fy; view[7] = 0.0f;
+        view[8] = rz; view[9] = uz; view[10] = fz; view[11] = 0.0f;
+        view[12] = -(rx * ex + ry * ey + rz * ez);
+        view[13] = -(ux * ex + uy * ey + uz * ez);
+        view[14] = -(fx * ex + fy * ey + fz * ez);
+        view[15] = 1.0f;
+    }
+    float proj[16]{};
+    {
+        const float zn = 0.5f, zf = 50.0f, sy = 1.7320508f, sx = sy / (4.0f / 3.0f);
+        proj[0] = sx; proj[5] = sy;
+        proj[10] = zf / (zf - zn); proj[11] = 1.0f;
+        proj[14] = -zn * zf / (zf - zn);
+    }
+    float vp[16]{};
+    recomp_interp_mul4(view, proj, vp);
+    const auto projectPixel = [&](float wx, float wy, float wz, int &px, int &py) {
+        const float cx = wx * vp[0] + wy * vp[4] + wz * vp[8] + vp[12];
+        const float cy = wx * vp[1] + wy * vp[5] + wz * vp[9] + vp[13];
+        const float cw = wx * vp[3] + wy * vp[7] + wz * vp[11] + vp[15];
+        px = static_cast<int>((cx / cw * 0.5f + 0.5f) * 320.0f);
+        py = static_cast<int>((0.5f - cy / cw * 0.5f) * 240.0f);
+    };
+
+    struct LitVertex { float x, y, z, nx, ny, nz, u, v; };
+    const LitVertex floor_verts[] = {
+        {-5.0f, 0.0f,  4.0f, 0, 1, 0, 0, 0}, { 5.0f, 0.0f,  4.0f, 0, 1, 0, 1, 0},
+        {-5.0f, 0.0f, -4.0f, 0, 1, 0, 0, 1}, { 5.0f, 0.0f, -4.0f, 0, 1, 0, 1, 1},
+    };
+    const uint16_t quad_idx[] = {0, 1, 2, 2, 1, 3};
+    // Elevated box (front + top faces) above center; sun from (+0.6, +0.8, 0) casts shadow onto x ~ -1.2, y=0.
+    const LitVertex caster_verts[] = {
+        {-0.5f, 2.2f,  0.6f, 0, 1, 0, 0, 0}, { 0.5f, 2.2f,  0.6f, 0, 1, 0, 1, 0},
+        {-0.5f, 2.2f, -0.6f, 0, 1, 0, 0, 1}, { 0.5f, 2.2f, -0.6f, 0, 1, 0, 1, 1},
+        {-0.5f, 1.2f, -0.6f, 0, 0, -1, 0, 0}, { 0.5f, 1.2f, -0.6f, 0, 0, -1, 1, 0},
+    };
+    const uint16_t caster_idx[] = {0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5};
+    // In the box's shadow, turned about 17 degrees away from the sun.
+    const LitVertex facet_verts[] = {
+        {-1.369f, 0.80f,  0.296f, 0, 1, 0, 0, 0}, {-1.051f, 0.80f, -0.214f, 0, 1, 0, 1, 0},
+        {-1.499f, 0.20f,  0.214f, 0, 1, 0, 0, 1}, {-1.181f, 0.20f, -0.296f, 0, 1, 0, 1, 1},
+    };
+    struct HudVertex { float x, y, z, rhw; uint32_t diffuse; };
+    const HudVertex hud_verts[] = {
+        {0.0f, 0.0f, 0.5f, 1.0f, 0xffffffffu}, {2.0f, 0.0f, 0.5f, 1.0f, 0xffffffffu},
+        {0.0f, 2.0f, 0.5f, 1.0f, 0xffffffffu}, {2.0f, 2.0f, 0.5f, 1.0f, 0xffffffffu},
+    };
+
+    // A wall across the light, this far from the floor. Zero leaves it out.
+    float wall = 0.0f;
+    /* use_packet replays the frame as D3dInterpRunner does: the shadow map is built from
+       the packet first, and the lit floor takes it in its forward pixel shader. A serial
+       names each draw's replay record. */
+    const auto submitScene = [&](RecompD3dPresenter *presenter, uint32_t frame_id,
+                                 bool use_packet = false, bool mixed_stage = false,
+                                 bool final_sub = true, bool flip = true, uint64_t serial = 0u) -> bool {
+        D3dCapturePacket packet;
+        const auto submit = [&](const RecompD3dPresenterCommand *command) {
+            return use_packet ? packet.add(*command) : d3d_backend_submit(presenter, command);
+        };
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff203040u;
+        clear.data.clear.clear_depth = true;
+        clear.data.clear.z = 1.0f;
+        if (submit(&clear) != RECOMP_D3D_PRESENTER_OK) return false;
+
+        const auto makeDraw = [&](const void *verts, uint32_t vc, const uint16_t *idx, uint32_t ic) {
+            RecompD3dPresenterCommand cmd{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &d = cmd.data.draw;
+            d.primitive_type = RECOMP_D3D_PT_TRIANGLELIST;
+            d.vertex_count = vc; d.index_count = ic; d.triangle_count = ic / 3u;
+            d.vertex_stride = sizeof(LitVertex);
+            d.fvf = 0x112u;
+            d.vertex_bytes = verts;
+            d.index_bytes = idx;
+            d.blend.color_write_mask = 15u;
+            d.depth.depth_test_enable = true;
+            d.depth.depth_write_enable = true;
+            d.depth.depth_func = RECOMP_D3D_COMPARE_LESS_EQUAL;
+            d.has_transform = true;
+            std::memcpy(d.transform, vp, sizeof vp);
+            std::memcpy(d.view_projection, vp, sizeof vp);
+            std::memcpy(d.projection, proj, sizeof proj);
+            d.has_interp_transforms = true;
+            std::memcpy(d.interp_view, view, sizeof view);
+            identity4(d.interp_world[0]);
+            auto &light = d.directional;
+            light.enabled = light.normalize = true;
+            light.count = 1u;
+            identity4(light.normal_transforms[0]);
+            identity4(light.world_transforms[0]);
+            const float amb[4] = {0.25f, 0.25f, 0.25f, 0.0f};
+            const float mat[4] = {0.85f, 0.85f, 0.85f, 1.0f};
+            const float col[4] = {0.9f, 0.9f, 0.9f, 0.0f};
+            const float dir[4] = {0.6f, 0.8f, 0.0f, 0.0f};
+            std::memcpy(light.ambient_emissive, amb, sizeof amb);
+            std::memcpy(light.material_diffuse, mat, sizeof mat);
+            std::memcpy(light.colors[0], col, sizeof col);
+            std::memcpy(light.directions[0], dir, sizeof dir);
+            return cmd;
+        };
+
+        auto floor_cmd = makeDraw(floor_verts, 4u, quad_idx, 6u);
+        auto caster_cmd = makeDraw(caster_verts, 6u, caster_idx, 12u);
+        if (mixed_stage) {
+            // A lit prop between two unlit stage meshes must not end the stage pass.
+            // The elevated mesh should still cast onto the floor drawn after the prop.
+            caster_cmd.data.draw.directional.enabled = false;
+            floor_cmd.data.draw.directional.enabled = false;
+            const LitVertex prop[] = {
+                {3, 0, 0, 0, 1, 0, 0, 0}, {4, 0, 0, 0, 1, 0, 1, 0}, {3, 1, 0, 0, 1, 0, 0, 1}};
+            auto prop_cmd = makeDraw(prop, 3u, quad_idx, 3u);
+            auto facet_cmd = makeDraw(facet_verts, 4u, quad_idx, 6u);
+            facet_cmd.data.draw.directional.enabled = false;
+            struct SkinVertex { float x, y, z, weight, nx, ny, nz, u, v; };
+            const SkinVertex skin[] = {
+                {0, 0, 1, 1, 0, 1, 0, 0, 0}, {1, 0, 1, 1, 0, 1, 0, 1, 0}, {0, 1, 1, 1, 0, 1, 0, 0, 1}};
+            auto fighter = makeDraw(skin, 3u, quad_idx, 3u);
+            auto &d = fighter.data.draw;
+            d.fvf = 0x116u;
+            d.vertex_stride = sizeof(SkinVertex);
+            d.blend_weight_count = 1u;
+            std::memcpy(d.blend_transforms[0], vp, sizeof vp);
+            identity4(d.interp_world[1]);
+            identity4(d.directional.world_transforms[1]);
+            identity4(d.directional.normal_transforms[1]);
+            if (submit(&facet_cmd) != RECOMP_D3D_PRESENTER_OK ||
+                submit(&caster_cmd) != RECOMP_D3D_PRESENTER_OK || submit(&prop_cmd) != RECOMP_D3D_PRESENTER_OK ||
+                submit(&floor_cmd) != RECOMP_D3D_PRESENTER_OK || submit(&fighter) != RECOMP_D3D_PRESENTER_OK)
+                return false;
+        } else {
+            const float wx = 0.6f * wall, wy = 0.8f * wall;
+            const LitVertex wall_verts[] = {
+                {wx - 3.2f, wy + 2.4f,  4.0f, 0, 1, 0, 0, 0}, {wx + 3.2f, wy - 2.4f,  4.0f, 0, 1, 0, 1, 0},
+                {wx - 3.2f, wy + 2.4f, -4.0f, 0, 1, 0, 0, 1}, {wx + 3.2f, wy - 2.4f, -4.0f, 0, 1, 0, 1, 1},
+            };
+            auto wall_cmd = makeDraw(wall_verts, 4u, quad_idx, 6u);
+            if (submit(&floor_cmd) != RECOMP_D3D_PRESENTER_OK) return false;
+            if (submit(&caster_cmd) != RECOMP_D3D_PRESENTER_OK) return false;
+            if (wall > 0.0f && submit(&wall_cmd) != RECOMP_D3D_PRESENTER_OK) return false;
+        }
+
+        RecompD3dPresenterCommand hud{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+        auto &hd = hud.data.draw;
+        hd.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+        hd.vertex_count = hd.index_count = 4u; hd.triangle_count = 2u;
+        hd.vertex_stride = sizeof(HudVertex);
+        hd.fvf = 0x044u;
+        hd.vertex_bytes = hud_verts;
+        hd.index_bytes = quad_idx;
+        hd.blend.color_write_mask = 15u;
+        if (submit(&hud) != RECOMP_D3D_PRESENTER_OK) return false;
+
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5u, frame_id};
+        if (submit(&present) != RECOMP_D3D_PRESENTER_OK) return false;
+        if (!use_packet) return true;
+        packet.seal();
+        d3d_backend_prepare_shadow_packet(presenter, &packet, final_sub);
+        for (size_t i = 0u; i < packet.count(); ++i) {
+            if (packet.record(i).kind != D3dCapturePacket::COMMAND) continue;
+            if (serial != 0u && packet.command(i).type == RECOMP_D3D_PRESENTER_COMMAND_DRAW)
+                d3d_backend_replay_draw(presenter, serial, static_cast<uint32_t>(i), true, true);
+            if (!flip && packet.command(i).type == RECOMP_D3D_PRESENTER_COMMAND_PRESENT)
+                d3d_backend_discard_present(presenter);
+            else if (d3d_backend_submit(presenter, &packet.command(i)) != RECOMP_D3D_PRESENTER_OK) return false;
+        }
+        return true;
+    };
+
+    const auto readPixel = [&](unsigned frame_idx, int px, int py, unsigned char bgr[3]) -> bool {
+        return readDumpPixel(path, frame_idx, px, py, bgr);
+    };
+    const auto shadowDarker = [](const unsigned char shadowed[3], const unsigned char lit[3]) {
+        return shadowed[1] + 15 < lit[1] && lit[1] > 100;
+    };
+
+    int shadow_x = 0, shadow_y = 0, lit_x = 0, lit_y = 0;
+    projectPixel(-1.2f, 0.0f, 0.0f, shadow_x, shadow_y);
+    projectPixel( 2.2f, 0.0f, 0.0f, lit_x, lit_y);
+
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "3");
+    _putenv_s("RECOMP_D3D_MSAA", std::to_string(msaa).c_str());
+    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
+    recomp_d3d_presenter_set_anisotropy(16u);
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+
+    RecompD3dPresenter *presenter = nullptr;
+    bool passed = expect("create realistic+shadow presenter", d3d_backend_create(&config, &presenter));
+    if (passed) {
+        if (!submitScene(presenter, 1u)) {
+            std::fprintf(stderr, "FAIL submit realistic+shadow frame\n");
+            passed = false;
+        }
+        unsigned char shadowed[3]{}, lit_px[3]{};
+        if (passed && readPixel(0u, shadow_x, shadow_y, shadowed) && readPixel(0u, lit_x, lit_y, lit_px)) {
+            const bool darker = shadowDarker(shadowed, lit_px);
+            if (!darker) {
+                std::fprintf(stderr, "FAIL dynamic shadow map: shadowed(%d,%d)=%u lit(%d,%d)=%u\n",
+                    shadow_x, shadow_y, shadowed[1], lit_x, lit_y, lit_px[1]);
+            }
+            passed &= darker;
+        } else {
+            passed = false;
+        }
+
+        // A replayed packet: the lit floor samples the shadow map forward, with no screen-space pass.
+        if (!submitScene(presenter, 2u, true)) {
+            std::fprintf(stderr, "FAIL submit packet shadow frame\n");
+            passed = false;
+        }
+        unsigned char fwd_shadowed[3]{}, fwd_lit[3]{};
+        if (passed && readPixel(1u, shadow_x, shadow_y, fwd_shadowed) && readPixel(1u, lit_x, lit_y, fwd_lit)) {
+            const bool darker = shadowDarker(fwd_shadowed, fwd_lit);
+            if (!darker) {
+                std::fprintf(stderr, "FAIL forward shadow map: shadowed(%d,%d)=%u lit(%d,%d)=%u\n",
+                    shadow_x, shadow_y, fwd_shadowed[1], lit_x, lit_y, fwd_lit[1]);
+            }
+            passed &= darker;
+        } else {
+            passed = false;
+        }
+
+        if (!submitScene(presenter, 3u, true, true) ||
+            !readPixel(2u, shadow_x, shadow_y, shadowed) || !readPixel(2u, lit_x, lit_y, lit_px) ||
+            !shadowDarker(shadowed, lit_px)) {
+            std::fprintf(stderr, "FAIL mixed stage shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
+            passed = false;
+        }
+        // A shadow must not change with the slope of the triangle under it: low-poly snow and ice showed as facets.
+        unsigned char facet[3]{};
+        int facet_x = 0, facet_y = 0;
+        projectPixel(-1.275f, 0.5f, 0.0f, facet_x, facet_y);
+        if (!readPixel(2u, facet_x, facet_y, facet) || std::abs(int(facet[1]) - int(shadowed[1])) > 2) {
+            std::fprintf(stderr, "FAIL facet in shadow: facet=%u floor=%u lit=%u\n", facet[1], shadowed[1], lit_px[1]);
+            passed = false;
+        }
+        if (!recomp_d3d_presenter_shadow_active()) {
+            std::fprintf(stderr, "FAIL mixed stage did not publish its shadow map\n");
+            passed = false;
+        }
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+        if (recomp_d3d_presenter_shadow_active()) {
+            std::fprintf(stderr, "FAIL original shadow still suppressed after mode switch\n");
+            passed = false;
+        }
+        // A frame dropped without a flip ends its scene too: the next one without a stage gives the game its shadow back.
+        recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
+        passed &= submitScene(presenter, 4u, true, true, true, false);
+        const bool kept = recomp_d3d_presenter_shadow_active();
+        auto menu = clearCommand();
+        passed &= expect("clear without a stage", d3d_backend_submit(presenter, &menu));
+        d3d_backend_discard_present(presenter);
+        if (!kept || recomp_d3d_presenter_shadow_active()) {
+            std::fprintf(stderr, "FAIL dropped frames: shadow with a stage %d, without %d\n",
+                kept, recomp_d3d_presenter_shadow_active());
+            passed = false;
+        }
+        passed &= expect("destroy realistic+shadow presenter", d3d_backend_destroy(&presenter));
+    }
+    // A packet's first pass has no map yet: what it cached must not hide the map its last pass builds.
+    if (passed && (passed = expect("create replayed shadow presenter", d3d_backend_create(&config, &presenter)))) {
+        unsigned char shadowed[3]{}, lit_px[3]{};
+        if (!submitScene(presenter, 1u, true, false, false, false, 1u) ||
+            !submitScene(presenter, 2u, true, false, true, true, 1u) ||
+            !readPixel(0u, shadow_x, shadow_y, shadowed) || !readPixel(0u, lit_x, lit_y, lit_px) ||
+            !shadowDarker(shadowed, lit_px)) {
+            std::fprintf(stderr, "FAIL replayed shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
+            passed = false;
+        }
+        passed &= expect("destroy replayed shadow presenter", d3d_backend_destroy(&presenter));
+    }
+    // A far wall must neither darken the floor nor hide the box's shadow behind its own. A near wall darkens it.
+    for (const float distance : {18.0f, 6.0f}) {
+        if (!passed || !(passed = expect("create far shadow presenter", d3d_backend_create(&config, &presenter)))) break;
+        wall = distance;
+        unsigned char shadowed[3]{}, lit_px[3]{};
+        const bool read = submitScene(presenter, 1u, true) &&
+            readPixel(0u, shadow_x, shadow_y, shadowed) && readPixel(0u, lit_x, lit_y, lit_px);
+        if (!read || shadowDarker(shadowed, lit_px) != (distance > 14.0f)) {
+            std::fprintf(stderr, "FAIL wall %.0f m away: under the box=%u beside it=%u\n", distance, shadowed[1], lit_px[1]);
+            passed = false;
+        }
+        passed &= expect("destroy far shadow presenter", d3d_backend_destroy(&presenter));
+    }
+
+    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
+    recomp_d3d_presenter_set_anisotropy(0u);
+    recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
+    DeleteFileA(path);
+    _putenv_s("RECOMP_D3D_MSAA", "");
+    deleteDumpFrames(path, 3u);
+    if (passed) std::puts("PASS realistic lighting, 16x AF and dynamic shadow map");
     return passed;
 }
 

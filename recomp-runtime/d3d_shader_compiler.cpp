@@ -425,6 +425,9 @@ std::string recomp_shader_draw_bindings(const std::string &hlsl)
             "[[vk::binding(5, 2)]] SamplerState pack_material_sampler : register(s5);"},
         {"Texture2D pack_emissive : register(t6);", "[[vk::binding(6, 2)]] Texture2D pack_emissive : register(t6);\n"
             "[[vk::binding(6, 2)]] SamplerState pack_emissive_sampler : register(s6);"},
+        // D3D11 binds the shadow sampler at s3; SDL_GPU pairs every texture with its own slot.
+        {"Texture2D<float> shadow_map : register(t7);", "[[vk::binding(7, 2)]] Texture2D<float> shadow_map : register(t7);"},
+        {"SamplerState shadow_sampler : register(s3);", "[[vk::binding(7, 2)]] SamplerState shadow_sampler : register(s7);"},
     };
     for (const auto &resource : resources) replaceOnce(text, resource[0], resource[1]);
     static const char *const sampler_rewrites[][2] = {
