@@ -67,6 +67,7 @@ enum {
     MENU_STATE = 0x00df4ad0u,
     DEPTH = 0x00df4ad4u,
     PAGE = 0x00df4ad8u,
+    OPTIONS_LEFT = 0x006e09d0u,    /* 0 while a scene Options opened (Button Config) is up: its return keeps the page */
     PAGE_RESET_ENTER = 0x0067af00u, /* options_draw (0x95a70) enter reset */
     PAGE_RESET_LEAVE = 0x0067af50u, /* options_draw leave reset (same reset fn) */
     PAGE_DRAW_ENTER = 0x0067afa0u,  /* options_draw enter draw (flag 0) */
@@ -1113,11 +1114,13 @@ static void row_count(void (*original)(void))
 static void row_count_main(void) { row_count(sub_0011AC90); }
 static void row_count_alias(void) { row_count(sub_0011AD10); }
 
-/* Options starts: whatever page 19 left behind is over. */
+/* Options starts: whatever page 19 left behind is over, unless Options is
+   back from Button Config, where 0x11afd0 keeps the page too. */
 static void options_init(void)
 {
     if (jukebox_mode) recomp_jukebox_page_closed(); /* releases its mute */
-    jukebox_mode = from_menu = quick = false;
+    jukebox_mode = quick = false;
+    if (*recomp_memory_u32(OPTIONS_LEFT) != 0u) from_menu = false;
     jukebox_titles(false);
     sub_0011AFD0();
 }

@@ -969,6 +969,13 @@ int main(void)
     expect("pc settings rebind returns to pc settings", rd16(PAGE) == 19u && rd16(DEPTH) == 1u &&
         rebind_saves == 1u && config_leaves == 1u);
     rebind_saves = config_leaves = 0u;
+    /* Options enters again behind Button Config, as the game does with 0x6e09d0 clear. */
+    wr32(0x006e09d0u, 0u);
+    hook(0x0011afd0u, none, 0u);
+    drawn_count = 0u;
+    hook(0x00095a70u, &context, 1u);
+    expect("no top list after rebind", drawn_count == 0u);
+    wr32(0x006e09d0u, 1u);
     /* Row 6 (Shortcuts) lists the port's hotkeys, which only show; back returns to that row. */
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
@@ -1137,7 +1144,9 @@ int main(void)
     back_pressed = 0u;
     expect("no options list while leaving", left_options == pc_left_before + 1u && original_update == 1u);
     hook(0x0011afd0u, none, 0u);
-    expect("options init clears page 19", options_inits == 1u);
+    drawn_count = 0u;
+    hook(0x00095a70u, &context, 1u);
+    expect("options init clears page 19", options_inits == 2u && drawn_count == 8u);
 
     /* The Controller page (4): Rebind is row 3, before Default. */
     language = 1u;
@@ -1589,7 +1598,7 @@ int main(void)
     back_pressed = 0u;
     expect("no options list while leaving", left_options == leaving);
     hook(0x0011afd0u, none, 0u);
-    expect("options init clears jukebox", options_inits == 3u);
+    expect("options init clears jukebox", options_inits == 4u);
     expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
         memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
     expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 9u); /* HUD, the category it left on */
