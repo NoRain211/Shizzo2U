@@ -953,7 +953,8 @@ U (`0x82686268`); and overhead structures `193`, `203`, `153`, and `141` spin at
 `0x822a9f98`; areas' `danger_floor`): a script's event 1 costs 0.1601 of the damage and 4 more, event 4 costs 10
 (`0x82c2a6b8`). DOA2U has the same events on its stages `0x37` and `0x18` (`0x00107b60`) at twice the price
 (`0x006a8030`), so `custom_stages.c` changes the price on this stage. Such a slam also puts the neon rig out: it flickers back
-over 45 updates (`0x82bb7d28`, `rigs[0].pulse`). The stage hums all the time (sounds 460 and 461, `ambience`).
+over 45 updates (`0x82bb7d28`, `rigs[0].pulse`). The stage hums all the time (sounds 460 and 461, `ambience`), 7 dB
+quieter than in DOA4: about -54 dB(A) in the mix, where the backgrounds of 17 DOA2U stages measure -39 to -60 (median -46).
 
 **Kyoto Room (`KYR`) scripts.** Stage ID `41` (vtable `0x8228b318`): init
 `0x82622f18`, pre-draw `0x82623068` (`0x826230e0` shadow map), draw `0x82623070`;

@@ -97,9 +97,10 @@ AMBIENCE = {
         Ambience("casino", _car("casino_stereo", 0.3), (18.843, 2.143, 0.326), 4.04, 46.06, 0.0157 / 0.3),
     ),
     # Sounds 460 and 461 (objects 0x82e725d0, 0x82e72670). DOA4 plays the second from the rear speakers only.
+    # Its volumes are 0.4 and 0.2. Here both are 7 dB lower, as loud as the quieter stages of DOA2U.
     "RAY": (
-        Ambience("hum", (CLUB, "ray_ambience_stereo", 0.4)),
-        Ambience("hum_back", (CLUB, "ray_ambience_back_stereo", 0.2)),
+        Ambience("hum", (CLUB, "ray_ambience_stereo", 0.18)),
+        Ambience("hum_back", (CLUB, "ray_ambience_back_stereo", 0.09)),
     ),
     "MK": (
         Ambience("sea", _market("sea_stereo", 0.4)),
