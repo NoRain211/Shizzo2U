@@ -802,7 +802,8 @@ static bool same_color(unsigned c, const char *a, unsigned col_a, const char *b,
         char left[20], right[20];
         costume_stem(left, a, col_a, h);
         costume_stem(right, b, col_b, h);
-        if (!same_local_files(c, left, right)) return h != 0u && !pair_loads(c, left) && !pair_loads(c, right);
+        if (h != 0u && !pair_loads(c, left) && !pair_loads(c, right)) return true; /* nor any after it */
+        if (!same_local_files(c, left, right)) return false;
         if (h != 0u && (stem_source(c, left) == RECOMP_COSTUME_SOURCE_DOA4) !=
             (stem_source(c, right) == RECOMP_COSTUME_SOURCE_DOA4)) return false;
     }

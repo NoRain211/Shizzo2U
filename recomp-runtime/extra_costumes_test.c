@@ -676,6 +676,17 @@ static void test_duplicate_outfits(void)
     fill_slots(47u);
     reinstall_hair_mods();
     CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "00h1", 20u, &g, &c) && c == 1u);
+
+    /* One that cannot load is nobody's, whoever's it would be. */
+    remove_hair_mods();
+    add_hair_mod("doa4", "30");
+    add_hair_mod("doa4", "30h1");
+    copy_hair_mod("30", "00");
+    copy_hair_mod("30h1", "00h1");
+    remove(hair_mods[1].path[1]);
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "00", 20u, &g, &c) && g == 20u && c == 0u);
     remove_hair_mods();
 }
 
