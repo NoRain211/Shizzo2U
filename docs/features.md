@@ -799,6 +799,11 @@ Two more discs hold costumes DOA2U lacks. Choose one under
 
 Character Select lists added costumes by game, oldest first (DOA1 and DOA1U
 together, DOA2: Hardcore, DOA3, DOA4), then the costumes of other mods.
+When two imports add identical outfits to the same fighter with the same
+colours, hairstyles and cloth files, the list keeps the first copy.
+Remember Picks still recognises either copy.
+Hitomi's two blue DOA4 maid dresses share one browser tile. Pick the tile,
+then press Left or Right on the costume row to switch between them.
 
 Other versions of these two discs are refused. Both importers take `--only`.
 

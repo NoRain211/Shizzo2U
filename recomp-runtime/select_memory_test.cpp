@@ -71,6 +71,7 @@ int stubHairOverride[4] = {-1, -1, -1, -1};
 int stubConfirmHairOverride = -99;
 unsigned stubHairs = 1u;
 int stubTakenOutfitGroup = -1;
+int stubTakenVariant = -1;
 bool stubFailRestore = false;
 
 #ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
@@ -104,6 +105,7 @@ bool stubPreviewOutfit(uint32_t menu, uint32_t state, unsigned group, unsigned v
     (void)menu;
     (void)playSfx;
     if (!checkTaken && stubFailRestore) return false;
+    if (checkTaken && static_cast<int>(variant) == stubTakenVariant) return false;
     if (checkTaken && stubTakenOutfitGroup >= 0 && static_cast<int>(group) == stubTakenOutfitGroup)
         return false;
     uint8_t *fields = recomp_memory(state, RECORD_STRIDE);
@@ -134,6 +136,7 @@ unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
             out[i].variant = stubOutfitEntries[i].variant;
             out[i].raw_id = stubOutfitEntries[i].rawId;
             out[i].source = static_cast<RecompCostumeSource>(stubOutfitEntries[i].source);
+            out[i].shares_previous_tile = stubOutfitEntries[i].sharesPreviousTile;
             std::snprintf(out[i].label, sizeof out[i].label, "%s", stubOutfitEntries[i].label);
         }
     }
@@ -2086,6 +2089,22 @@ bool test_native_variant_hint()
     const auto multi2 = stepList(0u).suits[1];
     check(std::strcmp(multi2.hint, "< Left/Right >   COS. 2   3/3") == 0,
         "multi-variant COS. hint tracks the selected variant");
+
+    costume_select::reset();
+    record(0)[0x12] = nextCharacter = 21u;
+    stubOutfitEntryCount = 5u;
+    stubOutfitEntries[4] = {1u, 3u, 82u, costume_select::OutfitSource::Doa4, "COS. 2/4", true};
+    stubSelectedVariant[hintSide] = 3u;
+    const auto pair = stepList(2).suits[1];
+    check(pair.browsing && pair.tile_count == 1u && std::strcmp(pair.tiles[0].label, "COS. 2/3+4") == 0 &&
+        stubLastPreviewVariant == 3, "one blue maid tile preserves the worn alternate");
+    const auto accepted = stepList(0x100).suits[1];
+    check(!accepted.active && std::strstr(accepted.hint, "4/4"), "the native row still cycles all four variants");
+    stubTakenVariant = 3;
+    check(stepList(2).suits[1].browsing && stubLastPreviewVariant == 2,
+        "the shared tile previews its free variant in a mirror match");
+    stubTakenVariant = -1;
+    stepList(0x200);
 
     stubSelectedVariant[hintSide] = 0u;
     stubOutfitEntryCount = 0u;

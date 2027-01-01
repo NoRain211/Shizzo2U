@@ -193,6 +193,7 @@ static bool christie_mods = false;
 static bool christie_team_mods = false;
 static unsigned christie_base_count = 5u;
 static bool manifest_mods = false;
+static bool duplicate_mod = false;
 static const char *manifest_paths[8];
 static struct { char stem[12], path[2][48]; } hair_mods[64]; /* Kasumi's only mods while there are any */
 static unsigned hair_mod_count;
@@ -213,6 +214,19 @@ const char *recomp_mod_replacement(const char *key)
     }
     if (hair_mod_count != 0u) return NULL;
     if (manifest_mods) {
+        if (duplicate_mod) {
+            if (strcmp(key, "costumes/05/04.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/04.cat") == 0) return manifest_paths[1];
+            if (strcmp(key, "costumes/05/05.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/05.cat") == 0) return manifest_paths[3];
+            if (strcmp(key, "costumes/05/06.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/06.cat") == 0) return manifest_paths[1];
+            if (strcmp(key, "costumes/05/06.mcl") == 0) return "cloth.mcl";
+            if (strcmp(key, "costumes/05/07.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/07.cat") == 0) return manifest_paths[1];
+            if (strcmp(key, "costumes/05/07h1.xpr") == 0) return manifest_paths[2];
+            if (strcmp(key, "costumes/05/07h1.cat") == 0) return manifest_paths[3];
+        }
         if (strcmp(key, "costumes/05/00.xpr") == 0) return manifest_paths[0];
         if (strcmp(key, "costumes/05/00.cat") == 0) return manifest_paths[1];
         if (strcmp(key, "costumes/05/01.xpr") == 0) return manifest_paths[2];
@@ -274,9 +288,12 @@ const char *recomp_mod_replacement(const char *key)
 
 uint64_t recomp_mod_replacement_hash(const char *key)
 {
+    /* The Team Battle fixture reuses two files for six distinct costumes. */
     const char *path = recomp_mod_replacement(key);
+    if (!path) return 0u;
+    if (christie_team_mods) path = key;
     uint64_t hash = 7u;
-    for (; path != NULL && *path != '\0'; ++path) hash = hash * 31u + (uint8_t)*path;
+    for (; *path != '\0'; ++path) hash = hash * 31u + (uint8_t)*path;
     return hash;
 }
 /* Zack's replaced Cos. 3 (r02) has bones of its own, as Christie's outfits do, the last two others. */
@@ -1408,7 +1425,7 @@ int main(void)
             CHECK(mf != NULL);
             if (mf) {
                 fputs("{\"version\": 1, \"ok\": true, \"nil\": null, \"arr\": [false, -3.5e+1], "
-                      "\"stems\": {\"kas06\": \"costumes/05/01\"}, \"note\": \"a\\nb\\u0020\"}\n", mf);
+                      "\"stems\": {\"kas06\": \"costumes/05/01\", \"style\": \"costumes/05/07h1\"}, \"note\": \"a\\nb\\u0020\"}\n", mf);
                 fclose(mf);
             }
             mf = fopen("ec_src_test/m_both/costumes/._doa3_manifest.json", "wb");
@@ -1436,6 +1453,22 @@ int main(void)
         CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[3].label, "kas06") != NULL);
         CHECK(list[4].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[4].label, "kas06") == NULL);
         CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN);
+
+        /* Only 04 duplicates 00. Keep 05's different CAT, 06's cloth and 07's deferred DOA4 hairstyle. */
+        duplicate_mod = true;
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        recomp_extra_costumes_install();
+        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 9u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "04", 2u, &g_pos, &c_pos) && g_pos == 2u && c_pos == 0u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "05", 2u, &g_pos, &c_pos) && g_pos == 6u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "06", 2u, &g_pos, &c_pos) && g_pos == 7u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "07h1", 2u, &g_pos, &c_pos) && g_pos == 8u && c_pos == 1u);
+        const RecompCostumeUnit *installed;
+        const uint32_t *blends;
+        CHECK(recomp_extra_costumes_units(&installed) == 8u);
+        CHECK(recomp_extra_costumes_blends(&blends) == 8u);
+        duplicate_mod = false;
 
         /* Mixed ownership: a later mod overrides only the CAT while the winning
            XPR stays in the manifest mod's directory. Both resolved files must

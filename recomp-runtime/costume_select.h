@@ -24,6 +24,7 @@ struct OutfitEntry {
     uint8_t rawId = 0u;
     OutfitSource source = OutfitSource::Unknown;
     char label[32] = {};
+    bool sharesPreviousTile = false;
 };
 
 /* Optional provider supplying verified DOA2U/DOA1/DOA1U/DOA2HC/DOA3/DOA4/mod outfits and live

@@ -120,6 +120,8 @@ typedef struct CostumeRow {
     uint8_t added, added_groups, standalone_added, stock_replaced;
     uint8_t extra[SLOTS];
     char extra_stem[SLOTS][20];
+    struct { char stem[20]; uint8_t id; } aliases[SLOTS];
+    uint8_t alias_count;
     uint8_t extra_source[SLOTS];
     char extra_orig_stem[SLOTS][20];
     bool stock_rep_replaced[FIRST_EXTRA];
@@ -717,6 +719,75 @@ static bool load_costume_pair(unsigned c, CostumeRow *row, const char *stem, Rec
     return true;
 }
 
+/* Cloth loads beside the winning CAT. A later mod can override just one file. */
+static bool cloth_belongs_to_cat(unsigned c, const char *stem, const char *cloth)
+{
+    char key[48];
+    snprintf(key, sizeof key, "costumes/%02u/%s.cat", c, stem);
+    const char *cat = recomp_mod_replacement(key);
+    const size_t n = strlen(cloth);
+    return cat && n >= 4u && strlen(cat) == n && path_prefix_equals(cat, cloth, n - 3u);
+}
+
+/* Online identity covers the XPR and CAT. A local cloth sidecar can still
+   distinguish two copies, and an unavailable file hash proves nothing. */
+static bool same_local_files(unsigned c, const char *a, const char *b)
+{
+    static const char *const extensions[] = {"xpr", "cat", "mcl"};
+    for (unsigned i = 0u; i < 3u; ++i) {
+        char left[48], right[48];
+        snprintf(left, sizeof left, "costumes/%02u/%s.%s", c, a, extensions[i]);
+        snprintf(right, sizeof right, "costumes/%02u/%s.%s", c, b, extensions[i]);
+        if (i == 2u) {
+            const char *x = recomp_mod_replacement(left), *y = recomp_mod_replacement(right);
+            if (!x && !y) continue;
+            if (!x || !y || !cloth_belongs_to_cat(c, a, x) || !cloth_belongs_to_cat(c, b, y)) return false;
+        }
+        const uint64_t hash = recomp_mod_replacement_hash(left);
+        if (!hash || hash != recomp_mod_replacement_hash(right)) return false;
+    }
+    return true;
+}
+
+/* A matching base can still have a DOA4 hairstyle waiting for a free slot.
+   Keep both outfits in that case, including their saved hairstyle keys. */
+static bool has_pending_hair(const CostumeRow *row, const RecompCostumeUnit *unit, unsigned base)
+{
+    for (unsigned v = 0u; v < unit->variants; ++v) {
+        const unsigned next = variant_hairs(unit, v);
+        if (next < MAX_HAIRS) {
+            char key[48];
+            snprintf(key, sizeof key, "costumes/%02u/%sh%u.xpr", unit->character, row->extra_stem[base], next);
+            if (recomp_mod_replacement(key)) return true;
+        }
+        base += next;
+    }
+    return false;
+}
+
+static void add_local_unit(CostumeRow *row, const RecompCostumeUnit *unit, unsigned first)
+{
+    /* The DOA3 disc and Booster Pack can supply the same outfit. Keep the
+       first complete row and resolve remembered picks from either import. */
+    const unsigned count = row->added - first;
+    for (unsigned i = 0u; i < row->unit_count && row->alias_count + count <= SLOTS; ++i) {
+        if (!same_unit(&row->units[i], unit)) continue;
+        const unsigned kept = row->unit_first[i];
+        if (has_pending_hair(row, unit, first) || has_pending_hair(row, unit, kept)) continue;
+        unsigned k = 0u;
+        while (k < count && same_local_files(unit->character, row->extra_stem[kept + k],
+            row->extra_stem[first + k])) ++k;
+        if (k != count) continue;
+        for (k = 0u; k < count; ++k) {
+            memcpy(row->aliases[row->alias_count].stem, row->extra_stem[first + k], sizeof row->extra_stem[0]);
+            row->aliases[row->alias_count++].id = (uint8_t)(FIRST_EXTRA + kept + k);
+        }
+        row->added = (uint8_t)first;
+        return;
+    }
+    place_unit(row, unit, first, BOTH_OWN, (uint8_t)first);
+}
+
 static void list_local_unit(unsigned c, const CostumeRow *row, unsigned at)
 {
     const unsigned first = row->unit_first[at];
@@ -863,7 +934,7 @@ static void install_row(unsigned c)
                 if (!load_costume_pair(c, row, stem, &unit)) break;
                 ++unit.hairs;
             }
-            place_unit(row, &unit, first, BOTH_OWN, (uint8_t)first);
+            add_local_unit(row, &unit, first);
         }
     }
 
@@ -891,7 +962,7 @@ static void install_row(unsigned c)
             }
             ++unit.variants;
         }
-        if (unit.variants != 0u) place_unit(row, &unit, first, BOTH_OWN, (uint8_t)first);
+        if (unit.variants != 0u) add_local_unit(row, &unit, first);
     }
     add_doa4_hairs(c, row);
 
@@ -982,6 +1053,9 @@ bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, uns
             return recomp_extra_costume_position(character, FIRST_EXTRA + i, unlocked, group_out, col_out);
         }
     }
+    for (unsigned i = 0u; i < row->alias_count; ++i)
+        if (strcmp(row->aliases[i].stem, stem) == 0)
+            return recomp_extra_costume_position(character, row->aliases[i].id, unlocked, group_out, col_out);
     return false;
 }
 
@@ -1108,6 +1182,7 @@ static void start_next_rows(void)
         CostumeRow *row = &next_rows[c];
         row->added = row->added_groups = row->standalone_added = row->stock_replaced = row->unit_count = 0u;
         memset(row->extra_stem, 0, sizeof row->extra_stem);
+        row->alias_count = 0u;
         memset(row->extra_source, 0, sizeof row->extra_source);
         memset(row->extra_orig_stem, 0, sizeof row->extra_orig_stem);
         memset(row->stock_extra_count, 0, sizeof row->stock_extra_count);
@@ -1918,6 +1993,7 @@ unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
         const unsigned groups = row->visible_active_groups;
         for (unsigned g = 0u; g < groups; ++g) {
             const unsigned vc = row->vis_var_count[g];
+            bool previous_blue_maid = false;
             for (unsigned v = 0u; v < vc; ++v) {
                 uint8_t raw_id = 0u;
                 if (!id_at_group_col(row, g, row->vis_vars[g][v].base, &raw_id)) continue;
@@ -1939,6 +2015,10 @@ unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
                     e->variant = (uint8_t)v;
                     e->raw_id = raw_id;
                     e->source = src;
+                    /* Hitomi's two blue maid variants give identical front views. */
+                    const bool hitomi_doa4 = character == 21u && src == RECOMP_COSTUME_SOURCE_DOA4 && orig != NULL;
+                    e->shares_previous_tile = previous_blue_maid && hitomi_doa4 && strcmp(orig, "kor07") == 0;
+                    previous_blue_maid = hitomi_doa4 && strcmp(orig, "kor06") == 0;
                     format_costume_entry_label(e->label, sizeof e->label, g, v, vc, orig);
                 }
                 ++count;
@@ -1963,6 +2043,7 @@ unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
             e->variant = 0u;
             e->raw_id = ids[at];
             e->source = stock_source;
+            e->shares_previous_tile = false;
             format_costume_entry_label(e->label, sizeof e->label, g, 0u, 1u, NULL);
         }
         ++count;

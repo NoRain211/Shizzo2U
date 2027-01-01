@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/* Each complete costumes/CC/NN.xpr + .cat pair adds one group after character
+/* Each distinct costumes/CC/NN.xpr + .cat outfit adds one group after character
    CC's unlocked groups. Both numbers are decimal. */
 void recomp_extra_costumes_install(void);
 
@@ -92,6 +92,7 @@ typedef struct RecompCostumeEntry {
     uint8_t raw_id;
     RecompCostumeSource source;
     char label[32];
+    bool shares_previous_tile; /* Browser only. Both variants still have their own IDs. */
 } RecompCostumeEntry;
 
 /* Enumerates unlocked stock and add-on outfits for (character, side) in menu

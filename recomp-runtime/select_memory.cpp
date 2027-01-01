@@ -625,6 +625,7 @@ unsigned extraListOutfits(unsigned character, unsigned side,
         out[i].variant = raw[i].variant;
         out[i].rawId = raw[i].raw_id;
         out[i].source = mapExtraSource(raw[i].source);
+        out[i].sharesPreviousTile = raw[i].shares_previous_tile;
         /* Tiles are narrow: "COS. 15", then "COS. 15/2" for its other colors. */
         std::snprintf(out[i].label, sizeof out[i].label, raw[i].variant ? "COS. %u/%u" : "COS. %u",
             raw[i].group + 1u, raw[i].variant + 1u);

@@ -65,6 +65,7 @@ struct Item {
     uint8_t group = 0u, variant = 0u, rawId = 0u;
     OutfitSource source = OutfitSource::Unknown;
     std::string name;
+    int alternateVariant = -1;
     bool favorite = false;
 };
 
@@ -330,8 +331,14 @@ bool preview(unsigned slot, int offset, bool random, bool entering = false)
                 p.position = pos;
                 return true;
             }
-            if (outfitProvider.preview != nullptr &&
-                outfitProvider.preview(p.menu, p.record, item.group, item.variant, kNativeHair, true, false)) {
+            const auto tryVariant = [&](unsigned variant) {
+                return outfitProvider.preview != nullptr &&
+                    outfitProvider.preview(p.menu, p.record, item.group, variant, kNativeHair, true, false);
+            };
+            // Keep the worn variant on entry. A mirror opponent may have taken either one.
+            int first = item.variant, alternate = item.alternateVariant;
+            if (p.baseGroup == item.group && p.baseVariant == alternate) std::swap(first, alternate);
+            if (tryVariant(first) || (alternate >= 0 && tryVariant(alternate))) {
                 clearSuit(slot);
                 p.suitIndex = -1;
                 p.previewingCostume = true;
@@ -547,8 +554,11 @@ bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
         p.search.clear();
         filter(p);
         int start = p.preferredItem;
-        for (unsigned i = 0; !p.hasSuits && i < p.items.size(); ++i)
-            if (p.items[i].group == baseGroup && p.items[i].variant == baseVariant) start = static_cast<int>(i);
+        for (unsigned i = 0; !p.hasSuits && i < p.items.size(); ++i) {
+            const Item &item = p.items[i];
+            if (item.group == baseGroup && (item.variant == baseVariant || item.alternateVariant == baseVariant))
+                start = static_cast<int>(i);
+        }
         if (start >= 0) {
             for (unsigned i = 0; i < p.matches.size(); ++i) {
                 if (static_cast<int>(p.matches[i]) == start) {
@@ -657,6 +667,11 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
                 const unsigned got = outfitProvider.list(character, side, entries.data(), costumeCount);
                 const unsigned n = std::min(got, costumeCount);
                 for (unsigned i = 0; i < n; ++i) {
+                    if (entries[i].sharesPreviousTile && !p.items.empty()) {
+                        p.items.back().alternateVariant = entries[i].variant;
+                        p.items.back().name += "+" + std::to_string(entries[i].variant + 1u);
+                        continue;
+                    }
                     Item item{};
                     item.kind = ItemKind::Costume;
                     item.group = entries[i].group;
@@ -912,7 +927,7 @@ void draw(unsigned slot, unsigned group)
             group == 0 ? "Up from COS. 1" : "After last costume");
         unsigned variants = 0u;
         for (const auto &item : p.items)
-            if (item.kind == ItemKind::Costume && item.group == group) ++variants;
+            if (item.kind == ItemKind::Costume && item.group == group) variants += item.alternateVariant >= 0 ? 2u : 1u;
         if (variants > 1u) {
             unsigned cur = outfitProvider.selectedVariant != nullptr ? outfitProvider.selectedVariant(p.side) : 0u;
             if (cur >= variants) cur = 0u;
