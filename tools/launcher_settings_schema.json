@@ -166,6 +166,19 @@
       {"value": "map", "label": "Shadow Map"}
     ]
   },
+  "globalIllumination": {
+    "page": "Video",
+    "label": "Global Illumination",
+    "description": "SSGI adds bounced light and shading where surfaces meet; extra GPU cost and alters Xbox look",
+    "type": "enum",
+    "default": "off",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "off", "label": "Off"},
+      {"value": "ssgi", "label": "SSGI"}
+    ]
+  },
   "uiUpscale": {
     "page": "Video",
     "label": "UI Upscaling",

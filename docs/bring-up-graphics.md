@@ -56,7 +56,7 @@ before gamma. Both can run together. SDL_GPU's main depth is D32F with stencil;
 format. Each falls back to the other where unsupported. `RECOMP_D3D_SHARPEN=0.3`, `0.6` or `1`
 adds AMD FidelityFX CAS sharpening after anti-aliasing; unset or 0 leaves it
 off. SDL_GPU can neither sample nor resolve a multisampled depth, so with
-MSAA, dynamic shadows and motion vectors read a single-sample copy: the
+MSAA, dynamic shadows, SSGI and motion vectors read a single-sample copy: the
 main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
 1 - z without motion vectors) color target, which those passes resolve and
 read; silhouette edges then see the samples' average depth. Direct3D 11 reads
@@ -119,7 +119,7 @@ enter another area of the stage (`0x8783a9`, `0x87d570`): each area has its own
 coordinates, and a round reset can go back to the first with no blank frame.
 A shadow fades out 8 to 14 m from its caster, because the guest's light is
 nearly level on some stages and a far wall would cover the whole arena.
-Interpolated frames reuse 60 Hz shadow maps.
+Interpolated frames reuse 60 Hz shadow and GI results.
 See [development.md](development.md) for settings and diagnostics.
 
 **Frame interpolation.** Opt-in native high-frame-rate rendering at 120, 180

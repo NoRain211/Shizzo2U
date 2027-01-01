@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Scene helpers shared by dynamic shadows and motion vectors: what
+/* Scene helpers shared by dynamic shadows, SSGI and motion vectors: what
    counts as a depth-written scene draw, the table fog they fade with and the
    projection that reconstructs view space. */
 #ifndef DOA2U_RECOMP_D3D_SCENE_H
@@ -10,7 +10,7 @@
 #include <cmath>
 #include <cstdint>
 
-/* Table fog captured from the scene's fixed-function draws so shadows fade
+/* Table fog captured from the scene's fixed-function draws so shadows and SSGI fade
    with atmospheric fog instead of darkening fogged bright surfaces (issue #433).
    This is an intentional per-frame heuristic: reset on main-target clear and
    present, and updated only by fogged prelit draws (`fog_mode != 0`) so an

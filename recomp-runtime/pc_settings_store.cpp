@@ -17,6 +17,7 @@ using Entries = RecompSettingsEntries;
 
 constexpr const char *LIGHTINGS[] = {"original", "realistic"};
 constexpr const char *SHADOWS[] = {"original", "map"};
+constexpr const char *GI_MODES[] = {"off", "ssgi"};
 constexpr const char *SOCDS[] = {"neutral", "up", "last", "off"}; // in RecompInputSocd's order
 
 const std::string *find(const Entries &entries, const char *key)
@@ -214,6 +215,7 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_ANISOTROPY] = boolean(entries, "anisotropy", false) ||
         integer(entries, "anisotropy", 0) >= 2; // older files hold the filter level
     choices[RECOMP_PC_SHADOWS] = indexOf(SHADOWS, text(entries, "shadows", SHADOWS[0]));
+    choices[RECOMP_PC_GI] = indexOf(GI_MODES, text(entries, "globalIllumination", GI_MODES[0]));
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -348,6 +350,7 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
         std::to_string(RECOMP_PC_DEADZONES[choices[RECOMP_PC_STICK_DEADZONE] % std::size(RECOMP_PC_DEADZONES)]));
     put(&entries, "anisotropy", flag(choices[RECOMP_PC_ANISOTROPY] == 1u));
     put(&entries, "shadows", mode(SHADOWS, choices[RECOMP_PC_SHADOWS]));
+    put(&entries, "globalIllumination", mode(GI_MODES, choices[RECOMP_PC_GI]));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

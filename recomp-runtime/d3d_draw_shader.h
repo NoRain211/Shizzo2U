@@ -122,7 +122,7 @@ inline bool recomp_d3d_draw_lit_layout(const RecompD3dVertexLayout &layout)
 bool recomp_d3d_draw_shader_source(
     const RecompD3dDrawShaderKey &key, RecompD3dVertexLayout &layout, std::string &source);
 
-/* The live lighting, anisotropy and shadow settings. */
+/* The live lighting, anisotropy, shadow and GI settings. */
 bool recomp_d3d_draw_per_pixel_lighting();
 uint32_t recomp_d3d_draw_lighting_mode();
 bool recomp_d3d_draw_smooth_normals();
@@ -134,6 +134,7 @@ inline uint32_t recomp_d3d_draw_lighting_state()
     return recomp_d3d_draw_lighting_mode() | recomp_d3d_draw_shadows_mode() << 8u;
 }
 void recomp_d3d_publish_shadow_map(bool ready);
+uint32_t recomp_d3d_draw_gi_mode();
 
 /* The bound target when a draw is recorded. */
 struct RecompD3dDrawTargetState {

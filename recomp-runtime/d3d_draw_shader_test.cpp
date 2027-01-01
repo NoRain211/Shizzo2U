@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "d3d_draw_shader.h"
+#include "d3d_ssgi.h"
 
 #include <algorithm>
 #include <cmath>
@@ -322,7 +323,7 @@ int main()
     }
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
 
-    /* Live setters for anisotropy and shadows clamp/round-trip cleanly. */
+    /* Live setters for anisotropy, shadows and GI clamp/round-trip cleanly. */
     recomp_d3d_presenter_set_anisotropy(16u);
     ok &= expect_flag("aniso-16", recomp_d3d_draw_anisotropy() == 16u, true);
     recomp_d3d_presenter_set_anisotropy(0u);
@@ -356,6 +357,9 @@ int main()
         ok &= expect_flag("shadow-forward-zeroed", zeroed, true);
     }
     recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_ORIGINAL);
+    recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
+    ok &= expect_flag("gi-ssgi", recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_SSGI, true);
+    recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
 
     /* One spelling per environment value, shared by the presenter defaults and the runner. */
     ok &= expect_flag("parse-lighting", recomp_d3d_parse_lighting("realistic") == RECOMP_D3D_LIGHTING_REALISTIC &&
@@ -365,11 +369,23 @@ int main()
         recomp_d3d_parse_shadows("1") == RECOMP_D3D_SHADOWS_MAP && recomp_d3d_parse_shadows("on") == RECOMP_D3D_SHADOWS_MAP &&
         recomp_d3d_parse_shadows("off") == RECOMP_D3D_SHADOWS_ORIGINAL &&
         recomp_d3d_parse_shadows(nullptr) == RECOMP_D3D_SHADOWS_ORIGINAL, true);
+    ok &= expect_flag("parse-gi", recomp_d3d_parse_gi("ssgi") == RECOMP_D3D_GI_SSGI &&
+        recomp_d3d_parse_gi("1") == RECOMP_D3D_GI_SSGI && recomp_d3d_parse_gi("bogus") == RECOMP_D3D_GI_OFF &&
+        recomp_d3d_parse_gi("") == RECOMP_D3D_GI_OFF && recomp_d3d_parse_gi(nullptr) == RECOMP_D3D_GI_OFF, true);
     ok &= expect_flag("parse-aniso", recomp_d3d_parse_anisotropy("on") == 16u &&
         recomp_d3d_parse_anisotropy("1") == 16u && recomp_d3d_parse_anisotropy("4") == 4u &&
         recomp_d3d_parse_anisotropy("64") == 16u && recomp_d3d_parse_anisotropy("off") == 0u &&
         recomp_d3d_parse_anisotropy("0") == 0u && recomp_d3d_parse_anisotropy("") == 0u &&
         recomp_d3d_parse_anisotropy(nullptr) == 0u && recomp_d3d_parse_anisotropy("bogus") == 0u, true);
+
+    /* SSGI stays half-res up to 1440p and steps to quarter-res at 4K. */
+    uint32_t ssgi_w = 0u, ssgi_h = 0u;
+    recomp_ssgi_target_size(1440u, 1080u, ssgi_w, ssgi_h);
+    ok &= expect_flag("ssgi-1080p", ssgi_w == 720u && ssgi_h == 540u, true);
+    recomp_ssgi_target_size(1920u, 1440u, ssgi_w, ssgi_h);
+    ok &= expect_flag("ssgi-1440p", ssgi_w == 960u && ssgi_h == 720u, true);
+    recomp_ssgi_target_size(2880u, 2160u, ssgi_w, ssgi_h);
+    ok &= expect_flag("ssgi-4k", ssgi_w == 720u && ssgi_h == 540u, true);
 
     if (!ok) return 1;
     std::puts("PASS 2D texcoord clamp and draw shader variants");

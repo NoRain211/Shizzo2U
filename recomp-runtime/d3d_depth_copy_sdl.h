@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* The SDL_GPU presenter's MSAA depth copy that dynamic shadows and motion
+/* The SDL_GPU presenter's MSAA depth copy that dynamic shadows, SSGI and motion
    vectors read, included inside its anonymous namespace after the helpers it
    reuses. */
 #ifndef DOA2U_RECOMP_D3D_DEPTH_COPY_SDL_H
@@ -23,18 +23,19 @@ void releaseMsaaDepthCopy(RecompD3dPresenter *presenter)
     presenter->segment.depth_copy = nullptr;
 }
 
-// Motion vectors and dynamic shadows read the depth copy until each has run this frame.
+// Motion vectors, dynamic shadows and SSGI read the depth copy until each has run this frame.
 bool depthCopyPending(const RecompD3dPresenter *p)
 {
     return (p->motion.vectors && !p->motion_done) ||
-        (recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP && !p->shadow_scene.done && !p->shadow_failed);
+        (recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP && !p->shadow_scene.done && !p->shadow_failed) ||
+        (recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF && !p->ssgi_done && !p->ssgi_failed);
 }
 
 // Whether the settings have draws write the depth copy at all.
 bool depthCopyWanted(const RecompD3dPresenter *presenter)
 {
     return presenter->msaa_count > 1u && (presenter->motion.vectors ||
-        recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP);
+        recomp_d3d_draw_shadows_mode() == RECOMP_D3D_SHADOWS_MAP || recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF);
 }
 
 // Whether the main target's draws with MSAA also write the depth copy.
@@ -62,7 +63,7 @@ bool depthCopyReversed(const RecompD3dPresenter *presenter)
 }
 
 /* The draws write their depth to this second color target too, which the
-   shadow and motion passes resolve. Null when the device cannot make it. */
+   shadow, SSGI and motion passes resolve. Null when the device cannot make it. */
 SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter)
 {
     if (presenter->msaa_depth_copy != nullptr) {
@@ -85,7 +86,7 @@ SDL_GPUTexture *msaaDepthCopy(RecompD3dPresenter *presenter)
     }
     if (presenter->msaa_depth_copy == nullptr || presenter->msaa_depth_copy_resolved == nullptr) {
         std::fprintf(stderr, "recomp d3d presenter: no depth-copy target at MSAA %u;"
-            " shadows and motion vectors that need it stay off\n", presenter->msaa_count);
+            " shadows, GI and motion vectors that need it stay off\n", presenter->msaa_count);
         releaseMsaaDepthCopy(presenter);
         presenter->msaa_depth_copy_failed = true;
         return nullptr;
@@ -143,7 +144,7 @@ void restartPrecompile(RecompD3dPresenter *presenter)
     }
 }
 
-/* Shadows switch live, between frames: compile the depth copy's shaders when
+/* Shadows and GI switch live, between frames: compile the depth copy's shaders when
    something starts to read it, and free it when nothing does. */
 void updateMsaaDepthCopy(RecompD3dPresenter *presenter)
 {

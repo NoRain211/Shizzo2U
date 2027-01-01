@@ -66,7 +66,7 @@ int main()
         c[RECOMP_PC_VERSUS_CPU] == 0u && c[RECOMP_PC_DUMMY_PLAYBACK] == 0u &&
         c[RECOMP_PC_CHAT_VOLUME] == 4u && c[RECOMP_PC_MICROPHONE] == 0u &&
         c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u && c[RECOMP_PC_ANISOTROPY] == 0u &&
-        c[RECOMP_PC_SHADOWS] == 0u);
+        c[RECOMP_PC_SHADOWS] == 0u && c[RECOMP_PC_GI] == 0u);
 
     // A launcher's file, with keys the page does not own, an older "per-pixel" lighting and the removed
     // ambientOcclusion flag, which must load without error.
@@ -371,17 +371,18 @@ int main()
             again[RECOMP_PC_TEXT_CHAT] == 0u);
     }
 
-    // Realistic lighting, 16x anisotropy and dynamic shadows round trip.
-    write(path, "{\"lighting\":\"realistic\",\"anisotropy\":true,\"shadows\":\"map\"}");
+    // Realistic lighting, 16x anisotropy, dynamic shadows, and SSGI round trip.
+    write(path, "{\"lighting\":\"realistic\",\"anisotropy\":true,\"shadows\":\"map\",\"globalIllumination\":\"ssgi\"}");
     expect("graphics upgrades read", recomp_pc_settings_read(path, store, again) &&
         again[RECOMP_PC_LIGHTING] == 1u && again[RECOMP_PC_ANISOTROPY] == 1u &&
-        again[RECOMP_PC_SHADOWS] == 1u);
+        again[RECOMP_PC_SHADOWS] == 1u && again[RECOMP_PC_GI] == 1u);
     recomp_pc_settings_write(path, store, again);
     saved = read(path);
     expect("graphics upgrades written",
         saved.find("\"lighting\":\"realistic\"") != std::string::npos &&
         saved.find("\"anisotropy\":true") != std::string::npos &&
-        saved.find("\"shadows\":\"map\"") != std::string::npos);
+        saved.find("\"shadows\":\"map\"") != std::string::npos &&
+        saved.find("\"globalIllumination\":\"ssgi\"") != std::string::npos);
     write(path, "{\"anisotropy\":16}");
     expect("aniso int read", recomp_pc_settings_read(path, store, again) &&
         again[RECOMP_PC_ANISOTROPY] == 1u);

@@ -19,7 +19,7 @@ struct PacerSim {
     int64_t clock_us = 1000000;
     int64_t sub0_work_us = 0;  // a tick's first pass, when set; later passes take work_us
     int64_t commit_us = 0;     // commit() inside the final sub-frame
-    int64_t final_work_us = 0; // the final pass, when set, instead of work_us (shadows)
+    int64_t final_work_us = 0; // the final pass, when set, instead of work_us (shadows, GI)
     std::vector<uint32_t> rates;  // the slot rate each presented sub-frame paced at
 
     explicit PacerSim(uint32_t max_subframes) { pacer.reset(max_subframes); }
@@ -301,7 +301,7 @@ bool pacerEarlyProbeCutsBackoffShort()
     return true;
 }
 
-/* The final sub-frame also does the shadow raster, so it is
+/* The final sub-frame also does the shadow raster and SSGI, so it is
    learned apart from the intermediate ones and projected at its own cost. */
 bool pacerShedsForHeavyFinalSubframe()
 {

@@ -570,6 +570,7 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_ANISOTROPY) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_SHADOWS) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_GI) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
@@ -611,6 +612,7 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_SOCD) && recomp_pc_settings_applies_now(RECOMP_PC_STICK_DEADZONE) &&
         recomp_pc_settings_applies_now(RECOMP_PC_ANISOTROPY) &&
         recomp_pc_settings_applies_now(RECOMP_PC_SHADOWS) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_GI) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -688,15 +690,15 @@ int main(void)
     expect("labels only while drawing", hook(0x000910a0u, (uint32_t[2]){19u, 0u}, 2u) == 0x9900u &&
         hook(0x00090ad0u, &category_layout_page, 1u) == layout);
 
-    /* Down to Graphics shows its five settings; right goes into them. */
+    /* Down to Graphics shows its six settings; right goes into them. */
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("graphics", rd16(CURSORS + 2u) == 1u && label_cursors[0] == 1u && label_list_counts[1] == 5u &&
+    expect("graphics", rd16(CURSORS + 2u) == 1u && label_cursors[0] == 1u && label_list_counts[1] == 6u &&
         ascii(label_lists[1][0]) == 'M' && ascii(label_lists[1][3]) == 'L' &&
-        ascii(label_lists[1][4]) == 'S' && changed_setting == 99u);
+        ascii(label_lists[1][4]) == 'S' && ascii(label_lists[1][5]) == 'G' && changed_setting == 99u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
@@ -724,8 +726,8 @@ int main(void)
     hook(0x00091560u, sharpen_help, 3u);
     expect("sharpen help", strcmp(help_line(help_text), "FidelityFX CAS sharpening applied after anti-aliasing.") == 0);
     hook(draw, &context, 1u);
-    expect("values", value_count == 5u && ascii(values[2]) == 'L' && ascii(values[3]) == 'O' &&
-        ascii(values[4]) == 'O'); /* Low, Original, Original */
+    expect("values", value_count == 6u && ascii(values[2]) == 'L' && ascii(values[3]) == 'O' &&
+        ascii(values[4]) == 'O' && ascii(values[5]) == 'O'); /* Low, Original, Original, Off */
     /* Back returns to the categories, on Graphics; confirm goes in again. */
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -1635,10 +1637,10 @@ int main(void)
     expect("left stays on the categories", chosen_plates == 1u && plates == 6u + 7u && titles == 1u &&
         title_width > 0x1000u && descriptions == 1u && left_texts == 7u && centred_texts == 6u && right_texts == 7u &&
         sounds == 0u);
-    quick_press(0x2u);   /* Down: the next category, drawn with its five settings */
+    quick_press(0x2u);   /* Down: the next category, drawn with its six settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
+    expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 6u);
     quick_press(0x1u);   /* Up: back to the first */
     quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has seven in Quick Settings */
     plates = 0u;

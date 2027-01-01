@@ -58,6 +58,7 @@ enum RecompPcSetting {
     RECOMP_PC_STICK_DEADZONE, /* Off, 10-30%: both sticks' radial deadzone (RECOMP_PC_DEADZONES) */
     RECOMP_PC_ANISOTROPY,    /* Off, 16x: 3D anisotropic texture filtering */
     RECOMP_PC_SHADOWS,       /* Original, Shadow Map: dynamic directional shadow map */
+    RECOMP_PC_GI,            /* Off, SSGI: global illumination */
     RECOMP_PC_SETTING_COUNT
 };
 
