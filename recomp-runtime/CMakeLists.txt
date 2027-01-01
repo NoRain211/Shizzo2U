@@ -1170,10 +1170,66 @@ if(WIN32)
         d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${imgui_SOURCE_DIR}")
+    option(RECOMP_ENABLE_RTGI "Build optional DXR 1.1 RTGI backend for the Direct3D 11 presenter" ON)
+    if(RECOMP_ENABLE_RTGI)
+        # Prebuilt DXC under SDL_shadercross sits ~150 chars below the binary dir,
+        # pushing dxc.exe's sibling dxcompiler.dll past Windows MAX_PATH (260).
+        # Stage dxc.exe and its DLLs in a short build-dir folder first.
+        set(_rtgi_dxc_dir "${CMAKE_CURRENT_BINARY_DIR}/dxc")
+        if(EXISTS "${_dxc_dir}/bin/x64/dxc.exe")
+            file(MAKE_DIRECTORY "${_rtgi_dxc_dir}")
+            foreach(_dxc_file IN ITEMS dxc.exe dxcompiler.dll dxil.dll)
+                set(_dxc_src "${_dxc_dir}/bin/x64/${_dxc_file}")
+                set(_dxc_dst "${_rtgi_dxc_dir}/${_dxc_file}")
+                if(EXISTS "${_dxc_src}" AND
+                        (NOT EXISTS "${_dxc_dst}" OR "${_dxc_src}" IS_NEWER_THAN "${_dxc_dst}"))
+                    file(REMOVE "${_dxc_dst}")
+                    file(CREATE_LINK "${_dxc_src}" "${_dxc_dst}" COPY_ON_ERROR)
+                endif()
+            endforeach()
+        endif()
+        find_program(RECOMP_DXC_EXECUTABLE NAMES dxc
+            HINTS "${_rtgi_dxc_dir}" "${_dxc_dir}/bin/x64")
+        if(NOT RECOMP_DXC_EXECUTABLE)
+            message(STATUS "RTGI disabled: DXC executable not found")
+        endif()
+    endif()
     add_library(recomp_d3d_presenter STATIC
         d3d_presenter_d3d11.cpp d3d_presenter_thread.cpp overlay_d3d11.cpp
         $<TARGET_OBJECTS:recomp_d3d_presenter_common>)
     target_include_directories(recomp_d3d_presenter PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(RECOMP_ENABLE_RTGI AND RECOMP_DXC_EXECUTABLE)
+        set(_rtgi_dxc "${RECOMP_DXC_EXECUTABLE}")
+        if(_rtgi_dxc STREQUAL "${_dxc_dir}/bin/x64/dxc.exe" AND EXISTS "${_rtgi_dxc_dir}/dxc.exe")
+            set(_rtgi_dxc "${_rtgi_dxc_dir}/dxc.exe")
+        endif()
+        set(_rtgi_headers)
+        foreach(_stage IN ITEMS Trace Temporal Spatial)
+            string(TOLOWER "${_stage}" _name)
+            set(_header "${CMAKE_CURRENT_BINARY_DIR}/rtgi_${_name}_shader.h")
+            add_custom_command(OUTPUT "${_header}"
+                COMMAND "${_rtgi_dxc}" -T cs_6_5 -E ${_name}Main -WX -O3
+                    -Fh "${_header}" -Vn kRtgi${_stage}Shader
+                    "${CMAKE_CURRENT_SOURCE_DIR}/d3d_rtgi.hlsl"
+                DEPENDS d3d_rtgi.hlsl "${_rtgi_dxc}"
+                VERBATIM)
+            list(APPEND _rtgi_headers "${_header}")
+        endforeach()
+        add_custom_target(recomp_rtgi_shaders DEPENDS ${_rtgi_headers})
+        target_sources(recomp_d3d_presenter PRIVATE d3d_rtgi.cpp d3d_rtgi_capture.cpp)
+        add_dependencies(recomp_d3d_presenter recomp_rtgi_shaders)
+        target_include_directories(recomp_d3d_presenter PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_compile_definitions(recomp_d3d_presenter PRIVATE RECOMP_RTGI)
+        target_link_libraries(recomp_d3d_presenter PUBLIC d3d12)
+        add_executable(recomp_d3d_rtgi_test d3d_rtgi_test.cpp d3d_rtgi.cpp d3d_rtgi_capture.cpp d3d_draw_model.c
+            d3d_texture_model.c)
+        add_dependencies(recomp_d3d_rtgi_test recomp_rtgi_shaders)
+        target_include_directories(recomp_d3d_rtgi_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+        target_link_libraries(recomp_d3d_rtgi_test PRIVATE recomp_texture_pack d3d11 d3d12 d3dcompiler dxgi)
+        recomp_use_sdl3(recomp_d3d_rtgi_test)
+        add_test(NAME recomp-runtime-d3d-rtgi COMMAND recomp_d3d_rtgi_test)
+        set_tests_properties(recomp-runtime-d3d-rtgi PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    endif()
     # screenshot.c asks the shell for the Pictures folder.
     target_link_libraries(recomp_d3d_presenter PUBLIC d3d11 d3dcompiler dxgi user32 shell32 ole32 uuid
         recomp_keyboard recomp_live_chat recomp_imgui)

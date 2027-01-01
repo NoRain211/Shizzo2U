@@ -994,6 +994,7 @@ uint32_t recomp_d3d_parse_shadows(const char *value)
 
 uint32_t recomp_d3d_parse_gi(const char *value)
 {
+    if (value != nullptr && std::strcmp(value, "rtgi") == 0) return RECOMP_D3D_GI_RTGI;
     return value != nullptr && (std::strcmp(value, "ssgi") == 0 || std::strcmp(value, "1") == 0)
         ? RECOMP_D3D_GI_SSGI : RECOMP_D3D_GI_OFF;
 }
@@ -1064,7 +1065,7 @@ uint32_t recomp_d3d_draw_shadows_mode()
 
 void recomp_d3d_presenter_set_gi_mode(uint32_t mode)
 {
-    const int clamped = mode <= RECOMP_D3D_GI_SSGI ? static_cast<int>(mode)
+    const int clamped = mode <= RECOMP_D3D_GI_RTGI ? static_cast<int>(mode)
         : static_cast<int>(RECOMP_D3D_GI_OFF);
     gi_mode.store(clamped, std::memory_order_relaxed);
 }

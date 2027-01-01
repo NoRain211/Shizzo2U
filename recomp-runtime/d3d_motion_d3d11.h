@@ -215,6 +215,7 @@ void discardFrame(RecompD3dPresenter *presenter)
 {
     finishSceneLighting(presenter);
     recompSceneLightingReset(*presenter, true);
+    resetRtgiCapture(presenter, true);
     keepGuestFrame(presenter);
     recomp_texture_pack_end_frame();
     presenter->pack_frame_started = false;

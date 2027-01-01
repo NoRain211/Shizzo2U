@@ -121,7 +121,7 @@ def saved_settings():
         options["lighting"] = lighting
     if saved.get("shadows") in ("original", "map"):
         options["shadows"] = saved["shadows"]
-    if saved.get("globalIllumination") in ("off", "ssgi"):
+    if saved.get("globalIllumination") in ("off", "ssgi", "rtgi"):
         options["gi"] = saved["globalIllumination"]
     if isinstance(saved.get("anisotropy"), bool):
         options["aniso"] = saved["anisotropy"]
@@ -641,8 +641,8 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("Lighting must be original or realistic")
     if shadows is not None and shadows not in ("original", "map"):
         raise ValueError("Shadows must be original or map")
-    if gi is not None and gi not in ("off", "ssgi"):
-        raise ValueError("Global illumination must be off or ssgi")
+    if gi is not None and gi not in ("off", "ssgi", "rtgi"):
+        raise ValueError("Global illumination must be off, ssgi or rtgi")
     if fps is not None and fps not in (60, 120, 180, 240):
         raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
@@ -866,8 +866,8 @@ if __name__ == "__main__":
                         help="Apply 16x anisotropic filtering to 3D textures")
     parser.add_argument("--shadows", choices=("original", "map"),
                         help="Render a dynamic directional shadow map over stages and fighters")
-    parser.add_argument("--gi", choices=("off", "ssgi"),
-                        help="Global illumination: ssgi adds bounced light from what is on screen")
+    parser.add_argument("--gi", choices=("off", "ssgi", "rtgi"),
+                        help="Global illumination: ssgi (all GPUs) or rtgi (Windows D3D11 + DXR 1.1; falls back to ssgi)")
     parser.add_argument("--ui-upscale", action=argparse.BooleanOptionalAction, default=None,
                         help="Redraw menus, fonts and the HUD larger with xBRZ")
     parser.add_argument("--menu-categories", action=argparse.BooleanOptionalAction, default=None,

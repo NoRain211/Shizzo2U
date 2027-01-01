@@ -23,7 +23,7 @@ let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
 let lightings = ["original", "realistic"]
 let shadowModes = ["original", "map"]
-let giModes = ["off", "ssgi"]
+let giModes = ["off", "ssgi", "rtgi"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
@@ -462,8 +462,8 @@ final class LauncherView: NSView {
                          ["Off", "16x"], anisotropySetting() ? 1 : 0, defaultIndex: 0)
     let shadows = Row("Dynamic Shadows", "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
                       ["Original", "Shadow Map"], shadowModes.firstIndex(of: stringSetting("shadows", "original")) ?? 0, defaultIndex: 0)
-    let gi = Row("Global Illumination", "SSGI adds bounced light and shading where surfaces meet; extra GPU cost and alters Xbox look",
-                 ["Off", "SSGI"], giModes.firstIndex(of: stringSetting("globalIllumination", "off")) ?? 0, defaultIndex: 0)
+    let gi = Row("Global Illumination", "SSGI works on all GPUs; RTGI needs Windows, Direct3D 11 and a DXR 1.1 GPU and falls back to SSGI",
+                 ["Off", "SSGI", "RTGI (DXR)"], giModes.firstIndex(of: stringSetting("globalIllumination", "off")) ?? 0, defaultIndex: 0)
     let uiUpscale = Row("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", ["Off", "On"],
                         boolSetting("uiUpscale", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let vrr = Row("VRR", "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled",

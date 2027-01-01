@@ -142,10 +142,12 @@ on 3D draws (with linear mip filtering) to sharpen floors at oblique angles.
 **Dynamic Shadows: Shadow Map** (`--shadows map`, `RECOMP_D3D_SHADOWS=map`)
 renders a 2048x2048 fighter-focused directional PCF shadow map on both SDL_GPU
 and Direct3D 11 (`RECOMP_D3D_SUN_DIR=x,y,z` overrides the captured key light).
-**Global Illumination** (`--gi ssgi`, `RECOMP_D3D_GI=ssgi`) adds
-cross-platform half/quarter-res **SSGI** + contact occlusion on all GPUs.
+**Global Illumination** (`--gi ssgi|rtgi`, `RECOMP_D3D_GI=ssgi|rtgi`) adds
+cross-platform half/quarter-res **SSGI** + contact occlusion on all GPUs, or
+hardware **DXR 1.1 RTGI** on Windows Direct3D 11 + DXR 1.1 GPUs (automatically
+falling back to SSGI on Vulkan, Direct3D 12, Metal, or non-DXR hardware).
 At 120/180/240 fps the presenter reuses the 60 Hz shadow
-map and reprojects filtered SSGI using the last traced camera and depth.
+map and reprojects filtered SSGI or RTGI using the last traced camera and depth.
 Camera cuts or missing history trigger a fresh trace. Set `RECOMP_PERF_COUNTER=1`
 to see traced and reprojected frame counts in the log.
 

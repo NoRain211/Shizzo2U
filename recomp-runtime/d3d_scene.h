@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Scene helpers shared by dynamic shadows, SSGI and motion vectors: what
+/* Scene helpers shared by dynamic shadows, SSGI/RTGI and motion vectors: what
    counts as a depth-written scene draw, the table fog they fade with and the
    projection that reconstructs view space. */
 #ifndef DOA2U_RECOMP_D3D_SCENE_H

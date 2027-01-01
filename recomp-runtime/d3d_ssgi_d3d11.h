@@ -35,7 +35,8 @@ void releaseSsgi(RecompD3dPresenter *presenter)
     presenter->ssgi_samples = 0u;
 }
 
-/* Single-sample copy of the main color target. */
+/* Single-sample copy of the main color target, shared by SSGI and DXR RTGI so
+   hardware RTGI does not need to compile SSGI's pixel shaders. */
 bool copyMainToSceneColor(RecompD3dPresenter *presenter)
 {
     if (presenter->render_target_view == nullptr) return false;
@@ -330,18 +331,150 @@ bool runSsgi(RecompD3dPresenter *presenter)
     return true;
 }
 
+void releaseRtgi(RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    if (presenter->rtgi != nullptr) {
+        d3d_rtgi_destroy(presenter->rtgi);
+        presenter->rtgi = nullptr;
+    }
+#endif
+    presenter->rtgi_failed = presenter->rtgi_applied = presenter->rtgi_has_draws = false;
+}
+
+/* The scene starts again (main clear, present). A capture d3d_rtgi_apply did
+   not take, because GI fell back to SSGI or the scene was cleared first, must
+   not be traced with the next scene's draws. */
+void resetRtgiCapture(RecompD3dPresenter *presenter, bool frame_end)
+{
+#ifdef RECOMP_RTGI
+    // Turned off or failed, it must not keep its video memory.
+    if (presenter->rtgi != nullptr &&
+        (recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_RTGI || d3d_rtgi_failed(presenter->rtgi))) {
+        const bool failed = d3d_rtgi_failed(presenter->rtgi);
+        releaseRtgi(presenter);
+        presenter->rtgi_failed = failed;
+    }
+    d3d_rtgi_discard(presenter->rtgi, frame_end && !presenter->rtgi_has_draws);
+#endif
+    presenter->rtgi_has_draws = false;
+}
+
+bool runRtgiOrFallback(RecompD3dPresenter *presenter)
+{
+    // The scene-lighting callers only run this with GI on.
+    presenter->rtgi_applied = false;
+    const uint32_t gi = recomp_d3d_draw_gi_mode();
+#ifdef RECOMP_RTGI
+    if (gi == RECOMP_D3D_GI_RTGI && !presenter->rtgi_failed && presenter->rtgi != nullptr &&
+        presenter->rtgi_has_draws && presenter->depth_sample != nullptr &&
+        presenter->render_target_view != nullptr) {
+        ID3D11ShaderResourceView *color_srv = nullptr;
+        if (!d3d_rtgi_is_reusing(presenter->rtgi)) {
+            if (!copyMainToSceneColor(presenter)) {
+                presenter->ssgi_done = true;
+                return false;
+            }
+            color_srv = presenter->ssgi_color_srv;
+        }
+        const bool applied = d3d_rtgi_apply(presenter->rtgi, presenter->context, presenter->render_target_view,
+            color_srv, presenter->depth_sample, presenter->msaa);
+        invalidateBoundState(presenter);
+        presenter->rtgi_applied = applied;
+        if (applied) {
+            presenter->main_dirty = true;
+            presenter->ssgi_done = true;
+            return true;
+        }
+    }
+#else
+    if (gi == RECOMP_D3D_GI_RTGI && !presenter->rtgi_failed) {
+        presenter->rtgi_failed = true;
+        std::fprintf(stderr,
+            "recomp d3d presenter: this build has no DXR RTGI shaders; falling back to SSGI\n");
+    }
+#endif
+    if (!presenter->ssgi_failed) return runSsgi(presenter);
+    return false;
+}
+
+/* Creates the DXR tracer when RTGI is on. That takes half a second or more, so the
+   presenter does it at startup; after a live change the next draw does. */
+void prepareRtgi(RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    if (recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_RTGI || presenter->rtgi_failed ||
+        presenter->rtgi != nullptr || presenter->device == nullptr) return;
+    presenter->rtgi = d3d_rtgi_create(presenter->device, mainWidth(presenter), mainHeight(presenter),
+        presenter->config.width, presenter->config.height, presenter->performance_counter);
+    if (presenter->rtgi == nullptr) {
+        presenter->rtgi_failed = true;
+        std::fprintf(stderr,
+            "recomp d3d presenter: DXR 1.1 RTGI unavailable on this GPU/driver; falling back to SSGI\n");
+    }
+#else
+    (void)presenter;
+#endif
+}
+
+// Adds a submitted draw to the DXR scene.
+void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask, bool stable)
+{
+#ifdef RECOMP_RTGI
+    if (recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI &&
+        !presenter->rtgi_failed && !presenter->ssgi_done) {  // GI already ran: nothing would trace these
+        prepareRtgi(presenter);
+        if (presenter->rtgi != nullptr) {
+            const bool plain = !draw.program_count && !draw.has_reflection && !draw.four_tap_filter &&
+                !draw.bright_pass && !draw.luminance_tint && !draw.distortion && !draw.bump_env &&
+                !draw.texgen_reflection && !draw.texgen_projected && !draw.texture_transform_uv;
+            // RTGI caches texture content, so it must not see what this frame renders.
+            if (draw.texture_is_backbuffer || findRenderTarget(presenter, draw.texture) != nullptr) texture = nullptr;
+            if (draw.has_alpha_mask && findRenderTarget(presenter, draw.alpha_mask) != nullptr) mask = nullptr;
+            if (d3d_rtgi_add_draw(presenter->rtgi, draw, texture, mask, plain, presenter->shadow_reuse_map, stable))
+                presenter->rtgi_has_draws = true;
+        }
+    }
+#else
+    (void)presenter; (void)draw; (void)texture; (void)mask; (void)stable;
+#endif
+}
+
+// Prints and resets the DXR counters once a second, after the performance line.
+void reportRtgiStats(RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    if (presenter->rtgi != nullptr) {
+        const D3dRtgiStats gi = d3d_rtgi_take_stats(presenter->rtgi);
+        if (gi.traced || gi.reused) {
+            std::fprintf(stderr, "recomp rtgi: traced=%u refitted=%u reused=%u tris=%llu "
+                "collect_ms=%.2f helper_ms=%.2f build_ms=%.2f trace_ms=%.2f temporal_ms=%.2f spatial_ms=%.2f "
+                "composite_ms=%.2f sync_ms=%.2f wait_ms=%.2f\n",
+                gi.traced, gi.refitted, gi.reused, static_cast<unsigned long long>(gi.triangles),
+                gi.collectMs, gi.helperMs, gi.buildMs, gi.traceMs, gi.temporalMs, gi.spatialMs,
+                gi.compositeMs, gi.syncMs, gi.waitMs);
+        }
+    }
+#else
+    (void)presenter;
+#endif
+}
+
 void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout)
 {
-    const bool want_gi = recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF && !presenter->ssgi_failed;
+    const bool want_gi = recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF &&
+        (!presenter->ssgi_failed || (recomp_d3d_draw_gi_mode() == RECOMP_D3D_GI_RTGI && !presenter->rtgi_failed));
     recompSceneLightingBoundary(*presenter, draw, layout, mainWidth(presenter), mainHeight(presenter),
-        want_gi, [presenter] { return runShadow(presenter); }, [presenter] { runSsgi(presenter); });
+        want_gi,
+        [presenter] { return runShadow(presenter); }, [presenter] { runRtgiOrFallback(presenter); });
 }
 
 void finishSceneLighting(RecompD3dPresenter *presenter)
 {
-    recompSceneLightingFinish(*presenter, recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF && !presenter->ssgi_failed,
-        [presenter] { return runShadow(presenter); }, [presenter] { runSsgi(presenter); });
+    recompSceneLightingFinish(*presenter, recomp_d3d_draw_gi_mode() != RECOMP_D3D_GI_OFF,
+        [presenter] { return runShadow(presenter); }, [presenter] { runRtgiOrFallback(presenter); });
 }
 
 #endif

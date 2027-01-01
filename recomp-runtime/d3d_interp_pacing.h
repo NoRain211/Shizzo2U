@@ -107,7 +107,7 @@ private:
     EarlyProbe early_probe_ = EarlyProbe::None;
     int64_t tick_grid_us_ = 0;     // 60 Hz target finish deadline for the current tick's final pace sleep
     PeakEma subn_work_us_{1, 3};   // intermediate passes' (sub 1..N-2) non-sleep work
-    PeakEma final_work_us_{1, 3};  // the final pass's non-sleep work: shadow raster, SSGI, ...
+    PeakEma final_work_us_{1, 3};  // the final pass's non-sleep work: shadow raster, RTGI trace, ...
     PeakEma commit_work_us_{0, 7}; // commit() duration
 
     // Current tick.

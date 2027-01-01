@@ -59,7 +59,7 @@ public:
     void prepare(const D3dCapturePacket &curr_packet);
 
     // Produces an interpolated copy of curr for command record `entry_index` at alpha in (0, 1),
-    // without interp_world. interp_view is the interpolated VIEW on fixed-function 3D draws
+    // with interp_world only on unlit fixed-function 3D draws. interp_view is the interpolated VIEW on those draws
     // (recomp_d3d_draw_constants takes the eye from it) and left out on the rest.
     // Returns false without touching `out` when the draw should be submitted unchanged.
     // When vertices or program constants are interpolated, pointers in `out` alias internal

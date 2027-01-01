@@ -58,8 +58,8 @@ const char *const kLightings[] = {"original", "realistic"};
 const char *const kLightingLabels[] = {"Original", "Realistic"};
 const char *const kShadows[] = {"original", "map"};
 const char *const kShadowLabels[] = {"Original", "Shadow Map"};
-const char *const kGiModes[] = {"off", "ssgi"};
-const char *const kGiLabels[] = {"Off", "SSGI"};
+const char *const kGiModes[] = {"off", "ssgi", "rtgi"};
+const char *const kGiLabels[] = {"Off", "SSGI", "RTGI (DXR)"};
 const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
 const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
@@ -99,7 +99,7 @@ Row kRows[] = {
     {"Lighting", static_cast<int>(std::size(kLightings)), false, nullptr, "Realistic lights per pixel with smooth normals; Original is Xbox vertex lighting"},
     {"Texture Filtering", 2, false, nullptr, "16x anisotropic filtering sharpens floors and textures at oblique angles"},
     {"Dynamic Shadows", static_cast<int>(std::size(kShadows)), false, nullptr, "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look"},
-    {"Global Illumination", static_cast<int>(std::size(kGiModes)), false, nullptr, "SSGI adds bounced light and shading where surfaces meet; extra GPU cost and alters Xbox look"},
+    {"Global Illumination", static_cast<int>(std::size(kGiModes)), false, nullptr, "SSGI works on all GPUs; RTGI needs Windows, Direct3D 11 and a DXR 1.1 GPU and falls back to SSGI"},
     {"UI Upscaling", 2, true, nullptr, "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the game's camera; 16:9 menus keep their original proportions"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
@@ -176,7 +176,7 @@ struct Settings {
     std::string lighting = "original"; // "original" or "realistic"
     bool anisotropy = false;
     std::string shadows = "original"; // "original" or "map"
-    std::string gi = "off"; // "off" or "ssgi"
+    std::string gi = "off"; // "off", "ssgi" or "rtgi"
     bool ui_upscale = true;
     bool menu_categories = true;
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"

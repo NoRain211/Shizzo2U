@@ -17,7 +17,7 @@ using Entries = RecompSettingsEntries;
 
 constexpr const char *LIGHTINGS[] = {"original", "realistic"};
 constexpr const char *SHADOWS[] = {"original", "map"};
-constexpr const char *GI_MODES[] = {"off", "ssgi"};
+constexpr const char *GI_MODES[] = {"off", "ssgi", "rtgi"};
 constexpr const char *SOCDS[] = {"neutral", "up", "last", "off"}; // in RecompInputSocd's order
 
 const std::string *find(const Entries &entries, const char *key)

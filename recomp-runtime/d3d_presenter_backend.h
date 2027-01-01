@@ -59,6 +59,8 @@ bool d3d_backend_recover_device(RecompD3dPresenter *presenter);
 void d3d_backend_set_release_device(bool enabled);
 /* Direct3D 11 only, for tests: true when creation fell back to WARP. */
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter);
+/* Direct3D 11 only, for tests: true once RTGI traces, false when SSGI stands in. */
+bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter);
 #endif
 /* D3dInterpReplayHost::replay_draw: names the next DRAW submit as record index
    of the packet replayed as serial, so later passes of that packet reuse what
@@ -75,6 +77,9 @@ void d3d_backend_replay_counts(uint64_t counts[5]);
 /* For tests, SDL_GPU only: after the boot precompile, pipelines draws have used,
    and those built from an earlier run's records that no draw has taken yet. */
 void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting);
+/* The replayed packet's memory is about to be reused: stops reading it, also
+   when the packet ended early. */
+void d3d_backend_finish_packet(RecompD3dPresenter *presenter);
 /* Sends the frame's recorded GPU work before the presenter holds a PRESENT. */
 void d3d_backend_flush(RecompD3dPresenter *presenter);
 /* D3dInterpReplayHost::prepare_shadow_packet: marks an interpolated pass

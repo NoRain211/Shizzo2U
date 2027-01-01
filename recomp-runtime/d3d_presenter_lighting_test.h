@@ -273,8 +273,9 @@ static bool testDepthCopyFollowsSettings()
 }
 #endif
 
-/* Exercises Realistic lighting, 16x anisotropy, dynamic directional shadow map
-   and SSGI on the active presenter backend. Verifies the shadow map actually darkens the floor
+/* Exercises Realistic lighting, 16x anisotropy, dynamic directional shadow map,
+   cross-platform SSGI, and DXR RTGI (or automatic fallback to SSGI) on the
+   active presenter backend. Verifies the shadow map actually darkens the floor
    under an elevated caster relative to an unshadowed floor pixel. */
 static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
 {
@@ -479,7 +480,8 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
     projectPixel( 2.2f, 0.0f, 0.0f, lit_x, lit_y);
 
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
-    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "7");
+    _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "9");
+    _putenv_s("RECOMP_D3D_RTGI_STRENGTH", "4");
     _putenv_s("RECOMP_D3D_MSAA", std::to_string(msaa).c_str());
     recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
     recomp_d3d_presenter_set_anisotropy(16u);
@@ -505,22 +507,41 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             passed = false;
         }
 
-        // SSGI over the same scene must keep the bright floor visible and non-black.
-        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
-        unsigned char gi_px[3]{};
-        if (!submitScene(presenter, 2u) || !readPixel(1u, lit_x, lit_y, gi_px) || gi_px[1] <= 80) {
-            std::fprintf(stderr, "FAIL ssgi lit floor too dark: %u\n", gi_px[1]);
-            passed = false;
+        // SSGI over the same scene must keep the bright floor visible and non-black. RTGI
+        // succeeds via DXR 1.1 on capable D3D11 GPUs or cleanly falls back to SSGI.
+        const struct {
+            uint32_t mode;
+            uint32_t frame_id;
+            const char *label;
+        } gi_frames[] = {
+            {RECOMP_D3D_GI_SSGI, 2u, "ssgi"},
+            {RECOMP_D3D_GI_RTGI, 3u, "rtgi/fallback"},
+        };
+        for (const auto &gi : gi_frames) {
+            recomp_d3d_presenter_set_gi_mode(gi.mode);
+            if (!submitScene(presenter, gi.frame_id)) {
+                std::fprintf(stderr, "FAIL submit %s frame\n", gi.label);
+                passed = false;
+            }
+            unsigned char gi_px[3]{};
+            if (passed && readPixel(gi.frame_id - 1u, lit_x, lit_y, gi_px)) {
+                if (gi_px[1] <= 80) {
+                    std::fprintf(stderr, "FAIL %s lit floor too dark: %u\n", gi.label, gi_px[1]);
+                    passed = false;
+                }
+            } else {
+                passed = false;
+            }
         }
 
         // A replayed packet: the lit floor samples the shadow map forward, with no screen-space pass.
         recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_OFF);
-        if (!submitScene(presenter, 3u, true)) {
+        if (!submitScene(presenter, 4u, true)) {
             std::fprintf(stderr, "FAIL submit packet shadow frame\n");
             passed = false;
         }
         unsigned char fwd_shadowed[3]{}, fwd_lit[3]{};
-        if (passed && readPixel(2u, shadow_x, shadow_y, fwd_shadowed) && readPixel(2u, lit_x, lit_y, fwd_lit)) {
+        if (passed && readPixel(3u, shadow_x, shadow_y, fwd_shadowed) && readPixel(3u, lit_x, lit_y, fwd_lit)) {
             const bool darker = shadowDarker(fwd_shadowed, fwd_lit);
             if (!darker) {
                 std::fprintf(stderr, "FAIL forward shadow map: shadowed(%d,%d)=%u lit(%d,%d)=%u\n",
@@ -531,8 +552,8 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             passed = false;
         }
 
-        if (!submitScene(presenter, 4u, true, true) ||
-            !readPixel(3u, shadow_x, shadow_y, shadowed) || !readPixel(3u, lit_x, lit_y, lit_px) ||
+        if (!submitScene(presenter, 5u, true, true) ||
+            !readPixel(4u, shadow_x, shadow_y, shadowed) || !readPixel(4u, lit_x, lit_y, lit_px) ||
             !shadowDarker(shadowed, lit_px)) {
             std::fprintf(stderr, "FAIL mixed stage shadow: shadowed=%u lit=%u\n", shadowed[1], lit_px[1]);
             passed = false;
@@ -541,7 +562,7 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
         unsigned char facet[3]{};
         int facet_x = 0, facet_y = 0;
         projectPixel(-1.275f, 0.5f, 0.0f, facet_x, facet_y);
-        if (!readPixel(3u, facet_x, facet_y, facet) || std::abs(int(facet[1]) - int(shadowed[1])) > 2) {
+        if (!readPixel(4u, facet_x, facet_y, facet) || std::abs(int(facet[1]) - int(shadowed[1])) > 2) {
             std::fprintf(stderr, "FAIL facet in shadow: facet=%u floor=%u lit=%u\n", facet[1], shadowed[1], lit_px[1]);
             passed = false;
         }
@@ -556,17 +577,19 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
             std::fprintf(stderr, "FAIL original shadow still suppressed after mode switch\n");
             passed = false;
         }
-        passed &= submitScene(presenter, 5u, true, false, true);
-        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
         passed &= submitScene(presenter, 6u, true, false, true);
-        passed &= submitScene(presenter, 7u, true, false, true, false);
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_SSGI);
+        passed &= submitScene(presenter, 7u, true, false, true);
+        passed &= submitScene(presenter, 8u, true, false, true, false);
+        recomp_d3d_presenter_set_gi_mode(RECOMP_D3D_GI_RTGI);
+        passed &= submitScene(presenter, 9u, true, false, true);
         int x = 0, y = 0;
         projectPixel(0.0f, 0.0f, -0.7f, x, y);
-        for (unsigned frame = 5; frame <= 6; ++frame) {
+        for (unsigned frame = 6; frame <= 8; ++frame) {
             int changed = 0, peak = 0;
             for (int i = -10; i <= 10; ++i) {
                 unsigned char base[3]{}, shaded[3]{};
-                passed &= readPixel(4u, x + i, y, base) && readPixel(frame, x + i, y, shaded);
+                passed &= readPixel(5u, x + i, y, base) && readPixel(frame, x + i, y, shaded);
                 const int delta = std::abs(int(shaded[1]) - int(base[1]));
                 if (delta >= 2) ++changed;
                 peak = (std::max)(peak, delta);
@@ -578,7 +601,7 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
         }
         // A frame dropped without a flip ends its scene too: the next one without a stage gives the game its shadow back.
         recomp_d3d_presenter_set_shadows_mode(RECOMP_D3D_SHADOWS_MAP);
-        passed &= submitScene(presenter, 8u, true, true, false, true, false);
+        passed &= submitScene(presenter, 10u, true, true, false, true, false);
         const bool kept = recomp_d3d_presenter_shadow_active();
         auto menu = clearCommand();
         passed &= expect("clear without a stage", d3d_backend_submit(presenter, &menu));
@@ -588,6 +611,12 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
                 kept, recomp_d3d_presenter_shadow_active());
             passed = false;
         }
+#ifdef RECOMP_TEST_D3D11
+        if (!d3d_backend_uses_rtgi(presenter)) {
+            std::puts("SKIP RTGI: this build or GPU has no DXR 1.1, so SSGI drew its frames");
+            ++skipped_tests;
+        }
+#endif
         passed &= expect("destroy realistic+shadow+gi presenter", d3d_backend_destroy(&presenter));
     }
     // A packet's first pass has no map yet: what it cached must not hide the map its last pass builds.
@@ -624,9 +653,10 @@ static bool testRealisticLightingShadowsAndGi(unsigned msaa = 1u)
     _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
     _putenv_s("RECOMP_D3D_FRAME_DUMP_COUNT", "");
     DeleteFileA(path);
+    _putenv_s("RECOMP_D3D_RTGI_STRENGTH", "");
     _putenv_s("RECOMP_D3D_MSAA", "");
-    deleteDumpFrames(path, 7u);
-    if (passed) std::puts("PASS realistic lighting, 16x AF, dynamic shadow map and SSGI");
+    deleteDumpFrames(path, 9u);
+    if (passed) std::puts("PASS realistic lighting, 16x AF, dynamic shadow map, SSGI and RTGI/fallback");
     return passed;
 }
 

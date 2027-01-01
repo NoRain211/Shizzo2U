@@ -560,7 +560,7 @@ class LauncherForm : Form
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
     static readonly string[] Lightings = { "original", "realistic" };
     static readonly string[] Shadows = { "original", "map" };
-    static readonly string[] GiModes = { "off", "ssgi" };
+    static readonly string[] GiModes = { "off", "ssgi", "rtgi" };
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
@@ -918,8 +918,8 @@ class LauncherForm : Form
         shadows = new Row { Label = "Dynamic Shadows", Info = "Directional shadow map for fighters and stages; extra GPU cost and alters Xbox look",
             Names = new[] { "Original", "Shadow Map" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Shadows, Game.Str(settings, "shadows", "original"))) };
-        gi = new Row { Label = "Global Illumination", Info = "SSGI adds bounced light and shading where surfaces meet; extra GPU cost and alters Xbox look",
-            Names = new[] { "Off", "SSGI" }, Default = 0,
+        gi = new Row { Label = "Global Illumination", Info = "SSGI works on all GPUs; RTGI needs Windows, Direct3D 11 and a DXR 1.1 GPU and falls back to SSGI",
+            Names = new[] { "Off", "SSGI", "RTGI (DXR)" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(GiModes, Game.Str(settings, "globalIllumination", "off"))) };
         uiUpscale = Choice("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", new[] { "Off", "On" }, Game.Bool(settings, "uiUpscale", true), 1, true);
         advancedRow = new Row { Label = "Advanced", Action = "toggle-advanced", Info = "Show or hide graphics backend (Renderer) and Variable Refresh Rate (VRR)" };

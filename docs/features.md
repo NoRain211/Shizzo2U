@@ -87,9 +87,10 @@ so and DOA2 Ultimate still builds.
   applies a replacement. If the pass fails, the original shadows return on
   subsequent draws. Toggle shadow mapping or rebuild the graphics targets
   to retry. Players in the same Live fight can use different shadow settings.
-- **Global Illumination** offers **SSGI** on all renderers. At 120, 180 and
-  240 fps the presenter reuses 60 Hz shadow maps and reprojects GI for
-  intermediate frames.
+- **Global Illumination** offers **SSGI** on all renderers. **RTGI** uses
+  hardware ray tracing on Windows with Direct3D 11 and a DXR 1.1 GPU,
+  falling back to SSGI elsewhere. At 120, 180 and 240 fps the presenter
+  reuses 60 Hz shadow maps and reprojects GI for intermediate frames.
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
@@ -637,7 +638,7 @@ profile).
 | | Sharpening | Off, Low, Medium, High | Immediately |
 | | Lighting | Original, Realistic | Immediately |
 | | Shadows | Original, Shadow Map | Immediately |
-| | Global Illum. | Off, SSGI | Immediately |
+| | Global Illum. | Off, SSGI, RTGI (DXR) | Immediately |
 | **Audio** | Audio Output | Stereo, 5.1 Surround | Next launch |
 | | Music / S.E. / Voice Volume | 0–100 (synced with game profile) | Immediately |
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |

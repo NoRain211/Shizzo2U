@@ -1134,6 +1134,8 @@ bool D3dFrameInterpolator::interpolateFixed3d(const MatchInfo &match, const Prev
         recomp_interp_mul4(worlds[b], vp_interp, out.blend_transforms[b - 1u]);
     }
 
+    // RTGI traces unlit draws from these; lit ones carry their own below.
+    if (!out.directional.enabled) std::memcpy(out.interp_world, worlds, count * sizeof out.interp_world[0]);
     if (out.directional.enabled) {
         if (any_world_moved) {
             for (uint32_t b = 0u; b < count; ++b) {

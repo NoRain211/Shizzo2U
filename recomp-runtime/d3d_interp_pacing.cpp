@@ -114,7 +114,7 @@ void D3dVrrPacer::endPass(uint32_t sub, int64_t pass_start_us, int64_t pass_end_
     // A pass that slept ended on its deadline; one that did not ended late, less the submit it still runs.
     last_slot_us_ = sleep_us > 0 ? deadline_us : (std::max)(deadline_us, pass_end_us - kSubmitLeadUs);
     if (sub == 0u) sub0_work_us_ = work_us;
-    else if (work_us <= kTickPeriodUs)  // the final pass is the heavier one (shadows, GI): keep it out of the intermediate estimate
+    else if (work_us <= kTickPeriodUs)  // the final pass is the heavier one (shadows, RTGI): keep it out of the intermediate estimate
         (sub + 1u == target_n_ ? final_work_us_ : subn_work_us_).add(work_us);
     if (sub + 1u >= target_n_) return;
     const int64_t elapsed_us = (std::max)(int64_t{0}, pass_end_us - tick_start_us_);

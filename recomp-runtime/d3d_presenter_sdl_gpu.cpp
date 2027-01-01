@@ -688,6 +688,7 @@ struct RecompD3dPresenter {
     RecompSsgiHistory ssgi_history;
     bool ssgi_done = false;
     bool ssgi_failed = false;
+    bool rtgi_fallback_logged = false;
     SDL_GPUGraphicsPipeline *smaa_pipelines[3]{};  // edges, weights, blend
     SDL_GPUTexture *smaa_textures[5]{};  // edges, area, search, weights, output
     SDL_GPUTexture *smaa_stencil = nullptr;  // edges mark kept pixels in it, weights tests them
@@ -3911,6 +3912,8 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
     presenter->fingerprint_memo.clear();
     submitCommands(presenter);
 }
+
+void d3d_backend_finish_packet(RecompD3dPresenter *) {}
 
 void d3d_backend_replay_draw(
     RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry, bool)

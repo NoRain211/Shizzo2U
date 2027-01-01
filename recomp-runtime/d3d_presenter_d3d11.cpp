@@ -13,6 +13,9 @@
 #include "d3d_shadow.h"
 #include "d3d_smooth_normals.h"
 #include "d3d_ssgi.h"
+#ifdef RECOMP_RTGI
+#include "d3d_rtgi.h"
+#endif
 #include "d3d_vblank.h"
 #include "d3d_window_events.h"
 #include "input_keyboard_win32.h"
@@ -467,6 +470,13 @@ struct RecompD3dPresenter {
     RecompSsgiHistory ssgi_history;
     bool ssgi_done = false;
     bool ssgi_failed = false;
+    /* Optional DXR 1.1 hardware RTGI (d3d_rtgi.h, Windows D3D11 + DXR 1.1). */
+#ifdef RECOMP_RTGI
+    D3dRtgi *rtgi = nullptr;
+#endif
+    bool rtgi_failed = false;
+    bool rtgi_has_draws = false;
+    bool rtgi_applied = false; // whether the last RTGI scene got its light, not SSGI's
     ID3D11Texture2D *back_buffer_copy = nullptr;
     ID3D11ShaderResourceView *back_buffer_sample = nullptr;
     ID3D11Texture2D *previous_frame = nullptr;
@@ -597,6 +607,12 @@ void releaseShadow(RecompD3dPresenter *presenter);
 bool runShadow(RecompD3dPresenter *presenter);
 void releaseSsgi(RecompD3dPresenter *presenter);
 bool runSsgi(RecompD3dPresenter *presenter);
+void releaseRtgi(RecompD3dPresenter *presenter);
+void resetRtgiCapture(RecompD3dPresenter *presenter, bool frame_end);
+bool runRtgiOrFallback(RecompD3dPresenter *presenter);
+void collectRtgiDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
+    ID3D11ShaderResourceView *texture, ID3D11ShaderResourceView *mask, bool stable);
+void reportRtgiStats(RecompD3dPresenter *presenter);
 void sceneLightingBoundary(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout);
 void finishSceneLighting(RecompD3dPresenter *presenter);
@@ -1059,6 +1075,7 @@ void releaseGraphics(RecompD3dPresenter *presenter, bool keep_device = false, bo
     releaseSmaa(presenter);
     releaseShadow(presenter);
     releaseSsgi(presenter);
+    releaseRtgi(presenter);
     releaseMotion(presenter);
     for (auto &entry : presenter->raster_states) releaseCom(entry.state);
     presenter->raster_state_count = presenter->next_raster_state_slot = 0u;
@@ -2096,6 +2113,7 @@ RecompD3dPresenterError submitClear(
         presenter->motion_scene = presenter->motion_done = false;
         presenter->motion_camera = {};
         recompSceneLightingReset(*presenter, false);
+        resetRtgiCapture(presenter, false);
     }
 
     ID3D11RenderTargetView *color_view;
@@ -4298,6 +4316,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         releaseSmaa(presenter);
         releaseShadow(presenter);
         releaseSsgi(presenter);
+        releaseRtgi(presenter);
         releaseMotion(presenter);
         presenter->motion_previous = {};  // its viewport is in the old target's pixels
         presenter->quality_applied = want.generation;
@@ -4468,6 +4487,7 @@ RecompD3dPresenterError submitPresent(
         : D3D11_VIEWPORT{};
     finishSceneLighting(presenter);
     recompSceneLightingReset(*presenter, true);
+    resetRtgiCapture(presenter, true);
     if (presenter->motion.vectors && presenter->motion_scene && !presenter->motion_done) runMotion(presenter);
     if (presenter->motion.vectors && !presenter->motion_done) clearMotion(presenter);
     presenter->motion_scene = presenter->motion_done = false;
@@ -4629,6 +4649,7 @@ RecompD3dPresenterError submitPresent(
                 presenter->native_depth_bias ? "native" : "sv_depth");
             foldReplayCounts(presenter);
             presenter->ssgi_history.report();
+            reportRtgiStats(presenter);
             std::fill(std::begin(presenter->refresh_holds), std::end(presenter->refresh_holds), 0u);
             presenter->present_gaps.clear();
             presenter->present_call_max_ms = 0.0;
@@ -4950,6 +4971,7 @@ RecompD3dPresenterError d3d_backend_create(
         // Shaders then compile on first use, as before.
     }
 
+    prepareRtgi(created);
     active_presenter = created;
     *presenter = created;
     return RECOMP_D3D_PRESENTER_OK;
@@ -4979,6 +5001,7 @@ RecompD3dPresenterError d3d_backend_submit(
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     const RecompD3dPresenterError result = submitCommand(presenter, command);
+    presenter->replay_geometry = presenter->replay_packet_draw = false;  // d3d_backend_replay_draw named only this one
     // The command that found the device lost is dropped; a BEGIN is replayed so
     // its END matches, and the next frame draws on the new device.
     if (result != RECOMP_D3D_PRESENTER_OK && result != RECOMP_D3D_PRESENTER_CLOSED) {
@@ -5122,6 +5145,15 @@ void d3d_backend_replay_draw(
     presenter->replay_packet_draw = packet_draw;
 }
 
+void d3d_backend_finish_packet(RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    if (presenter != nullptr) d3d_rtgi_finish(presenter->rtgi);
+#else
+    (void)presenter;
+#endif
+}
+
 void d3d_backend_replay_counts(uint64_t counts[5])
 {
     for (unsigned i = 0u; i < 5u; ++i) counts[i] = replay_totals[i].load(std::memory_order_relaxed);
@@ -5135,6 +5167,16 @@ void d3d_backend_set_release_device(bool enabled)
 bool d3d_backend_uses_warp(RecompD3dPresenter *presenter)
 {
     return presenter != nullptr && std::strcmp(presenter->driver_name, "warp") == 0;
+}
+
+bool d3d_backend_uses_rtgi(const RecompD3dPresenter *presenter)
+{
+#ifdef RECOMP_RTGI
+    return presenter->rtgi != nullptr && presenter->rtgi_applied;
+#else
+    (void)presenter;
+    return false;
+#endif
 }
 
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
