@@ -1800,6 +1800,8 @@ static bool testDistortion()
     return passed;
 }
 
+#include "d3d_presenter_haze_test.h"
+
 // Stage-effect overlays: unlit SELECTARG1(TEXTURE) over diffuse, texture-factor
 // alpha, a stage-1 UV1 alpha mask with ALPHAKILL, and projected camera-space texgen.
 static bool testStageEffect()
@@ -4926,6 +4928,8 @@ int main(int argc, char **argv)
 #ifdef RECOMP_TEST_D3D11
         {"device_recovery", [] { return testDeviceRecovery(); }, false},
 #endif
+        // After visibility, as device_recovery.
+        {"haze_snapshot", [] { return testHazeSnapshot(); }, false},
     };
 
     unsigned ran = 0u;

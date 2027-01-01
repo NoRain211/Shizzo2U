@@ -656,6 +656,18 @@ inline void recompD3dReportPlayStationButtonFailure(uint64_t pack_key)
     }
 }
 
+/* Heat-haze and bump-env draws. Consecutive ones that sample the backbuffer share
+   one snapshot of it (recompD3dSharesSnapshot); water samples its reflection. */
+inline bool recompD3dHazeDraw(const RecompD3dPresenterDrawCommand &draw)
+{
+    return draw.distortion || draw.bump_env;
+}
+
+inline bool recompD3dSharesSnapshot(const RecompD3dPresenterDrawCommand &draw)
+{
+    return recompD3dHazeDraw(draw) && draw.texture_is_backbuffer;
+}
+
 /* Resolves and validates the secondary textures (mask, reflection, bump, projected stages)
    and post-lookup filter requirements shared by both presenters. */
 template <typename TextureHandle, typename LookupFn, typename RetainPrimaryFn, typename RetainMaskFn>

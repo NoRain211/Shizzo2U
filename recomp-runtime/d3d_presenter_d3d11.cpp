@@ -433,6 +433,7 @@ struct RecompD3dPresenter {
     ID3D11Texture2D *previous_frame = nullptr;
     ID3D11ShaderResourceView *previous_frame_sample = nullptr;
     bool main_dirty = true;
+    bool main_haze_dirty = false; // only heat-haze draws since the copy, which share it
     bool back_buffer_mips_valid = false;
     bool previous_frame_mips_valid = false;
     BoundState bound{};
@@ -2863,76 +2864,7 @@ ID3D11DepthStencilState *lookupDepthState(
     return state;
 }
 
-D3D11_BLEND hostBlendFactor(RecompD3dBlendFactor factor, bool alpha_channel)
-{
-    switch (factor) {
-    case RECOMP_D3D_BLEND_ZERO:
-        return D3D11_BLEND_ZERO;
-    case RECOMP_D3D_BLEND_CONSTANT_COLOR:
-    case RECOMP_D3D_BLEND_CONSTANT_ALPHA:
-        return D3D11_BLEND_BLEND_FACTOR;
-    case RECOMP_D3D_BLEND_INV_CONSTANT_COLOR:
-    case RECOMP_D3D_BLEND_INV_CONSTANT_ALPHA:
-        return D3D11_BLEND_INV_BLEND_FACTOR;
-    case RECOMP_D3D_BLEND_SRC_COLOR:
-        /* The alpha blend equation may only name alpha operands. */
-        return alpha_channel ? D3D11_BLEND_SRC_ALPHA : D3D11_BLEND_SRC_COLOR;
-    case RECOMP_D3D_BLEND_INV_SRC_COLOR:
-        return alpha_channel ? D3D11_BLEND_INV_SRC_ALPHA
-                             : D3D11_BLEND_INV_SRC_COLOR;
-    case RECOMP_D3D_BLEND_SRC_ALPHA:
-        return D3D11_BLEND_SRC_ALPHA;
-    case RECOMP_D3D_BLEND_INV_SRC_ALPHA:
-        return D3D11_BLEND_INV_SRC_ALPHA;
-    case RECOMP_D3D_BLEND_DST_ALPHA:
-        return D3D11_BLEND_DEST_ALPHA;
-    case RECOMP_D3D_BLEND_INV_DST_ALPHA:
-        return D3D11_BLEND_INV_DEST_ALPHA;
-    case RECOMP_D3D_BLEND_DST_COLOR:
-        return alpha_channel ? D3D11_BLEND_DEST_ALPHA : D3D11_BLEND_DEST_COLOR;
-    case RECOMP_D3D_BLEND_INV_DST_COLOR:
-        return alpha_channel ? D3D11_BLEND_INV_DEST_ALPHA
-                             : D3D11_BLEND_INV_DEST_COLOR;
-    case RECOMP_D3D_BLEND_SRC_ALPHA_SATURATE:
-        return D3D11_BLEND_SRC_ALPHA_SAT;
-    case RECOMP_D3D_BLEND_ONE:
-        return D3D11_BLEND_ONE;
-    default: {
-        static bool warned;
-        if (!warned) {
-            warned = true;
-            std::fprintf(stderr, "recomp d3d presenter: unknown blend factor %d; using ONE\n",
-                static_cast<int>(factor));
-        }
-        return D3D11_BLEND_ONE;
-    }
-    }
-}
-
-D3D11_BLEND_OP hostBlendOp(RecompD3dBlendOp op)
-{
-    switch (op) {
-    case RECOMP_D3D_BLEND_OP_MIN:
-        return D3D11_BLEND_OP_MIN;
-    case RECOMP_D3D_BLEND_OP_MAX:
-        return D3D11_BLEND_OP_MAX;
-    case RECOMP_D3D_BLEND_OP_SUBTRACT:
-        return D3D11_BLEND_OP_SUBTRACT;
-    case RECOMP_D3D_BLEND_OP_REVERSE_SUBTRACT:
-        return D3D11_BLEND_OP_REV_SUBTRACT;
-    case RECOMP_D3D_BLEND_OP_ADD:
-        return D3D11_BLEND_OP_ADD;
-    default: {
-        static bool warned;
-        if (!warned) {
-            warned = true;
-            std::fprintf(stderr, "recomp d3d presenter: unknown blend op %d; using ADD\n",
-                static_cast<int>(op));
-        }
-        return D3D11_BLEND_OP_ADD;
-    }
-    }
-}
+#include "d3d_blend_d3d11.h"
 
 /* Xbox block-compressed formats map straight onto the host equivalents, and
    both store 4x4 blocks in the same order, so the guest bytes upload as-is.
@@ -2977,7 +2909,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
     RecompD3dPresenter *presenter,
     const RecompD3dTextureDesc &desc,
     bool previous_frame = false,
-    bool want_mips = true)
+    bool want_mips = true, bool distortion = false)
 {
     /* 3D scenes use a horizontally supersampled guest back buffer (1440x480
        for 720x480 output). The host keeps one resolved buffer, and linear
@@ -3030,7 +2962,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
         }
         return sample;
     }
-    if (!previous_frame && !created && !presenter->main_dirty) {
+    if (!previous_frame && !created && !presenter->main_dirty && (distortion || !presenter->main_haze_dirty)) {
         if (mips && want_mips && !mips_valid) {
             unbindSrv(presenter, sample);
             presenter->context->GenerateMips(sample);
@@ -3042,7 +2974,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
        preceding draw sampled an older copy. Keep the copy outside the FIFO. */
     unbindSrv(presenter, sample);
     copyGuestBuffer(presenter, copy);
-    if (!previous_frame) presenter->main_dirty = false;
+    if (!previous_frame) presenter->main_dirty = presenter->main_haze_dirty = false;
     if (mips && want_mips) {
         presenter->context->GenerateMips(sample);
         mips_valid = true;
@@ -3166,7 +3098,8 @@ void swapUpscaled(RecompD3dPresenter *presenter, TextureEntry &entry)
    renderer does; only 32-bit swizzled art qualifies (A8R8G8B8 and P8). */
 ID3D11ShaderResourceView *lookupTexture(
     RecompD3dPresenter *presenter,
-    const RecompD3dTextureSample &sample)
+    const RecompD3dTextureSample &sample,
+    bool distortion = false)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -3180,7 +3113,7 @@ ID3D11ShaderResourceView *lookupTexture(
 
     if (sample.is_backbuffer) {
         ID3D11ShaderResourceView *view =
-            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer);
+            lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, true, distortion);
         static bool reported;
         if (view == nullptr && !reported) {
             reported = true;

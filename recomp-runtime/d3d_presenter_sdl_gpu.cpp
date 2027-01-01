@@ -511,7 +511,8 @@ struct RecompD3dPresenter {
     SDL_GPUTexture *main_resolve = nullptr;  // main_color itself without MSAA
     SDL_GPUTexture *main_depth = nullptr;
     bool main_resolved = true;
-    bool back_buffer_copy_dirty = true;
+    bool back_buffer_copy_dirty = true;        // a draw other than heat haze, clear or pass start since the copy
+    bool back_buffer_copy_haze_dirty = false;  // only heat-haze draws since the copy, which share it
     bool back_buffer_mips_valid = false;
     bool previous_frame_mips_valid = false;
     struct PendingColorClear {
@@ -1141,6 +1142,21 @@ void markWritten(RecompD3dPresenter *presenter, const BoundTarget &bound)
     else markMainWritten(presenter);
 }
 
+/* markWritten for a draw. Any draw makes the next back buffer reader copy again, but heat
+   haze after heat haze shares one snapshot. */
+void markDrawWritten(RecompD3dPresenter *presenter, const BoundTarget &bound,
+    const RecompD3dPresenterDrawCommand &draw)
+{
+    if (bound.entry != nullptr || !recompD3dSharesSnapshot(draw)) {
+        presenter->back_buffer_copy_dirty |= presenter->back_buffer_copy_haze_dirty;  // an offscreen draw ends the run too
+        return markWritten(presenter, bound);
+    }
+    const bool copy_dirty = presenter->back_buffer_copy_dirty;
+    markMainWritten(presenter);  // the main target still needs resolving for its next sample
+    presenter->back_buffer_copy_dirty = copy_dirty;
+    presenter->back_buffer_copy_haze_dirty = true;
+}
+
 SDL_GPUSamplerAddressMode hostAddressMode(uint32_t mode)
 {
     /* Xbox D3DTADDRESS WRAP, MIRROR, CLAMP, BORDER, CLAMPTOEDGE. SDL_GPU has no
@@ -1315,7 +1331,7 @@ RecompD3dPresenterError submitCopyMainColor(RecompD3dPresenter *presenter, const
 }
 
 SDL_GPUTexture *lookupBackBufferTexture(RecompD3dPresenter *presenter,
-    const RecompD3dTextureDesc &desc, bool previous_frame, bool want_mips = true)
+    const RecompD3dTextureDesc &desc, bool previous_frame, bool want_mips = true, bool haze = false)
 {
     /* 3D scenes use a horizontally supersampled guest back buffer (1440x480
        for 720x480 output). The host keeps one resolved buffer, and linear
@@ -1346,18 +1362,19 @@ SDL_GPUTexture *lookupBackBufferTexture(RecompD3dPresenter *presenter,
         }
         return copy;
     }
-    // The snapshot must hold every queued draw to the back buffer.
-    if (presenter->segment.color == presenter->main_color && !presenter->segment.draws.empty())
-        flushSegment(presenter);
-    if (!previous_frame && !created && !presenter->back_buffer_copy_dirty) {
+    if (!previous_frame && !created && !presenter->back_buffer_copy_dirty &&
+        (haze || !presenter->back_buffer_copy_haze_dirty)) {
         if (presenter->copy_mips && want_mips && !mips_valid) {
             SDL_GenerateMipmapsForGPUTexture(commandBuffer(presenter), copy);
             mips_valid = true;
         }
         return copy;
     }
+    // The snapshot must hold every queued draw to the back buffer.
+    if (presenter->segment.color == presenter->main_color && !presenter->segment.draws.empty())
+        flushSegment(presenter);
     copyGuestBuffer(presenter, copy, want_mips);
-    if (!previous_frame) presenter->back_buffer_copy_dirty = false;
+    if (!previous_frame) presenter->back_buffer_copy_dirty = presenter->back_buffer_copy_haze_dirty = false;
     mips_valid = want_mips && presenter->copy_mips;
     return copy;
 }
@@ -1369,7 +1386,8 @@ RecompD3dDrawTextureTally draw_texture_tally;
 /* 2D draws (pretransformed vertices: menus, fonts, the HUD) may take a copy
    of their texture redrawn larger by texture_upscale.cpp; only 32-bit
    swizzled art qualifies (A8R8G8B8, P8 and A8 unpack to BGRA). */
-SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dTextureSample &sample)
+SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dTextureSample &sample,
+    bool haze = false)
 {
     const RecompD3dTextureDesc &desc = sample.desc;
     RecompD3dTextureLookupInfo info{};
@@ -1379,7 +1397,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
     const uint32_t levels = info.levels;
 
     if (sample.is_backbuffer) {
-        SDL_GPUTexture *texture = lookupBackBufferTexture(presenter, desc, sample.is_front_buffer);
+        SDL_GPUTexture *texture = lookupBackBufferTexture(presenter, desc, sample.is_front_buffer, true, haze);
         static bool reported;
         if (texture == nullptr && !reported) {
             reported = true;
@@ -2200,7 +2218,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     if (presenter->segment.depth_copy != nullptr && draw.depth.depth_test_enable && draw.depth.depth_write_enable) {
         presenter->depth_copy_state = DepthCopyState::Dirty;
     }
-    markWritten(presenter, bound);
+    markDrawWritten(presenter, bound, draw);
     presenter->last_bound = {bound.host_width, bound.scale_x, bound.scale_y};
     uint64_t *const counts = presenter->perf.counts;
     ++counts[kDraws];
