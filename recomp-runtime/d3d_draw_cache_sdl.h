@@ -28,10 +28,11 @@ struct DrawLookup {
 };
 
 // Whether r was resolved in this packet replay and nothing it names has retired since.
-bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, bool per_pixel_lighting)
+bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, uint32_t lighting_mode, uint32_t anisotropy)
 {
     return r.serial != 0u && r.serial == presenter->replay_serial &&
-        r.generation == presenter->resource_generation && r.per_pixel_lighting == per_pixel_lighting;
+        r.generation == presenter->resource_generation &&
+        r.lighting_mode == lighting_mode && r.anisotropy == anisotropy;
 }
 
 /* Takes the record d3d_backend_replay_draw named for this draw and finds what
@@ -50,10 +51,11 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
     // Counted draws feed a visibility test, and offscreen draws resolve and track their targets.
     lookup.cacheable = !presenter->visibility_open && !draw.target.offscreen;
     if (!lookup.cacheable) return lookup;
-    const bool per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
+    const uint32_t lighting_mode = recomp_d3d_draw_lighting_mode();
+    const uint32_t anisotropy = recomp_d3d_draw_anisotropy();
     if (lookup.slot != nullptr) {
         const ReplayDraw &slot = *lookup.slot;
-        if (fresh(presenter, slot.resolved, per_pixel_lighting) && slot.fvf == draw.fvf &&
+        if (fresh(presenter, slot.resolved, lighting_mode, anisotropy) && slot.fvf == draw.fvf &&
             slot.primitive_type == draw.primitive_type && slot.index_count == draw.index_count &&
             slot.vertex_count == draw.vertex_count && slot.vertex_stride == draw.vertex_stride) {
             lookup.cached = &slot.resolved;
@@ -62,7 +64,7 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
     lookup.consecutive = draw.program_count == 0u;
     if (!lookup.consecutive) return lookup;
     LastDraw &last = presenter->last_draw;
-    lookup.same_state = last.valid && last.per_pixel_lighting == per_pixel_lighting &&
+    lookup.same_state = last.valid && last.lighting_mode == lighting_mode && last.anisotropy == anisotropy &&
         recompD3dSameDrawState(draw, last.draw);
     if (last.valid && last.index < presenter->replay_draws.size()) {
         ReplayDraw &previous = presenter->replay_draws[last.index];
@@ -74,10 +76,11 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
         last.valid = lookup.slot == nullptr || lookup.slot->next_serial != presenter->replay_serial ||
             lookup.slot->next_same_state;
         if (last.valid) recompD3dCopyDrawCommandForSubmit(last.draw, draw);
-        last.per_pixel_lighting = per_pixel_lighting;
+        last.lighting_mode = lighting_mode;
+        last.anisotropy = anisotropy;
         last.resolved.serial = 0u;
         last.constants_valid = false;
-    } else if (lookup.cached == nullptr && fresh(presenter, last.resolved, per_pixel_lighting)) {
+    } else if (lookup.cached == nullptr && fresh(presenter, last.resolved, lighting_mode, anisotropy)) {
         lookup.cached = &last.resolved;
     }
     return lookup;
@@ -101,6 +104,9 @@ bool stillValid(const RecompD3dPresenter *presenter, const ResolvedDraw &r, cons
 RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw,
     const RecompD3dVertexLayout &layout, bool track_host, BoundTarget &bound, ResolvedDraw &out)
 {
+    // Read before their use: the game thread can change them during the draw, which leaves it stale.
+    out.lighting_mode = recomp_d3d_draw_lighting_mode();
+    out.anisotropy = recomp_d3d_draw_anisotropy();
     const bool geometry_line = recomp_d3d_draw_geometry_line(draw);
     SDL_GPUPrimitiveType primitive;
     switch (draw.primitive_type) {
@@ -215,6 +221,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     if (out.pipeline == nullptr) return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
 
     const bool volume = draw.texture.volume_depth != 0u;
+    const uint32_t aniso = recompD3dDrawAnisotropy(draw, layout.pretransformed, out.anisotropy);
     DrawBindings &bindings = out.bindings;
     bindings.textures[0] = !volume && texture != nullptr ? texture : presenter->white_texture;
     bindings.textures[1] = mask != nullptr ? mask : presenter->white_texture;
@@ -225,18 +232,18 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         ? presenter->filter_sampler
         : lookupDrawSampler(presenter, draw.address_u, draw.address_v, draw.point_min_filter,
             draw.point_mag_filter, draw.point_mip_filter, draw.mip_lod_bias,
-            volume ? draw.address_w : 1u);
+            volume ? draw.address_w : 1u, aniso);
     bindings.samplers[1] = draw.program_alpha_mask ? presenter->program_mask_sampler
         : draw.has_reflection || draw.distortion || draw.stage1_alpha_mask || draw.bump_env ||
             draw.projected_stage_count != 0u
         ? lookupDrawSampler(presenter, draw.reflection_address_u, draw.reflection_address_v,
-            false, false, draw.reflection_point_mip_filter, draw.reflection_mip_lod_bias)
+            false, false, draw.reflection_point_mip_filter, draw.reflection_mip_lod_bias, 1u, aniso)
         : presenter->filter_sampler;
     bindings.samplers[2] = draw.reflection_stage2 || draw.projected_stage_count != 0u
         ? lookupDrawSampler(presenter, draw.reflection_stage2_address_u, draw.reflection_stage2_address_v,
-            false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias)
+            false, false, draw.reflection_stage2_point_mip_filter, draw.reflection_stage2_mip_lod_bias, 1u, aniso)
         : draw.bump_env ? lookupDrawSampler(presenter, draw.bump_address_u, draw.bump_address_v,
-            false, false, false, 0.0f)
+            false, false, false, 0.0f, 1u, aniso)
         : presenter->filter_sampler;
     // The volume samples with the stage-0 sampler, as guest_sampler on D3D11.
     bindings.samplers[3] = bindings.samplers[0];
@@ -292,7 +299,6 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
 
     out.serial = presenter->replay_serial;
     out.generation = presenter->resource_generation;
-    out.per_pixel_lighting = recomp_d3d_draw_per_pixel_lighting();
     out.color = bound.color;
     out.depth = bound.depth;
     out.host_width = bound.host_width;
@@ -421,13 +427,15 @@ void usePacketGeometry(RecompD3dPresenter *presenter, const DrawLookup &lookup,
         recomp_d3d_draw_geometry_line(draw) ||
         (queued.vertex_bytes < kPacketMinVertexBytes && queued.index_count < kPacketMinIndices)) return;
     ReplayDraw &slot = *lookup.slot;
+    const bool smoothed = queued.vertices != draw.vertex_bytes;  // expandGeometry gave it smooth normals
     if (slot.geometry_serial == presenter->replay_serial && slot.vertices == draw.vertex_bytes &&
-        slot.indices == draw.index_bytes) {
+        slot.indices == draw.index_bytes && slot.smoothed == smoothed) {
         ++counts[kGeometryHits];
     } else if (stagePacketGeometry(presenter, queued, slot.vertex_offset, slot.index_offset)) {
         slot.geometry_serial = presenter->replay_serial;
         slot.vertices = draw.vertex_bytes;
         slot.indices = draw.index_bytes;
+        slot.smoothed = smoothed;
     } else {
         slot.geometry_serial = 0u;
         if (!presenter->packet_geometry.failed) ++counts[kGeometryOverflows];

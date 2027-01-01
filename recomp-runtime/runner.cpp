@@ -271,6 +271,8 @@ static void applyHudScopes(bool online)
     recomp_hold_feedback_set_enabled(hudScopeEnabled(recomp_pc_settings_choice(RECOMP_PC_HOLD_FEEDBACK), online));
 }
 
+static bool pcEdited[RECOMP_PC_SETTING_COUNT]; // rows the player changed since the last save
+
 static void applyStageSelect(unsigned choice)
 {
     const char *run = std::getenv("RECOMP_STAGE_SELECT"); // for this run only, so the row keeps the saved choice
@@ -284,6 +286,7 @@ static void applyStageSelect(unsigned choice)
 
 static void pcSettingChanged(unsigned setting, unsigned choice, void *)
 {
+    pcEdited[setting] = true;
     switch (setting) {
     case RECOMP_PC_UNLOCKS: unlockAll = choice == 0u; break;
     case RECOMP_PC_CPU_COSTUMES: recomp_cpu_costume_set_enabled(choice == 1u); break;
@@ -297,8 +300,9 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
     case RECOMP_PC_HOLD_FEEDBACK:
         if (!pcHudLocked) recomp_hold_feedback_set_enabled(hudScopeEnabled(choice, onlineApplied));
         break;
-    case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
+    case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_lighting_mode(choice); break;
     case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choice)); break;
+    case RECOMP_PC_ANISOTROPY: recomp_d3d_presenter_set_anisotropy(choice ? 16u : 0u); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
     case RECOMP_PC_REMEMBER_PICKS:
@@ -363,12 +367,22 @@ static void listMicrophones(const std::string &saved)
     recomp_voice_capture_devices(add, nullptr);
 }
 
+/* The graphics rows an environment variable can override for this run. Closing the
+   page keeps their saved choice until the player picks one. */
+constexpr unsigned kPcOverridable[] = {
+    RECOMP_PC_FPS, RECOMP_PC_LIGHTING, RECOMP_PC_ANISOTROPY};
+
 static void pcSettingsClosed(void *)
 {
     if (launcherSettings.empty()) return;
-    std::uint8_t choices[RECOMP_PC_SETTING_COUNT];
+    std::uint8_t choices[RECOMP_PC_SETTING_COUNT], saved[RECOMP_PC_SETTING_COUNT];
     for (unsigned i = 0u; i < RECOMP_PC_SETTING_COUNT; ++i) choices[i] = recomp_pc_settings_choice(i);
-    if (!recomp_pc_settings_write(launcherSettings, pcStore, choices))
+    recomp_pc_settings_read(launcherSettings, pcStore, saved);
+    for (unsigned s : kPcOverridable)
+        if (!pcEdited[s]) choices[s] = saved[s];
+    if (recomp_pc_settings_write(launcherSettings, pcStore, choices))
+        std::fill(std::begin(pcEdited), std::end(pcEdited), false);
+    else
         std::fprintf(stderr, "recomp runner: PC settings not saved; launcher settings unreadable or unwritable\n");
 }
 
@@ -470,9 +484,15 @@ static void installPcSettings(bool online)
     // The rows that apply at once show what is running. Online turns the free camera
     // and CPU costumes off for the session, so those rows keep the saved choice.
     choices[RECOMP_PC_UNLOCKS] = unlockAll ? 0u : 1u;
-    // RECOMP_D3D_FPS outranks the saved Frame Rate; run_game.py sets it from --fps or launcher.json.
+    // Explicit env vars outrank launcher.json for live graphics rows; otherwise apply the saved choice.
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
         choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
+    }
+    if (const char *light_env = std::getenv("RECOMP_D3D_LIGHTING"); light_env != nullptr && *light_env != '\0') {
+        choices[RECOMP_PC_LIGHTING] = static_cast<std::uint8_t>(recomp_d3d_parse_lighting(light_env));
+    }
+    if (const char *aniso_env = std::getenv("RECOMP_D3D_ANISOTROPY"); aniso_env != nullptr && *aniso_env != '\0') {
+        choices[RECOMP_PC_ANISOTROPY] = recomp_d3d_parse_anisotropy(aniso_env) != 0u ? 1u : 0u;
     }
     if (!online) {
         choices[RECOMP_PC_CPU_COSTUMES] = recomp_cpu_costume_enabled() ? 1u : 0u;
@@ -510,7 +530,11 @@ static void installPcSettings(bool online)
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
-    recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choices[RECOMP_PC_FPS]));
+    for (unsigned s : kPcOverridable) pcSettingChanged(s, choices[s], nullptr);
+    std::fill(std::begin(pcEdited), std::end(pcEdited), false);
+    // The row is on or off; the variable can also ask for 2x to 8x.
+    if (const char *level = std::getenv("RECOMP_D3D_ANISOTROPY"); level != nullptr && *level != '\0')
+        recomp_d3d_presenter_set_anisotropy(recomp_d3d_parse_anisotropy(level));
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
         recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName,
         recomp_input_host_keyboard_port, rebindConfirmLabel};

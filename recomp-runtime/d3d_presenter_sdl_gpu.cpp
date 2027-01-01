@@ -24,6 +24,7 @@
 #include "d3d_sdl_gpu_state.h"
 #include "d3d_shader_cache.h"
 #include "d3d_shader_compiler.h"
+#include "d3d_smooth_normals.h"
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
 #include "d3d_window_events.h"
@@ -361,7 +362,8 @@ struct DrawBindings {
 struct ResolvedDraw {
     uint64_t serial = 0u;      // the replay serial it was resolved in; 0 holds nothing
     uint64_t generation = 0u;  // RecompD3dPresenter::resource_generation then
-    bool per_pixel_lighting = false;
+    uint32_t lighting_mode = 0u;
+    uint32_t anisotropy = 0u;
     SDL_GPUTexture *color = nullptr, *depth = nullptr, *depth_copy = nullptr;
     uint32_t host_width = 0u, host_height = 0u;
     float scale_x = 1.0f, scale_y = 1.0f;
@@ -387,6 +389,7 @@ struct ReplayDraw {
     uint32_t fvf = 0u, primitive_type = 0u, index_count = 0u, vertex_count = 0u, vertex_stride = 0u;
     uint64_t geometry_serial = 0u;  // the replay serial its packet geometry offsets belong to
     const void *vertices = nullptr, *indices = nullptr;  // the packet bytes staged there
+    bool smoothed = false;  // with smooth normals
     uint32_t vertex_offset = 0u, index_offset = 0u;
     uint64_t next_serial = 0u;     // the replay serial next_same_state belongs to
     bool next_same_state = false;  // the fixed-function draw after it was in its state
@@ -400,7 +403,8 @@ struct ReplayDraw {
 struct LastDraw {
     bool valid = false;  // draw holds a draw's state
     uint32_t index = UINT32_MAX;  // the previous draw's record in replay_draws, if it has one
-    bool per_pixel_lighting = false;
+    uint32_t lighting_mode = 0u;
+    uint32_t anisotropy = 0u;
     RecompD3dPresenterDrawCommand draw{};
     ResolvedDraw resolved;
     bool constants_valid = false;
@@ -570,6 +574,7 @@ struct RecompD3dPresenter {
         uint64_t hash = 0u;
     };
     ProgramHashMemo program_hash_memo[kProgramHashSlots]{};
+    RecompSmoothNormalsCache smooth_normals;
     uint64_t resource_generation = 1u;  // counts retirements of anything a ResolvedDraw names
     PacketGeometry packet_geometry;
     uint32_t frames_in_flight = 1u;
@@ -1130,27 +1135,36 @@ SDL_GPUSamplerAddressMode hostAddressMode(uint32_t mode)
 SDL_GPUSampler *createSampler(RecompD3dPresenter *presenter, SDL_GPUSamplerAddressMode u,
     SDL_GPUSamplerAddressMode v, SDL_GPUSamplerAddressMode w, bool point_min_filter,
     bool point_mag_filter, bool point_mip_filter, float bias,
-    SDL_GPUFilter filter = SDL_GPU_FILTER_LINEAR)
+    SDL_GPUFilter filter = SDL_GPU_FILTER_LINEAR, uint32_t anisotropy = 0u)
 {
     SDL_GPUSamplerCreateInfo info{};
+    const bool use_aniso = anisotropy > 1u && !point_min_filter && !point_mag_filter &&
+        filter == SDL_GPU_FILTER_LINEAR;
     info.min_filter = point_min_filter ? SDL_GPU_FILTER_NEAREST : filter;
     info.mag_filter = point_mag_filter ? SDL_GPU_FILTER_NEAREST : filter;
-    info.mipmap_mode = point_mip_filter ? SDL_GPU_SAMPLERMIPMAPMODE_NEAREST : SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
+    /* Override point mip filtering when anisotropic filtering is active: GPUs disable AF on nearest mips. */
+    info.mipmap_mode = (point_mip_filter && !use_aniso)
+        ? SDL_GPU_SAMPLERMIPMAPMODE_NEAREST : SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;
     info.address_mode_u = u;
     info.address_mode_v = v;
     info.address_mode_w = w;
     info.mip_lod_bias = bias;
     info.max_lod = 1000.0f;  // the zero default would sample only the base mip level
+    if (use_aniso) {
+        info.enable_anisotropy = true;
+        info.max_anisotropy = static_cast<float>(std::min(anisotropy, 16u));
+    }
     return SDL_CreateGPUSampler(presenter->device, &info);
 }
 
 uint64_t samplerKey(SDL_GPUSamplerAddressMode u, SDL_GPUSamplerAddressMode v,
     SDL_GPUSamplerAddressMode w, bool point_min_filter, bool point_mag_filter,
-    bool point_mip_filter, int32_t bias_q8)
+    bool point_mip_filter, int32_t bias_q8, uint32_t anisotropy)
 {
     const uint32_t lo = static_cast<uint32_t>(u) | (static_cast<uint32_t>(v) << 4u) |
         (static_cast<uint32_t>(w) << 8u) | (point_min_filter ? 0x1000u : 0u) |
-        (point_mag_filter ? 0x2000u : 0u) | (point_mip_filter ? 0x4000u : 0u);
+        (point_mag_filter ? 0x2000u : 0u) | (point_mip_filter ? 0x4000u : 0u) |
+        (anisotropy << 16u);
     return (static_cast<uint64_t>(static_cast<uint32_t>(bias_q8)) << 32u) | lo;
 }
 
@@ -1160,24 +1174,26 @@ uint64_t samplerKey(SDL_GPUSamplerAddressMode u, SDL_GPUSamplerAddressMode v,
    sampler limit. */
 SDL_GPUSampler *lookupDrawSampler(RecompD3dPresenter *presenter, uint32_t address_u, uint32_t address_v,
     bool point_min_filter, bool point_mag_filter, bool point_mip_filter, float bias,
-    uint32_t address_w = 1u)
+    uint32_t address_w = 1u, uint32_t anisotropy = 0u)
 {
     const SDL_GPUSamplerAddressMode u = hostAddressMode(address_u), v = hostAddressMode(address_v),
         w = hostAddressMode(address_w);
     const int32_t bias_q8 = bias == 0.0f ? 0 : static_cast<int32_t>(std::lround(bias * 256.0f));
     const float quantized_bias = static_cast<float>(bias_q8) / 256.0f;
+    const uint32_t effective_aniso = recompD3dSamplerAnisotropy(anisotropy, point_min_filter, point_mag_filter);
     if (u == SDL_GPU_SAMPLERADDRESSMODE_REPEAT && v == SDL_GPU_SAMPLERADDRESSMODE_REPEAT &&
         w == SDL_GPU_SAMPLERADDRESSMODE_REPEAT && !point_min_filter && !point_mag_filter &&
-        !point_mip_filter && bias_q8 == 0) {
+        !point_mip_filter && bias_q8 == 0 && effective_aniso == 0u) {
         return presenter->draw_sampler;
     }
-    const uint64_t key = samplerKey(u, v, w, point_min_filter, point_mag_filter, point_mip_filter, bias_q8);
+    const uint64_t key = samplerKey(u, v, w, point_min_filter, point_mag_filter, point_mip_filter,
+        bias_q8, effective_aniso);
     const auto found = presenter->sampler_index.find(key);
     if (found != presenter->sampler_index.end()) {
         return presenter->samplers[found->second].sampler;
     }
     SDL_GPUSampler *sampler = createSampler(presenter, u, v, w, point_min_filter, point_mag_filter,
-        point_mip_filter, quantized_bias);
+        point_mip_filter, quantized_bias, SDL_GPU_FILTER_LINEAR, effective_aniso);
     if (sampler == nullptr) return nullptr;
     const uint32_t slot = presenter->next_sampler_slot;
     presenter->next_sampler_slot = (slot + 1u) % kSamplerSlots;
@@ -2026,7 +2042,8 @@ bool expandLine(LineVertex a, LineVertex b, const float *style,
 
 /* Fans as lists and lines widened to triangles, as SDL_GPU draws them, into
    queued's geometry. An index_count of 0 leaves nothing to draw. */
-RecompD3dPresenterError expandGeometry(const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
+RecompD3dPresenterError expandGeometry(RecompD3dPresenter *presenter,
+    const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout,
     const DrawConstants &constants, SegmentDraw &queued)
 {
     const auto *source_indices = static_cast<const uint16_t *>(draw.index_bytes);
@@ -2038,6 +2055,20 @@ RecompD3dPresenterError expandGeometry(const RecompD3dPresenterDrawCommand &draw
     // Reused across draws (rain sends thousands of line draws); queueDraw copies both.
     static thread_local std::vector<uint16_t> expanded_indices;
     static thread_local std::vector<WideVertex> wide;
+    static thread_local std::vector<uint8_t> smoothed_vertices;
+    if (recomp_d3d_draw_smooth_normals()) {
+        const RecompSmoothNormalsResult smoothed = presenter->smooth_normals.lookup(draw, layout, true);
+        if (smoothed.smoothed) {
+            if (smoothed.skip == 0u && smoothed.size == queued.vertex_bytes) {
+                queued.vertices = smoothed.bytes;
+            } else if (smoothed.skip + smoothed.size <= queued.vertex_bytes) {
+                smoothed_vertices.resize(queued.vertex_bytes);
+                std::memcpy(smoothed_vertices.data(), draw.vertex_bytes, queued.vertex_bytes);
+                std::memcpy(smoothed_vertices.data() + smoothed.skip, smoothed.bytes, smoothed.size);
+                queued.vertices = smoothed_vertices.data();
+            }
+        }
+    }
     if (draw.primitive_type == 7u) {
         if (draw.triangle_count > kRecompD3dMaxFanTriangles || draw.triangle_count + 2u > draw.index_count)
             return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
@@ -2128,7 +2159,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     queued.bindings = &resolved.bindings;
     queued.stencil_ref = static_cast<uint8_t>(draw.depth.stencil_ref);
     queued.ps_buffers = resolved.drawn.ps_buffers;
-    const RecompD3dPresenterError geometry_error = expandGeometry(draw, layout, constants, queued);
+    const RecompD3dPresenterError geometry_error = expandGeometry(presenter, draw, layout, constants, queued);
     if (geometry_error != RECOMP_D3D_PRESENTER_OK || queued.index_count == 0u) return geometry_error;
     usePacketGeometry(presenter, lookup, draw, queued);
     /* An open visibility test batches counted draws into count_segment so the
@@ -2152,7 +2183,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         flushAllSegments(presenter);
     }
     queueDraw(presenter->segment, queued);
-    if (presenter->segment.depth_copy != nullptr && draw.depth.depth_test_enable && draw.depth.depth_write_enable) {
+    if (presenter->segment.depth_copy != nullptr && recompD3dDrawWritesDepth(draw)) {
         presenter->depth_copy_state = DepthCopyState::Dirty;
     }
     markWritten(presenter, bound);

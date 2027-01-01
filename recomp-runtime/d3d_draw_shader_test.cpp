@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "d3d_draw_shader.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstdio>
 #include <cstring>
 
@@ -192,7 +194,9 @@ int main()
     RecompD3dDrawShaderKey lit{0x012u, 0u, nullptr, false, false, false, false};
     lit.per_pixel_lighting = true;
     ok &= expect_flag("lit-per-pixel", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
-    ok &= expect_flag("lit-per-pixel-relight", source.find("fixed_lights(normalize(input.pixel_normal") != std::string::npos, true);
+    ok &= expect_flag("lit-per-pixel-relight",
+        source.find("float3 p_n = normalize(input.pixel_normal.xyz);") != std::string::npos &&
+        source.find("realistic_lights(p_n * input.pixel_normal.w") != std::string::npos, true);
     lit.per_pixel_lighting = false;
     ok &= expect_flag("lit-vertex", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
     ok &= expect_flag("lit-vertex-no-normal", source.find("pixel_normal") == std::string::npos, true);
@@ -251,7 +255,7 @@ int main()
     ok &= expect_flag("native-slope-wide", near(recomp_d3d_native_slope_bias(0.5f, 3.0f, 2.0f), 1.5f), true);
 
     /* Only lit fixed-function draws with normals bind the per-pixel lighting variant. */
-    recomp_d3d_presenter_set_per_pixel_lighting(true);
+    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
     reset();
     draw.fvf = 0x112u;
     draw.directional.enabled = false;
@@ -261,8 +265,55 @@ int main()
     draw.fvf = 0x142u;
     ok &= expect_flag("ppl-diffuse-fvf", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
     draw.fvf = 0x112u;
-    recomp_d3d_presenter_set_per_pixel_lighting(false);
+    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
     ok &= expect_flag("ppl-disabled", recomp_d3d_draw_uses_per_pixel_lighting(draw), false);
+
+    /* Realistic lighting enables per-pixel lighting, emits realistic_lights, packs raster_bias.w=1
+       and extracts the camera world eye position from draw.interp_view. */
+    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_REALISTIC);
+    ok &= expect_flag("realistic-uses-ppl", recomp_d3d_draw_uses_per_pixel_lighting(draw), true);
+    ok &= expect_flag("realistic-mode", recomp_d3d_draw_lighting_mode() == RECOMP_D3D_LIGHTING_REALISTIC, true);
+    lit.per_pixel_lighting = true;
+    ok &= expect_flag("realistic-shader-src", recomp_d3d_draw_shader_source(lit, shader_layout, source), true);
+    ok &= expect_flag("realistic-fn-present", source.find("realistic_lights(") != std::string::npos, true);
+    {
+        RecompD3dPresenterDrawCommand rdraw{};
+        rdraw.fvf = 0x112u;
+        rdraw.directional.enabled = true;
+        rdraw.directional.count = 1u;
+        rdraw.has_interp_transforms = true;
+        /* Camera at world (1, 2, -5), with the view scaled by 2 in x -> V row 3 = (-2, -2, 5, 1). */
+        rdraw.interp_view[5] = rdraw.interp_view[10] = rdraw.interp_view[15] = 1.0f;
+        rdraw.interp_view[0] = 2.0f;
+        rdraw.interp_view[12] = -2.0f; rdraw.interp_view[13] = -2.0f; rdraw.interp_view[14] = 5.0f;
+        RecompD3dVertexLayout rlayout{};
+        recomp_d3d_fvf_layout(rdraw.fvf, &rlayout);
+        RecompD3dDrawTargetState target{};
+        target.viewport[2] = 640.0f; target.viewport[3] = 480.0f;
+        target.scale_x = target.scale_y = 1.0f;
+        RecompD3dDrawConstants c{};
+        ok &= expect_flag("realistic-constants", recomp_d3d_draw_constants(rdraw, rlayout, target, false, false, c), true);
+        ok &= expect_flag("realistic-bias-w", near(c.core[147], 1.0f), true);
+        const float *eye = c.lighting + kRecompD3dDrawEyeOffset;
+        ok &= expect_flag("realistic-eye-pos", near(eye[0], 1.0f) && near(eye[1], 2.0f) &&
+            near(eye[2], -5.0f) && near(eye[3], 1.0f), true);
+    }
+    recomp_d3d_presenter_set_lighting_mode(RECOMP_D3D_LIGHTING_ORIGINAL);
+
+    /* The live anisotropy setter clamps/round-trips cleanly. */
+    recomp_d3d_presenter_set_anisotropy(16u);
+    ok &= expect_flag("aniso-16", recomp_d3d_draw_anisotropy() == 16u, true);
+    recomp_d3d_presenter_set_anisotropy(0u);
+    ok &= expect_flag("aniso-0", recomp_d3d_draw_anisotropy() == 0u, true);
+    /* One spelling per environment value, shared by the presenter defaults and the runner. */
+    ok &= expect_flag("parse-lighting", recomp_d3d_parse_lighting("realistic") == RECOMP_D3D_LIGHTING_REALISTIC &&
+        recomp_d3d_parse_lighting("on") == RECOMP_D3D_LIGHTING_ORIGINAL &&
+        recomp_d3d_parse_lighting(nullptr) == RECOMP_D3D_LIGHTING_ORIGINAL, true);
+    ok &= expect_flag("parse-aniso", recomp_d3d_parse_anisotropy("on") == 16u &&
+        recomp_d3d_parse_anisotropy("1") == 16u && recomp_d3d_parse_anisotropy("4") == 4u &&
+        recomp_d3d_parse_anisotropy("64") == 16u && recomp_d3d_parse_anisotropy("off") == 0u &&
+        recomp_d3d_parse_anisotropy("0") == 0u && recomp_d3d_parse_anisotropy("") == 0u &&
+        recomp_d3d_parse_anisotropy(nullptr) == 0u && recomp_d3d_parse_anisotropy("bogus") == 0u, true);
 
     if (!ok) return 1;
     std::puts("PASS 2D texcoord clamp and draw shader variants");

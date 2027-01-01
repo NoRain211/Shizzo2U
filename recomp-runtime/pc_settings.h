@@ -20,7 +20,7 @@ enum RecompPcSetting {
     RECOMP_PC_MSAA,          /* Off, 2x, 4x, 8x */
     RECOMP_PC_SMAA,          /* Off, On */
     RECOMP_PC_SHARPEN,       /* Off, Low, Medium, High */
-    RECOMP_PC_LIGHTING,      /* Original, Per-pixel */
+    RECOMP_PC_LIGHTING,      /* Original, Realistic */
     RECOMP_PC_SCREEN,        /* 4:3, 16:9, 16:10, 21:9, 32:9 */
     RECOMP_PC_RENDERER,      /* Direct3D 11, Vulkan, Direct3D 12 */
     RECOMP_PC_VRR,           /* Off, On */
@@ -56,6 +56,7 @@ enum RecompPcSetting {
     RECOMP_PC_MICROPHONE,    /* Default, then the host's recording devices (voice_capture.h) */
     RECOMP_PC_SOCD,          /* Neutral, Up Priority, Last Input, Off (RecompInputSocd, input_host_win32.h) */
     RECOMP_PC_STICK_DEADZONE, /* Off, 10-30%: both sticks' radial deadzone (RECOMP_PC_DEADZONES) */
+    RECOMP_PC_ANISOTROPY,    /* Off, 16x: 3D anisotropic texture filtering */
     RECOMP_PC_SETTING_COUNT
 };
 

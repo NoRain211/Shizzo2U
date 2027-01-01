@@ -78,8 +78,10 @@ so and DOA2 Ultimate still builds.
 - **SMAA Ultra:** Post-process anti-aliasing applied after MSAA.
 - **Sharpening:** AMD FidelityFX CAS (`Off`, `Low`, `Medium`, `High`), applied
   after anti-aliasing.
-- **Per-pixel lighting (opt-in):** **Lighting: Per-pixel** smooths fighter and
-  stage lighting; **Original** keeps Xbox vertex lighting.
+- **Texture Filtering** offers 16x anisotropic filtering for sharper textures
+  viewed at an angle.
+- **Lighting** defaults to the Xbox vertex lighting. **Realistic** uses smooth
+  area-weighted normals and per-pixel highlights on fighters and stages.
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
@@ -582,7 +584,7 @@ saved `private/launcher.json` settings.
   or Dimensions disc imports its soundtrack and supported extras, and choosing
   or dropping a DOAX2 disc imports its swimsuits and accessories), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
-  Lighting, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
+  Lighting, Texture Filtering, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
   Voice Chat, Text Chat), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Added Costumes, Christie,
   Dedication Card, Stage Select, Free Camera, Swimsuits, Start In Favorite, Texture Dump, Keyboard Player,
@@ -621,10 +623,11 @@ profile).
 | | Renderer | Direct3D 11, Vulkan, Direct3D 12 | Next launch |
 | | VRR | Off, On | Next launch |
 | | Frame Rate | 60, 120, 180, 240 fps | Immediately |
+| | Anisotropic | Off, 16x | Immediately |
 | **Graphics** | MSAA | Off, 2x, 4x, 8x | Immediately |
 | | SMAA | Off, On | Immediately |
 | | Sharpening | Off, Low, Medium, High | Immediately |
-| | Lighting | Original, Per-pixel | Immediately |
+| | Lighting | Original, Realistic | Immediately |
 | **Audio** | Audio Output | Stereo, 5.1 Surround | Next launch |
 | | Music / S.E. / Voice Volume | 0–100 (synced with game profile) | Immediately |
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |
@@ -955,7 +958,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Direct3D 12 (Windows) | Available in launcher; presenter tests pass on NVIDIA, not yet played through |
 | macOS (Metal) & Linux / Steam Deck (Vulkan) | Boot, menus and attract demo render at 60 fps with MSAA and SMAA ([building](building.md)) |
 | Vulkan HDR (Windows) | Working on one NVIDIA GPU with HDR on; HDR off, live HDR toggle, multi-monitor moves, AMD/Intel and Linux HDR not yet tested |
-| CAS sharpening, Per-pixel lighting | Presenter tests pass across D3D11/Vulkan (and D3D12 for CAS); CAS spotted in runs, not yet played through or tried on Metal |
+| CAS sharpening, Realistic lighting | Presenter tests pass on D3D11 and Vulkan, with CAS also tested on D3D12. Metal remains untested. |
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |
 | Controllers, keyboard & rebinding | Working; PlayStation prompts and the Rebind rows' PlayStation symbols verified in tests/disassembly (not yet tried on a real PlayStation pad) |

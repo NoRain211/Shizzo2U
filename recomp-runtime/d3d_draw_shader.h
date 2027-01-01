@@ -15,7 +15,8 @@
    core block (656 B) and shader stages bind only what they read:
      b0 Transform         (164 floats,  656 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter
      b1 ProgramConstants  (768 floats, 3072 B): vertex program vc[192] (VS only)
-     b2 LightingConstants (332 floats, 1328 B): normal/world matrices & 8 lights (VS; PS if per-pixel)
+     b2 LightingConstants (336 floats, 1344 B): normal/world matrices, 8 lights and the eye
+                                                position (VS; PS if per-pixel)
      b3 ExtraTransform    (232 floats,  928 B): reflection & projected matrices (VS/PS only when used) */
 constexpr uint32_t kRecompD3dDrawCoreFloats = 164u;
 constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
@@ -23,7 +24,9 @@ constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
    fragment shader can read is at or after it (d3d_draw_shader_test checks). */
 constexpr uint32_t kRecompD3dDrawFragmentCoreOffset = 64u;
 constexpr uint32_t kRecompD3dDrawProgramFloats = 192u * 4u;
-constexpr uint32_t kRecompD3dDrawLightingFloats = 332u;
+constexpr uint32_t kRecompD3dDrawLightingFloats = 336u;
+// light_eye_pos: world-space camera position, w = 1 when valid (Realistic local-viewer specular).
+constexpr uint32_t kRecompD3dDrawEyeOffset = 332u;
 constexpr uint32_t kRecompD3dDrawExtraFloats = 232u;
 
 struct RecompD3dDrawConstants {
@@ -91,8 +94,11 @@ inline bool recomp_d3d_draw_lit_layout(const RecompD3dVertexLayout &layout)
 bool recomp_d3d_draw_shader_source(
     const RecompD3dDrawShaderKey &key, RecompD3dVertexLayout &layout, std::string &source);
 
-/* The live per-pixel lighting setting, for a key's per_pixel_lighting. */
+/* The live lighting and anisotropy settings. */
 bool recomp_d3d_draw_per_pixel_lighting();
+uint32_t recomp_d3d_draw_lighting_mode();
+bool recomp_d3d_draw_smooth_normals();
+uint32_t recomp_d3d_draw_anisotropy();
 
 /* The bound target when a draw is recorded. */
 struct RecompD3dDrawTargetState {

@@ -141,6 +141,10 @@ the installed XAudio2 I3DL2 implementation rather than retail DSP programs.
 The host tests compare dry and wet impulse tails and exercise native routing
 and teardown failures. Original SDK decoder comparisons remain private.
 
+The smooth normals (`d3d_smooth_normals.cpp`) follow an unmerged DOAXBV branch,
+`e625c3308a9265317e4c85fe305a6b0071b1514a`, rewritten for both presenters with
+skin weights and a shared cache.
+
 ## Good next candidates, with work required
 
 The frame-state pass reuses DOA3's fixed-function declaration builder, and

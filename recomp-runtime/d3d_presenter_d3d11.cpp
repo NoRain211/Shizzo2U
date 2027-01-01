@@ -10,6 +10,7 @@
 #include "d3d_interp.h"
 #include "d3d_motion.h"
 #include "d3d_shader_cache.h"
+#include "d3d_smooth_normals.h"
 #include "d3d_vblank.h"
 #include "d3d_window_events.h"
 #include "input_keyboard_win32.h"
@@ -216,6 +217,7 @@ struct SamplerEntry {
     D3D11_TEXTURE_ADDRESS_MODE u, v, w;
     bool point_min_filter, point_mag_filter, point_mip_filter;
     float mip_lod_bias;
+    uint32_t anisotropy;
     ID3D11SamplerState *state;
 };
 
@@ -274,7 +276,7 @@ struct DepthTargetEntry {
    resource_generation, not references, keeps what it names alive. */
 struct ResolvedDraw {
     bool valid = false;
-    bool per_pixel_lighting = false;
+    uint32_t lighting_mode = 0u, anisotropy = 0u;  // the settings then
     bool host_texture = false;  // it samples a render target, the frame buffer or linear BGRA
     bool has_texture = false;
     bool scaled_slope = false;  // scaledSlopeBias
@@ -307,6 +309,7 @@ struct ReplayDraw {
     ResolvedDraw resolved;
     uint64_t vertex_epoch = 0u, index_epoch = 0u, constant_epoch = 0u;
     UINT vertex_offset = 0u, index_offset = 0u;
+    bool smooth_normals = false;  // the setting its vertices went to the ring with
     ConstantSlots constants;
 };
 
@@ -472,6 +475,7 @@ struct RecompD3dPresenter {
     uint32_t texture_count = 0u;
     uint32_t next_texture_slot = 0u;
     RecompTextureUpscaler upscaler;
+    RecompSmoothNormalsCache smooth_normals;
     std::vector<RenderTargetEntry> render_targets;
     std::vector<DepthTargetEntry> depth_targets;
     uint64_t target_bytes = 0u;
@@ -2633,7 +2637,9 @@ bool uploadRing(
     UINT size,
     UINT min_bytes,
     UINT bind_flags,
-    UINT &offset)
+    UINT &offset,
+    UINT skip = 0u,
+    UINT copy_size = UINT_MAX)
 {
     const UINT previous = capacity;
     const uint64_t grown = static_cast<uint64_t>(size) * 4u;
@@ -2656,7 +2662,8 @@ bool uploadRing(
             wrap ? D3D11_MAP_WRITE_DISCARD : D3D11_MAP_WRITE_NO_OVERWRITE, 0u, &mapped))) {
         return false;
     }
-    std::memcpy(static_cast<uint8_t *>(mapped.pData) + used, source, size);
+    const UINT actual_copy = copy_size == UINT_MAX ? size : (std::min)(copy_size, size - skip);
+    std::memcpy(static_cast<uint8_t *>(mapped.pData) + used + skip, source, actual_copy);
     presenter->context->Unmap(*buffer, 0u);
     offset = used;
     used += (size + 15u) & ~15u;
@@ -3003,7 +3010,7 @@ ID3D11ShaderResourceView *lookupBackBufferTexture(
    clamps. The casino Zack sprite draws V 0..2 with CLAMP; wrap shows it twice. */
 ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     uint32_t address_u, uint32_t address_v, bool point_min_filter, bool point_mag_filter,
-    bool point_mip_filter, float bias, uint32_t address_w = 1u)
+    bool point_mip_filter, float bias, uint32_t address_w = 1u, uint32_t anisotropy = 0u)
 {
     const auto host = [](uint32_t mode) {
         if (mode == 5u) return D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -3020,16 +3027,17 @@ ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     };
     if (presenter->draw_sampler == nullptr) return nullptr;
     const D3D11_TEXTURE_ADDRESS_MODE u = host(address_u), v = host(address_v), w = host(address_w);
+    const uint32_t effective_aniso = recompD3dSamplerAnisotropy(anisotropy, point_min_filter, point_mag_filter);
     if (u == D3D11_TEXTURE_ADDRESS_WRAP && v == D3D11_TEXTURE_ADDRESS_WRAP &&
         w == D3D11_TEXTURE_ADDRESS_WRAP && !point_min_filter && !point_mag_filter &&
-        !point_mip_filter && bias == 0.0f) return presenter->draw_sampler;
+        !point_mip_filter && bias == 0.0f && effective_aniso == 0u) return presenter->draw_sampler;
     const auto matches = [&](uint32_t i) {
         const SamplerEntry &entry = presenter->samplers[i];
         return entry.u == u && entry.v == v && entry.w == w &&
             entry.point_min_filter == point_min_filter &&
             entry.point_mag_filter == point_mag_filter &&
             entry.point_mip_filter == point_mip_filter &&
-            entry.mip_lod_bias == bias;
+            entry.mip_lod_bias == bias && entry.anisotropy == effective_aniso;
     };
     if (presenter->last_sampler < presenter->sampler_count &&
         matches(presenter->last_sampler)) {
@@ -3047,17 +3055,23 @@ ID3D11SamplerState *lookupDrawSampler(RecompD3dPresenter *presenter,
     desc.AddressU = u;
     desc.AddressV = v;
     desc.AddressW = w;
-    /* D3D11 filter bits: 0x10 linear min, 0x4 linear mag, 0x1 linear mip; a
-       clear bit is point. */
-    desc.Filter = static_cast<D3D11_FILTER>((point_min_filter ? 0u : 0x10u) |
-        (point_mag_filter ? 0u : 0x4u) | (point_mip_filter ? 0u : 0x1u));
+    if (effective_aniso > 1u) {
+        desc.Filter = D3D11_FILTER_ANISOTROPIC;
+        desc.MaxAnisotropy = effective_aniso;
+    } else {
+        /* D3D11 filter bits: 0x10 linear min, 0x4 linear mag, 0x1 linear mip; a
+           clear bit is point. */
+        desc.Filter = static_cast<D3D11_FILTER>((point_min_filter ? 0u : 0x10u) |
+            (point_mag_filter ? 0u : 0x4u) | (point_mip_filter ? 0u : 0x1u));
+        desc.MaxAnisotropy = 1u;
+    }
     desc.MipLODBias = bias;
     ID3D11SamplerState *state = nullptr;
     if (FAILED(presenter->device->CreateSamplerState(&desc, &state))) return nullptr;
     const uint32_t slot = presenter->next_sampler_slot;
     SamplerEntry &entry = presenter->samplers[slot];
     releaseCachedArray(presenter->bound.samplers, entry.state);
-    entry = {u, v, w, point_min_filter, point_mag_filter, point_mip_filter, bias, state};
+    entry = {u, v, w, point_min_filter, point_mag_filter, point_mip_filter, bias, effective_aniso, state};
     presenter->next_sampler_slot = (slot + 1u) % kSamplerSlots;
     if (presenter->sampler_count < kSamplerSlots) ++presenter->sampler_count;
     presenter->last_sampler = slot;

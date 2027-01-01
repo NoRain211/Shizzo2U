@@ -62,7 +62,7 @@ main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
 read; silhouette edges then see the samples' average depth. Direct3D 11 reads
 sample 0 of its multisampled depth; at feature level 10.0 it cannot, and motion
 vectors stay off with MSAA.
-`RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
+`RECOMP_D3D_LIGHTING=realistic` (PC SETTINGS **Lighting: Realistic**) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
 position; vertex programs keep their own lighting. On a scaled target a
 slope-scaled depth bias is exact per guest pixel: the pixel shader writes
@@ -90,10 +90,7 @@ their guest mip levels, and point min/mag filtering no longer stops the
 runner. The 16:9 mirror projection now has the screen's shape whenever
 widescreen is on, Live fights included. It is the only change that is not
 presenter-only: the projection is in guest RAM, outside the ranges a Live
-fight's desync check hashes. 16x anisotropic filtering is shelved. In in-game
-frame dumps, stage floors were bit-identical with and without it in both
-presenters. A possible cause, not confirmed: the stages request point mip
-filtering, and that turns anisotropy off. Scaling the depthless effect targets
+fight's desync check hashes. Scaling the depthless effect targets
 (bloom, heat haze) with the main scale stays open because their taps sit one
 guest texel apart. The fighters' shadows have no such target: each is a small
 hull blended onto the main target with a per-character 128x128 A8R8G8B8

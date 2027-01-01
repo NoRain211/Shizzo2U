@@ -65,9 +65,10 @@ int main()
         c[RECOMP_PC_SPARRING_DUMMY] == 0u && c[RECOMP_PC_STAGE_SELECT] == 0u &&
         c[RECOMP_PC_VERSUS_CPU] == 0u && c[RECOMP_PC_DUMMY_PLAYBACK] == 0u &&
         c[RECOMP_PC_CHAT_VOLUME] == 4u && c[RECOMP_PC_MICROPHONE] == 0u &&
-        c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u);
+        c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u && c[RECOMP_PC_ANISOTROPY] == 0u);
 
-    // A launcher's file, with keys the page does not own, the removed ambientOcclusion flag among them.
+    // A launcher's file, with keys the page does not own, an older "per-pixel" lighting and the removed
+    // ambientOcclusion flag, which must load without error.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
         "\"vulkan\":true,\"vrr\":false,\"skipIntro\":true,\"surround\":true,\"unlockAll\":false,"
         "\"freeCamera\":true,\"randomCpuCostumes\":true,\"dedicationCard\":false,\"checkUpdates\":true,"
@@ -75,7 +76,7 @@ int main()
         "\"game_source\":\"D:\\\\Games\\\\doa2.iso\",\"window\":{\"x\":1,\"y\":[2,3]}}");
     expect("read", recomp_pc_settings_read(path, store, c));
     expect("values", c[RECOMP_PC_RESOLUTION] == 4u && c[RECOMP_PC_MSAA] == 3u && c[RECOMP_PC_SMAA] == 0u &&
-        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_LIGHTING] == 1u &&
+        c[RECOMP_PC_SHARPEN] == 2u && c[RECOMP_PC_LIGHTING] == 0u &&
         c[RECOMP_PC_SCREEN] == 3u && c[RECOMP_PC_RENDERER] == 1u && c[RECOMP_PC_VRR] == 0u &&
         c[RECOMP_PC_AUDIO] == 1u && c[RECOMP_PC_INTRO] == 1u && c[RECOMP_PC_UNLOCKS] == 1u &&
         c[RECOMP_PC_CPU_COSTUMES] == 1u && c[RECOMP_PC_FREE_CAMERA] == 1u && c[RECOMP_PC_DEDICATION] == 1u &&
@@ -95,7 +96,7 @@ int main()
     expect("fight hud", saved.find("\"fightHud\":\"original\"") != std::string::npos);
     expect("frame data", saved.find("\"frameData\":\"always\"") != std::string::npos);
     expect("sharpen saved", saved.find("\"sharpen\":\"medium\"") != std::string::npos);
-    expect("lighting saved", saved.find("\"lighting\":\"per-pixel\"") != std::string::npos);
+    expect("lighting saved", saved.find("\"lighting\":\"original\"") != std::string::npos);
     expect("msaa off", saved.find("\"msaa\":1") != std::string::npos);
     expect("no temporary file", !std::filesystem::exists(path + ".tmp"));
     std::uint8_t again[RECOMP_PC_SETTING_COUNT];
@@ -368,6 +369,19 @@ int main()
         expect("other text chat is left", recomp_pc_settings_read(path, store, again) &&
             again[RECOMP_PC_TEXT_CHAT] == 0u);
     }
+
+    // Realistic lighting and 16x anisotropy round trip.
+    write(path, "{\"lighting\":\"realistic\",\"anisotropy\":true}");
+    expect("graphics upgrades read", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_LIGHTING] == 1u && again[RECOMP_PC_ANISOTROPY] == 1u);
+    recomp_pc_settings_write(path, store, again);
+    saved = read(path);
+    expect("graphics upgrades written",
+        saved.find("\"lighting\":\"realistic\"") != std::string::npos &&
+        saved.find("\"anisotropy\":true") != std::string::npos);
+    write(path, "{\"anisotropy\":16}");
+    expect("aniso int read", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_ANISOTROPY] == 1u);
 
     // 32:9, then 21:9 again: the monitor's own shape.
     c[RECOMP_PC_SCREEN] = 4u;
