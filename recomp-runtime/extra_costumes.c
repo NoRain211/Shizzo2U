@@ -120,8 +120,9 @@ typedef struct CostumeRow {
     uint8_t added, added_groups, standalone_added, stock_replaced;
     uint8_t extra[SLOTS];
     char extra_stem[SLOTS][20];
-    /* Duplicate outfits left out, by the name of their first file, and the one listed instead. */
-    struct { char stem[8], kept[8]; } aliases[SLOTS + MAX_STOCK_GROUPS * MAX_STOCK_EXTRAS];
+    /* Duplicate outfits left out, by the name of their first file, and the one listed instead.
+       colors holds the listed outfit's number for each color, 0 for one it lacks. */
+    struct { char stem[8], kept[8]; uint8_t colors[MAX_COLS]; } aliases[SLOTS + MAX_STOCK_GROUPS * MAX_STOCK_EXTRAS];
     uint8_t alias_count;
     uint8_t extra_source[SLOTS];
     char extra_orig_stem[SLOTS][20];
@@ -750,47 +751,6 @@ static bool same_local_files(unsigned c, const char *a, const char *b)
     return true;
 }
 
-static bool pair_loads(unsigned c, const char *stem)
-{
-    CostumeFile pair[2];
-    return costume_pair_inspect(c, stem, NULL, pair);
-}
-
-/* Compares every color and hairstyle by name, loaded or not: a DOA4 hairstyle, or
-   a color past the last slot, still tells two outfits apart. */
-static bool same_outfit(unsigned c, const char *a, const char *b, unsigned cols)
-{
-    for (unsigned col = 0u; col < cols; ++col) {
-        for (unsigned h = 0u; h < MAX_HAIRS; ++h) {
-            char tail[8] = "", left[20], right[20];
-            if (col != 0u && h != 0u) snprintf(tail, sizeof tail, "_%uh%u", col, h);
-            else if (col != 0u) snprintf(tail, sizeof tail, "_%u", col);
-            else if (h != 0u) snprintf(tail, sizeof tail, "h%u", h);
-            snprintf(left, sizeof left, "%.8s%s", a, tail);
-            snprintf(right, sizeof right, "%.8s%s", b, tail);
-            if (same_local_files(c, left, right)) continue;
-            if ((col == 0u && h == 0u) || pair_loads(c, left) || pair_loads(c, right)) return false;
-            break; /* neither has it, nor any hairstyle after it */
-        }
-    }
-    return true;
-}
-
-/* The DOA3 disc and Booster Pack can supply the same outfit. Lists only the
-   first, and remembers the other's name for picks saved with it. */
-static bool alias_duplicate(unsigned c, CostumeRow *row, const char *stem, unsigned group)
-{
-    for (unsigned i = 0u; i < row->unit_count; ++i) {
-        const char *kept = row->extra_stem[row->unit_first[i]];
-        if (row->units[i].group != group ||
-            !same_outfit(c, kept, stem, group == RECOMP_COSTUME_STANDALONE ? MAX_COLS : 1u)) continue;
-        snprintf(row->aliases[row->alias_count].stem, sizeof row->aliases[0].stem, "%.7s", stem);
-        snprintf(row->aliases[row->alias_count++].kept, sizeof row->aliases[0].kept, "%.7s", kept);
-        return true;
-    }
-    return false;
-}
-
 static void list_local_unit(unsigned c, const CostumeRow *row, unsigned at)
 {
     const unsigned first = row->unit_first[at];
@@ -807,6 +767,76 @@ static RecompCostumeSource stem_source(unsigned c, const char *stem)
     const char *xpr = recomp_mod_replacement(key);
     snprintf(key, sizeof key, "costumes/%02u/%s.cat", c, stem);
     return detect_manifest_source(xpr, recomp_mod_replacement(key), c, stem, NULL, 0u);
+}
+
+static bool pair_loads(unsigned c, const char *stem)
+{
+    CostumeFile pair[2];
+    return costume_pair_inspect(c, stem, NULL, pair);
+}
+
+static void costume_stem(char stem[20], const char *outfit, unsigned col, unsigned hair)
+{
+    char color[4] = "", style[4] = "";
+    if (col != 0u) snprintf(color, sizeof color, "_%u", col % MAX_COLS);
+    if (hair != 0u) snprintf(style, sizeof style, "h%u", hair % MAX_HAIRS);
+    snprintf(stem, 20u, "%.7s%s%s", outfit, color, style);
+}
+
+/* The outfit's first color from col up, MAX_COLS for none: the menu skips missing ones. */
+static unsigned next_color(unsigned c, const char *outfit, unsigned col)
+{
+    char stem[20];
+    for (; col < MAX_COLS; ++col) {
+        costume_stem(stem, outfit, col, 0u);
+        if (pair_loads(c, stem)) break;
+    }
+    return col;
+}
+
+/* Whether two outfits' colors have the same files for every hairstyle, loaded or not.
+   One that waits for a slot as DOA4's differs from a player's own, which has one. */
+static bool same_color(unsigned c, const char *a, unsigned col_a, const char *b, unsigned col_b)
+{
+    for (unsigned h = 0u; h < MAX_HAIRS; ++h) {
+        char left[20], right[20];
+        costume_stem(left, a, col_a, h);
+        costume_stem(right, b, col_b, h);
+        if (!same_local_files(c, left, right)) return h != 0u && !pair_loads(c, left) && !pair_loads(c, right);
+        if (h != 0u && (stem_source(c, left) == RECOMP_COSTUME_SOURCE_DOA4) !=
+            (stem_source(c, right) == RECOMP_COSTUME_SOURCE_DOA4)) return false;
+    }
+    return true;
+}
+
+/* Compares whole outfits by name, so colors past the last slot count too. */
+static bool same_outfit(unsigned c, const char *kept, const char *stem, bool standalone, uint8_t colors[MAX_COLS])
+{
+    memset(colors, 0, MAX_COLS);
+    for (unsigned a = 0u, b = 0u; a < MAX_COLS && b < MAX_COLS;) {
+        if (!same_color(c, kept, a, stem, b)) return false;
+        colors[b] = (uint8_t)a;
+        if (!standalone) return true;
+        a = next_color(c, kept, a + 1u);
+        b = next_color(c, stem, b + 1u);
+        if ((a == MAX_COLS) != (b == MAX_COLS)) return false;
+    }
+    return true;
+}
+
+/* The DOA3 disc and Booster Pack can supply the same outfit. Lists only the
+   first, and remembers the other's name for picks saved with it. */
+static bool alias_duplicate(unsigned c, CostumeRow *row, const char *stem, unsigned group)
+{
+    for (unsigned i = 0u; i < row->unit_count; ++i) {
+        const char *kept = row->extra_stem[row->unit_first[i]];
+        if (row->units[i].group != group || !same_outfit(c, kept, stem, group == RECOMP_COSTUME_STANDALONE,
+            row->aliases[row->alias_count].colors)) continue;
+        snprintf(row->aliases[row->alias_count].stem, sizeof row->aliases[0].stem, "%.7s", stem);
+        snprintf(row->aliases[row->alias_count++].kept, sizeof row->aliases[0].kept, "%.7s", kept);
+        return true;
+    }
+    return false;
 }
 
 /* The last hairstyle of a color that is not DOA4's, as far as the game reaches. */
@@ -1065,6 +1095,11 @@ bool recomp_extra_costume_resolve_stem(unsigned character, const char *stem, uns
         if (strncmp(row->aliases[i].stem, stem, length) != 0 || strchr("_h", stem[length]) == NULL) continue;
         char kept[20]; /* its color and hairstyle, of the outfit listed instead */
         snprintf(kept, sizeof kept, "%s%.11s", row->aliases[i].kept, stem + length);
+        if (stem[length] == '_') {
+            const unsigned col = (unsigned)(stem[length + 1u] - '0');
+            if (col >= MAX_COLS || row->aliases[i].colors[col] == 0u) return false;
+            kept[strlen(row->aliases[i].kept) + 1u] = (char)('0' + row->aliases[i].colors[col]);
+        }
         return recomp_extra_costume_resolve_stem(character, kept, unlocked, group_out, col_out);
     }
     return false;

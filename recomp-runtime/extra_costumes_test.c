@@ -584,6 +584,16 @@ static unsigned install_hair_mods(unsigned first, unsigned own, const char *own_
     return count;
 }
 
+/* Outfits of eight colors each, from slot 01 up. */
+static void fill_slots(unsigned costumes)
+{
+    for (unsigned i = 0u; i < costumes; ++i) {
+        char stem[12];
+        snprintf(stem, sizeof stem, i % 8u == 0u ? "%02u" : "%02u_%u", 1u + i / 8u, i % 8u);
+        add_hair_mod("mine", stem);
+    }
+}
+
 /* Duplicates are found whatever the slots left, and take none. */
 static void test_duplicate_outfits(void)
 {
@@ -593,11 +603,7 @@ static void test_duplicate_outfits(void)
     remove_hair_mods();
     add_hair_mod("mine", "00");
     add_hair_mod("mine", "00_1");
-    for (unsigned i = 0u; i < 45u; ++i) { /* 47 of the 48 slots */
-        if (i % 8u == 0u) snprintf(stem, sizeof stem, "%02u", 1u + i / 8u);
-        else snprintf(stem, sizeof stem, "%02u_%u", 1u + i / 8u, i % 8u);
-        add_hair_mod("mine", stem);
-    }
+    fill_slots(45u); /* 47 of the 48 */
     copy_hair_mod("00", "10");
     copy_hair_mod("00_1", "10_1");
     copy_hair_mod("00", "11"); /* shares only its first color, and has one slot left */
@@ -645,6 +651,31 @@ static void test_duplicate_outfits(void)
     uint8_t kept = 0u;
     CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "s00_0h1", 20u, &g, &kept));
     CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "s00_1h1", 20u, &g, &c) && c == kept);
+
+    /* A missing color number leaves no gap in the menu, so it does not tell outfits apart. */
+    remove_hair_mods();
+    add_hair_mod("mine", "00");
+    add_hair_mod("mine", "00_2");
+    add_hair_mod("mine", "00_2h1");
+    copy_hair_mod("00", "01");
+    copy_hair_mod("00_2", "01_1");
+    copy_hair_mod("00_2h1", "01_1h1");
+    copy_hair_mod("00", "02"); /* the first color only */
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 2u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "01_1", 20u, &g, &c) && g == 20u && c == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "01_1h1", 20u, &g, &c) && g == 20u && c == 2u);
+    CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "01_2", 20u, &g, &c));
+
+    /* A player's own style keeps its slot, though DOA4's copy of the outfit is listed first. */
+    remove_hair_mods();
+    add_hair_mod("doa4", "30");
+    add_hair_mod("doa4", "30h1");
+    copy_hair_mod("30", "00");
+    copy_hair_mod("30h1", "00h1");
+    fill_slots(47u);
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "00h1", 20u, &g, &c) && c == 1u);
     remove_hair_mods();
 }
 
