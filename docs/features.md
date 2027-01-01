@@ -803,9 +803,20 @@ Other versions of these two discs are refused. Both importers take `--only`.
 
 ### Custom textures
 
-- Place PNG or DDS replacements in `textures/replacement/` named by texture key
+- Place PNG or DDS replacements (including DX10 BC7) in `textures/replacement/`
+  named by texture key
   (e.g. `256x256_90b9f6d015002a1c_DXT1.png`) at any resolution; packs made for
   DOA2U-XBERecomp work here too. `A8` and `V8U8` textures remain untouched.
+- Material maps use the same 16-hex key with a suffix before the extension.
+  **Realistic** lighting reads tangent-space normals (`_nrm` or `_normal`),
+  roughness in red (`_rough` or `_roughness`) and packed `_orm` maps (red for
+  occlusion, green for roughness, blue for metallic). Emissive maps
+  (`_emissive` or `_emit`) work with either lighting setting. All maps work
+  with or without a diffuse replacement.
+- **Ctrl+F12** (**Cmd+F12** on macOS) reloads texture packs. **Ctrl+Shift+F12**
+  exports the next frame's guest textures to `textures/dumps/frame-<present>`
+  (`frame-<present>-2` if that exists) in the background;
+  `RECOMP_TEXTURE_FRAME_AT=<present>` exports that frame's.
 - Enable **Texture Dump** (`PNG` or `DDS`) on the launcher's **Gameplay** page
   (or `RECOMP_TEXTURE_DUMP=png|dds`) to dump each texture once to
   `textures/dumps/` for editing.

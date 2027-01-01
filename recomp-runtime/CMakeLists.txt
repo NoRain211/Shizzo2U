@@ -1219,7 +1219,7 @@ add_test(NAME recomp-runtime-texture-upscale COMMAND recomp_texture_upscale_test
 endif() # RECOMP_BUILD_TESTS
 # Texture packs (texture_pack.cpp): edited images replace a guest texture and
 # RECOMP_TEXTURE_DUMP writes dumps, in the same names DOA2U-XBERecomp uses.
-add_library(recomp_texture_pack STATIC texture_pack.cpp playstation_buttons.cpp)
+add_library(recomp_texture_pack STATIC texture_pack.cpp texture_pack_codec.cpp playstation_buttons.cpp)
 target_include_directories(recomp_texture_pack PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_texture_pack)
 if(WIN32)

@@ -12,14 +12,15 @@
    SDL_GPU presenter through SPIR-V (d3d_shader_compiler.h). */
 
 /* Split into four constant buffers so 2D/unlit draws only upload the small
-   core block (656 B) and shader stages bind only what they read:
-     b0 Transform         (164 floats,  656 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter
+   core block (672 B) and shader stages bind only what they read:
+     b0 Transform         (168 floats,  672 B): WVP/blend, draw/blend/tex/filter/bump/fog/clamp/jitter/material
      b1 ProgramConstants  (768 floats, 3072 B): vertex program vc[192] (VS only)
      b2 LightingConstants (336 floats, 1344 B): normal/world matrices, 8 lights and the eye
                                                 position (VS; PS if per-pixel)
      b3 ExtraTransform    (232 floats,  928 B): reflection & projected matrices (VS/PS only when used) */
-constexpr uint32_t kRecompD3dDrawCoreFloats = 164u;
+constexpr uint32_t kRecompD3dDrawCoreFloats = 168u;
 constexpr uint32_t kRecompD3dDrawStyleOffset = 108u;
+constexpr uint32_t kRecompD3dDrawMaterialOffset = 164u;
 /* Core floats before this (wvp[4]) are read by vertex code only; every float a
    fragment shader can read is at or after it (d3d_draw_shader_test checks). */
 constexpr uint32_t kRecompD3dDrawFragmentCoreOffset = 64u;

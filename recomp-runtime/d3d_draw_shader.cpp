@@ -33,6 +33,8 @@ Viewport hostViewport(const RecompD3dDrawTargetState &target)
    Vertex color comes from the stream or the admitted fixed-function lighting
    path. Unsupported lighting configurations retain the earlier texture/normal
    fallback. Texture alpha remains independent of lit diffuse RGB. */
+constexpr char kDrawProjectTexcoord[] = "    if (filter_texel.z > 2.5f) input.texcoord /= input.projected_q;\n";
+
 constexpr char kDrawShaderPrologue[] =
     "cbuffer Transform : register(b0) {\n"
     "    row_major float4x4 wvp[4];\n"
@@ -57,6 +59,7 @@ constexpr char kDrawShaderPrologue[] =
     "    float4 table_fog_color;\n"
     "    float4 uv_clamp;\n"
     "    float4 taa_jitter;\n"
+    "    float4 material_flags;\n"
     "}\n"
     "cbuffer ProgramConstants : register(b1) {\n"
     "    float4 vc[192];\n"
@@ -94,6 +97,9 @@ constexpr char kDrawShaderPrologue[] =
     "SamplerState mask_sampler : register(s1);\n"
     "Texture2D bump_map : register(t2);\n"
     "SamplerState bump_sampler : register(s2);\n"
+    "Texture2D pack_normal : register(t4);\n"
+    "Texture2D pack_material : register(t5);\n"
+    "Texture2D pack_emissive : register(t6);\n"
     /* A 2D draw samples only inside its own piece of the texture sheet. */
     "float2 clamp_uv(float2 uv) { return uv_clamp.z >= uv_clamp.x ? clamp(uv, uv_clamp.xy, uv_clamp.zw) : uv; }\n";
 
@@ -186,6 +192,7 @@ int buildDrawShaderSource(
         "float4 ps_main(VSOut input) : SV_TARGET {\n"
         /* Projective texgen divides after interpolation, as NV2A does. */
         "%s"
+        "    float2 emissive_uv = clamp_uv(input.texcoord * texture_flags.xy);\n"
         "    float4 shaded = input.color;\n"
         "    if (reflection_flags.x > 0.5f) {\n"
         "        float4 diffuse = %s;\n"
@@ -237,6 +244,10 @@ int buildDrawShaderSource(
         "%s"
         /* Fixed function adds specular after the texture stages, textured or not. */
         "%s"
+        /* Optional texture pack emissive sidecar (t6) adds glow after lighting. */
+        "    if (material_flags.z > 0.5f) {\n"
+        "        shaded.rgb = saturate(shaded.rgb + pack_emissive.Sample(guest_sampler, emissive_uv).rgb);\n"
+        "    }\n"
         /* A stage-1 mask; z 2 adds its ALPHAKILL, z 3 only kills, and z 4
            multiplies at transformed UV0. */
         "    if (reflection_flags.z > 0.5f) {\n"
@@ -398,7 +409,7 @@ int buildDrawShaderSource(
                       "    }\n"))
             : "",
         has_table_fog ? "    output.table_fog = output.position.w * table_fog.w + table_fog_color.w;\n" : "",
-        has_texgen ? "    if (filter_texel.z > 2.5f) input.texcoord /= input.projected_q;\n" : "",
+        has_texgen ? kDrawProjectTexcoord : "",
         has_diffuse ? "input.color" : "reflection_diffuse",
         alpha_discard ? "        if (filter_flags.w > 0.5f && base.a == 0.0f) discard;\n" : "",
         has_refl ? "input.reflection_coord" : "float2(0, 0)",
@@ -535,23 +546,27 @@ constexpr char kDrawLightFunctions[] =
     "float3 rl_to_lin(float3 c) { float3 m = max(c, 0.0f); return m * m; }\n"
     "float3 rl_to_srgb(float3 c) { return sqrt(max(c, 0.0f)); }\n"
     "float3 rl_filmic(float3 x) { return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f)); }\n"
-    "void realistic_lights(float3 n_in, float3 world_pos, out float3 rgb, out float3 spec) {\n"
+    "void realistic_lights(float3 n_in, float3 world_pos, float3 mat_p, out float3 rgb, out float3 spec) {\n"
     "        float n_len = length(n_in);\n"
     "        float3 n = n_len > 1e-6f ? n_in / n_len : float3(0, 1, 0);\n"
     "        float3 v = light_eye_pos.w > 0.5f ? light_eye_pos.xyz - world_pos : light_view.xyz;\n"
     "        float v2 = dot(v, v);\n"
     "        v = v2 > 1e-8f ? v * rsqrt(v2) : float3(0, 0, 1);\n"
     "        float ndv = saturate(dot(n, v));\n"
+    "        float mat_ao = mat_p.x;\n"
+    "        float metallic = mat_p.z;\n"
     "        float3 hemi = lerp(float3(0.94f, 0.90f, 0.86f), float3(0.96f, 0.99f, 1.05f), n.y * 0.5f + 0.5f);\n"
-    "        float3 amb_lin = rl_to_lin(directional_base.rgb) * hemi;\n"
+    "        float3 amb_lin = rl_to_lin(directional_base.rgb) * hemi * mat_ao;\n"
     "        float3 mat_lin = rl_to_lin(directional_material.rgb);\n"
     "        float3 diff_lin = amb_lin;\n"
     "        float3 spec_lin = 0.0f;\n"
     "        uint count = (uint)directional_flags.z;\n"
     "        bool want_spec = light_view.w > 0.0f;\n"
-    "        float rough = want_spec ? clamp(sqrt(2.0f / (light_view.w + 2.0f)), 0.12f, 0.92f) : 0.65f;\n"
+    "        float rough = mat_p.y >= 0.0f ? mat_p.y\n"
+    "            : (want_spec ? clamp(sqrt(2.0f / (light_view.w + 2.0f)), 0.12f, 0.92f) : 0.65f);\n"
     "        float a = rough * rough;\n"
     "        float a2 = a * a;\n"
+    "        float F0 = lerp(0.04f, 0.85f, metallic);\n"
     "        float fresnel_rim = pow(1.0f - ndv, 4.0f);\n"
     "        for (uint i = 0; i < count; ++i) {\n"
     "            float3 l = directional_directions[i].xyz;\n"
@@ -568,7 +583,7 @@ constexpr char kDrawLightFunctions[] =
     "            float wrap_ndl = saturate((raw_ndl + 0.12f) / 1.12f);\n"
     "            float ndl = saturate(raw_ndl);\n"
     "            float3 lc = rl_to_lin(directional_colors[i].rgb);\n"
-    "            diff_lin += (mat_lin * lc * wrap_ndl + rl_to_lin(light_ambient[i].rgb)) * atten;\n"
+    "            diff_lin += (mat_lin * (1.0f - metallic * 0.75f) * lc * wrap_ndl + rl_to_lin(light_ambient[i].rgb) * mat_ao) * atten;\n"
     "            if (ndl > 0.0f) {\n"
     "                float3 h = l + v;\n"
     "                float h2 = dot(h, h);\n"
@@ -579,14 +594,15 @@ constexpr char kDrawLightFunctions[] =
     "                float k = (rough + 1.0f); k = (k * k) * 0.125f;\n"
     "                float g_v = ndv / (ndv * (1.0f - k) + k + 1e-4f);\n"
     "                float g_l = ndl / (ndl * (1.0f - k) + k + 1e-4f);\n"
-    "                float F = 0.04f + 0.96f * pow(1.0f - vdh, 5.0f);\n"
+    "                float F = F0 + (1.0f - F0) * pow(1.0f - vdh, 5.0f);\n"
     "                float brdf = (ggx_d * g_v * g_l * F) / max(4.0f * ndv * ndl, 0.05f);\n"
     "                float3 sc = want_spec && any(light_specular[i].rgb > 0.0f)\n"
-    "                    ? rl_to_lin(light_specular[i].rgb) : lc * 0.14f;\n"
+    "                    ? rl_to_lin(light_specular[i].rgb)\n"
+    "                    : lerp(lc * (mat_p.y >= 0.0f ? 0.28f : 0.14f), mat_lin * lc, metallic);\n"
     "                spec_lin += atten * sc * min(brdf * ndl * 1.35f, 1.5f);\n"
     "            }\n"
     "        }\n"
-    "        spec_lin += amb_lin * fresnel_rim * 0.08f;\n"
+    "        spec_lin += amb_lin * fresnel_rim * lerp(0.08f, 0.22f, metallic);\n"
     "        float3 mapped_diff = lerp(saturate(diff_lin), rl_filmic(diff_lin * 1.12f), 0.35f);\n"
     "        float3 mapped_spec = rl_filmic(spec_lin);\n"
     "        rgb = rl_to_srgb(mapped_diff);\n"
@@ -596,8 +612,36 @@ constexpr char kDrawLightFunctions[] =
 constexpr char kDrawPixelRelight[] =
     "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
     "        float3 p_n = normalize(input.pixel_normal.xyz);\n"
+    "        float2 p_uv = clamp_uv(input.texcoord * texture_flags.xy);\n"
+    "        if (material_flags.x > 0.5f) {\n"
+    "            float3 dp1 = ddx(input.pixel_world);\n"
+    "            float3 dp2 = ddy(input.pixel_world);\n"
+    "            float2 duv1 = ddx(p_uv);\n"
+    "            float2 duv2 = ddy(p_uv);\n"
+    "            float3 dp2p = cross(dp2, p_n);\n"
+    "            float3 dp1p = cross(p_n, dp1);\n"
+    "            float3 t_v = dp2p * duv1.x + dp1p * duv2.x;\n"
+    "            float3 b_v = dp2p * duv1.y + dp1p * duv2.y;\n"
+    "            float im = max(dot(t_v, t_v), dot(b_v, b_v));\n"
+    // Judge the coordinate step alone: near surfaces span little world per pixel, while a constant
+    // coordinate still differs by its rounding, which would give every pixel quad a random normal.
+    "            if (im > 1e-30f && max(dot(duv1, duv1), dot(duv2, duv2)) > 1e-12f) {\n"
+    "                im = rsqrt(im);\n"
+    "                float2 nxy = (pack_normal.Sample(guest_sampler, p_uv).rg * 2.0f - 1.0f) * material_flags.w;\n"
+    "                float nz = sqrt(saturate(1.0f - dot(nxy, nxy)));\n"
+    "                float3 pn = t_v * (nxy.x * im) + b_v * (nxy.y * im) + p_n * nz;\n"
+    "                float pn2 = dot(pn, pn);\n"
+    "                if (pn2 > 1e-8f) p_n = pn * rsqrt(pn2);\n"
+    "            }\n"
+    "        }\n"
+    "        float3 p_mat = float3(1.0f, -1.0f, 0.0f);\n"
+    "        if (material_flags.y > 0.5f) {\n"
+    "            float3 ms = pack_material.Sample(guest_sampler, p_uv).rgb;\n"
+    "            if (material_flags.y > 1.5f) p_mat = float3(ms.r, clamp(ms.g, 0.06f, 0.98f), saturate(ms.b));\n"
+    "            else p_mat = float3(1.0f, clamp(ms.r, 0.06f, 0.98f), 0.0f);\n"
+    "        }\n"
     "        float3 rgb, spec;\n"
-    "        realistic_lights(p_n * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
+    "        realistic_lights(p_n * input.pixel_normal.w, input.pixel_world, p_mat, rgb, spec);\n"
     "        input.color.rgb = saturate(rgb);\n"
     "        input.lit_specular = saturate(spec);\n"
     "    }\n";
@@ -691,7 +735,10 @@ bool recomp_d3d_draw_shader_source(
             const std::string pixel = "float4 ps_main(VSOut input) : SV_TARGET {";
             const auto ps = compiled_source.find(pixel);
             if (ps == std::string::npos) return false;
-            compiled_source.insert(ps + pixel.size(), kDrawPixelRelight);
+            // The pack's maps sample the projected coordinate, as the texture itself does.
+            const auto project = compiled_source.find(kDrawProjectTexcoord, ps);
+            compiled_source.insert(project == std::string::npos ? ps + pixel.size()
+                : project + sizeof kDrawProjectTexcoord - 1u, kDrawPixelRelight);
         }
     }
     if (pipeline.program_count != 0u) {
@@ -727,8 +774,9 @@ bool recomp_d3d_draw_shader_source(
         compiled_source.insert(branch + shaded.size(),
             "    if (bump_fog.w > 1.5f) {\n"
             "        float2 n = bump_map.Sample(bump_sampler, input.texcoord).rg;\n"
-            "        float4 t1 = guest_texture.Sample(guest_sampler, (input.reflection_coord +\n"
-            "            float2(dot(bump_matrix[0].xz, n), dot(bump_matrix[0].yw, n))) * texture_flags.xy);\n"
+            "        emissive_uv = (input.reflection_coord +\n"
+            "            float2(dot(bump_matrix[0].xz, n), dot(bump_matrix[0].yw, n))) * texture_flags.xy;\n"
+            "        float4 t1 = guest_texture.Sample(guest_sampler, emissive_uv);\n"
             "        float4 t3 = alpha_mask.Sample(mask_sampler, input.program_t23.zw +\n"
             "            float2(dot(bump_matrix[1].xz, n), dot(bump_matrix[1].yw, n)));\n"
             "        float4 v0 = saturate(input.color), v1 = saturate(input.program_d1);\n"
@@ -740,8 +788,9 @@ bool recomp_d3d_draw_shader_source(
             "        shaded = float4(lerp(fog_color.rgb, saturate(r0), f), t3.a * v0.a);\n"
             "    } else if (bump_fog.w > 0.5f) {\n"
             "        float2 n = bump_map.Sample(bump_sampler, input.texcoord).rg;\n"
-            "        float4 t2 = guest_texture.Sample(guest_sampler, (input.program_t23.xy +\n"
-            "            float2(dot(bump_matrix[0].xz, n), dot(bump_matrix[0].yw, n))) * texture_flags.xy);\n"
+            "        emissive_uv = (input.program_t23.xy +\n"
+            "            float2(dot(bump_matrix[0].xz, n), dot(bump_matrix[0].yw, n))) * texture_flags.xy;\n"
+            "        float4 t2 = guest_texture.Sample(guest_sampler, emissive_uv);\n"
             "        float4 t3 = alpha_mask.Sample(mask_sampler, input.program_t23.zw +\n"
             "            float2(dot(bump_matrix[1].xz, n), dot(bump_matrix[1].yw, n)));\n"
             "        float k = t3.a * t3.a; k *= k;\n"

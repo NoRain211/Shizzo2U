@@ -404,7 +404,7 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
         const float *fragment_core = nullptr;  // the core block the fragment stage last received
         uint32_t lighting_vs = UINT32_MAX, lighting_ps = UINT32_MAX;
         uint32_t extra_vs = UINT32_MAX, extra_ps = UINT32_MAX;
-        SDL_GPUTextureSamplerBinding bound[4]{};
+        SDL_GPUTextureSamplerBinding bound[7]{};
         SDL_FColor constants{-1.0f, -1.0f, -1.0f, -1.0f};
         float sampler_bias[4] = {NAN, NAN, NAN, NAN};
         const bool push_bias = presenter->shader_target == RecompShaderTarget::Msl;
@@ -488,12 +488,12 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 }
             }
             bool rebind = false;
-            for (unsigned slot = 0u; slot < 4u; ++slot) {
+            for (unsigned slot = 0u; slot < 7u; ++slot) {
                 rebind |= bound[slot].texture != draw.textures[slot] || bound[slot].sampler != draw.samplers[slot];
                 bound[slot] = {draw.textures[slot], draw.samplers[slot]};
             }
             if (rebind) {
-                SDL_BindGPUFragmentSamplers(render, 0u, bound, 4u);
+                SDL_BindGPUFragmentSamplers(render, 0u, bound, 7u);
                 ++counts[kSamplerBinds];
             }
             if (push_bias &&

@@ -214,6 +214,8 @@ void keepGuestFrame(RecompD3dPresenter *presenter)
 void discardFrame(RecompD3dPresenter *presenter)
 {
     keepGuestFrame(presenter);
+    recomp_texture_pack_end_frame();
+    presenter->pack_frame_started = false;
     presenter->motion_scene = presenter->motion_done = false;
     presenter->motion_camera = {};
     presenter->fingerprint_memo.clear();
