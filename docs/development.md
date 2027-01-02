@@ -173,9 +173,9 @@ leaves out the DOA1 and DOA1U imports. It stays off while logged on to DOA ONLIN
 To package a release ZIP from a clean checkout:
 
 ```powershell
-python tools/package_test.py 0.8.3
-python tools/package_test.py 0.8.3 --platform macos
-python tools/package_test.py 0.8.3 --platform linux
+python tools/package_test.py 0.9.0
+python tools/package_test.py 0.9.0 --platform macos
+python tools/package_test.py 0.9.0 --platform linux
 ```
 
 It zips the files of committed HEAD that building and playing on that platform

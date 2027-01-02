@@ -955,7 +955,7 @@ applies outside fights.
 
 ## Status and known issues
 
-Current release: **0.8.3**. Story, Watch, Sparring, every stage, every ending
+Current release: **0.9.0**. Story, Watch, Sparring, every stage, every ending
 and rollback online matches run in development testing, while several newer
 features and edge cases are verified in unit/presenter tests or disassembly and
 have not yet been exercised in full live playthroughs. Unhandled GPU draws stop
