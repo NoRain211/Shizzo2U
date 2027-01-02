@@ -22,6 +22,7 @@ uint8_t *b(uint32_t address);
 uint32_t *u(uint32_t address);
 uint32_t call(uint32_t address, unsigned count, uint32_t a, uint32_t c, uint32_t d);
 void expect(const char *name, bool ok);
+extern uint32_t rand_seq;
 
 enum {
     PROFILE_NAME = 0x8019f8, RANKS = 0x8a5730, RESULT = 0x8a5748,
@@ -102,6 +103,18 @@ void test_unlocks(const char *folder)
     expect("online opens all her stock costumes", stock() == 5u);
     recomp_christie_unlocks_set_online(false);
     expect("an online clear earns nothing", is_open(2, 0) && *u(NOTICE_COUNT) == 0u);
+
+    /* Tag Battle's random pairs: the second draw, 4, is a locked costume, and the player wears 0. */
+    *b(BATTLE_MODE) = 7;
+    *b(SIDE_SETUP) = *b(OPPONENT_LIST_PENDING) = *b(TAG_RANDOM_PAIRS) = 1;
+    *b(OPPONENT_INDEX) = *b(TAG_COSTUMES) = 0;
+    rand_seq = 3u;
+    recomp_christie_select_opponent();
+    uint8_t cpu_costume = 0xffu;
+    expect("a random pair wears only what is open",
+        recomp_christie_tag_costume(CHRISTIE, &cpu_costume) && cpu_costume == 1u);
+    *b(BATTLE_MODE) = 4;
+    *b(SIDE_SETUP) = *b(TAG_RANDOM_PAIRS) = 0;
 
     for (unsigned i = 0u; i < 8u; ++i) {
         clear();

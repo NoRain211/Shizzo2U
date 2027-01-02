@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "christie_internal.h"
+#include "christie_unlocks.h"
 
 extern void sub_000140D0(void);
 extern void sub_000149A0(void);
@@ -411,12 +412,13 @@ static void tag_ladder_select(bool mode7)
     const uint32_t slot = kernel_call_lifted(sub_003352A4, NULL, 0u) % pool;
     if (slot >= 10u) return;
     *recomp_memory(TEAM_PAIRS + slot, 1u) = CHRISTIE;
+    const uint32_t open = christie_unlocks_stock_open(christie.costumes); /* as the game rolls the others */
     uint8_t first = 0u;
-    if (mode7 && random_pairs && christie.costumes > 1u)
-        first = (uint8_t)(kernel_call_lifted(sub_003352A4, NULL, 0u) % christie.costumes);
+    if (mode7 && random_pairs && open > 1u)
+        first = (uint8_t)(kernel_call_lifted(sub_003352A4, NULL, 0u) % open);
     christie.tag_costume = first;
-    for (uint32_t step = 0u; step < christie.costumes; ++step) {
-        const uint8_t candidate = (uint8_t)((first + step) % christie.costumes);
+    for (uint32_t step = 0u; step < open; ++step) {
+        const uint8_t candidate = (uint8_t)((first + step) % open);
         bool clash = false;
         for (uint32_t i = 0u; i < 2u; ++i)
             if (*recomp_memory(human_team + i, 1u) == CHRISTIE &&
