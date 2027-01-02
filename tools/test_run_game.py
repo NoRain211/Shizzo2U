@@ -209,7 +209,7 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                 self.assertEqual(choices["classicStageSelect"], last)
                 self.assertEqual((choices["swimsuits"], choices["swimsuit_start_favorite"]), (last, last))
                 self.assertEqual((choices["addedCostumes"], choices["christie"]), (last, last))
-                self.assertEqual(choices["earnAddedCostumes"], last)
+                self.assertIs(choices["earnAddedCostumes"], last)
                 self.assertEqual(choices["cpuDoa1Costumes"], not last)
                 if last:
                     self.assertEqual(saved.pop("widescreen"), "32:9")  # the last Screen choice
