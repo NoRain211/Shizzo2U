@@ -970,12 +970,14 @@ static int test_doax2_breast_morphs_bounce_independently_and_match_cloth(void)
     const float drop_l = skin_out[17] - (0.08f + 0.06f);
     const float cloth_drop = cloth_out[1] - (0.08f + 0.06f);
     const float pin_drop = pose.cloth->layers[0].pins[0].local[1] - 0.08f;
-    const float cord_root_drop = chain_out[1] - (0.08f + 0.06f);
-    const float cord_mid_drop = chain_out[9] - (0.08f + 0.06f);
+    const float *cb = pose.chain[0].bone, *sr = chains[0].shape.root;
+    const float cord_root_y = sr[0] * cb[1] + sr[1] * cb[5] + sr[2] * cb[9] + cb[13];
+    const float cord_root_drop = cord_root_y - (0.08f + 0.06f);
+    const float cord_end_drop = chain_out[9] - (0.08f + 0.06f);
     CHECK(drop_r < -0.005f && fabsf(drop_r - drop_l) < 1e-5f);
     CHECK(fabsf(cloth_drop - drop_r) < 1e-3f);
     CHECK(fabsf(pin_drop - drop_l) < 1e-3f);
-    CHECK(cord_root_drop < -0.005f && cord_mid_drop < -0.005f);
+    CHECK(fabsf(cord_root_drop - drop_r) < 1e-3f && fabsf(cord_end_drop - drop_l) < 1e-3f);
 
     /* Reset, then yaw chest around Y: left (+X) and right (-X) move in opposite Z directions. */
     recomp_costume_pose_reset(&pose);

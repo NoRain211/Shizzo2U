@@ -595,6 +595,12 @@ static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
     }
     if (need_follow_delta) p->follow_delta_dirty = true;
     const float *chest_bind = breast_weights && p->breast_morph_count ? part_chest_bind(p) : NULL;
+    float fallback_bind_x = 0.0f;
+    if (breast_weights && p->breast_morph_count && !chest_bind && p->world_count) {
+        float rest[RECOMP_COSTUME_DOAX_BONES][3];
+        recomp_costume_rest_bones(a, rest);
+        fallback_bind_x = p->offsets[0][12] + rest[p->bones[0]][0] - rest[0][0];
+    }
     uint32_t fi = 0u, bi = 0u;
     for (uint32_t v = 0; v < p->vertex_count; ++v) {
         const uint8_t *src = p->vertices + (size_t)v * p->stride;
@@ -604,7 +610,9 @@ static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
             /* Normals stay at rest, matching DOAX2's position-only morph streams and DOAXBV soft parts. */
             const float cx = chest_bind
                 ? pos[0] * chest_bind[0] + pos[1] * chest_bind[4] + pos[2] * chest_bind[8] + chest_bind[12]
-                : pos[0];
+                : (p->world_count
+                    ? pos[0] * p->offsets[0][0] + pos[1] * p->offsets[0][4] + pos[2] * p->offsets[0][8] + fallback_bind_x
+                    : pos[0]);
             float md[3];
             eval_breast_morph(p->breast_morph[bi].delta, cx, breast_weights, md);
             for (unsigned c = 0u; c < 3u; ++c) pos[c] += md[c];
@@ -838,9 +846,13 @@ static bool match_chest_morphs(RecompCostumeAsset *a)
             }
         }
     }
-    bool ok = true;
+    /* Stage all cloth morph buffers and pin bindings so OOM retries never double-blend. */
+    RecompCostumeBreastMorph **staged = a->part_count ? calloc(a->part_count, sizeof *staged) : NULL;
+    uint32_t *staged_count = a->part_count ? calloc(a->part_count, sizeof *staged_count) : NULL;
+    bool *staged_same = a->part_count ? calloc(a->part_count, sizeof *staged_same) : NULL;
+    bool ok = !a->part_count || (staged && staged_count && staged_same);
     for (uint32_t i = 0; i < a->part_count && ok; ++i) {
-        RecompCostumePart *p = &a->parts[i];
+        const RecompCostumePart *p = &a->parts[i];
         const float *bind = part_chest_bind(p);
         if (!(p->flags & 16u) || !bind || !p->vertex_count) continue;
         RecompCostumeBreastMorph *rebuilt = malloc((size_t)p->vertex_count * sizeof *rebuilt);
@@ -881,53 +893,28 @@ static bool match_chest_morphs(RecompCostumeAsset *a)
                 ++kept;
             }
         }
-        if (kept == p->breast_morph_count && same_indices) {
-            if (kept) memcpy(p->breast_morph, rebuilt, (size_t)kept * sizeof *rebuilt);
-            free(rebuilt);
-        } else if (kept) {
-            RecompCostumeBreastMorph *shrunk = realloc(rebuilt, (size_t)kept * sizeof *rebuilt);
-            free(p->breast_morph);
-            p->breast_morph = shrunk ? shrunk : rebuilt;
-            p->breast_morph_count = kept;
+        if (kept) {
+            RecompCostumeBreastMorph *shrunk = (kept == p->breast_morph_count && same_indices)
+                ? rebuilt : realloc(rebuilt, (size_t)kept * sizeof *rebuilt);
+            staged[i] = shrunk ? shrunk : rebuilt;
+            staged_count[i] = kept;
+            staged_same[i] = (kept == p->breast_morph_count && same_indices);
         } else {
             free(rebuilt);
         }
     }
-    for (uint32_t i = 0; i < a->chain_count && ok; ++i) {
-        RecompCostumeAssetChain *ch = &a->chains[i];
-        ch->chest_morph = false;
-        ch->rope_chest_morph = false;
-        if (ch->shape.bone == 0u) {
-            float peak = 0.0f;
-            if (sample_chest_morph(skin, count, ch->shape.root, 0.025f, ch->chest_morph_delta, &peak) < INFINITY &&
-                peak > 1e-4f) {
-                ch->chest_morph = true;
-                ch->chest_morph_x = ch->shape.root[0];
-            }
-        }
-        if (ch->tied && ch->rope.bone == 0u) {
-            float peak = 0.0f;
-            if (sample_chest_morph(skin, count, ch->rope.end, 0.025f, ch->rope_chest_morph_delta, &peak) < INFINITY &&
-                peak > 1e-4f) {
-                ch->rope_chest_morph = true;
-                ch->rope_chest_morph_x = ch->rope.end[0];
-            }
-        }
-    }
+    RecompCostumeClothPinMorph *pin_list = NULL;
+    uint32_t pin_count = 0u;
     if (ok && a->cloth) {
         uint32_t pin_cap = 0u;
         for (uint32_t li = 0u; li < a->cloth->layer_count; ++li)
             for (uint32_t pi = 0u; pi < a->cloth->layers[li].pin_count; ++pi)
                 if (a->cloth->layers[li].pins[pi].bone == 0u) ++pin_cap;
-        free(a->cloth_pin_morph);
-        a->cloth_pin_morph = NULL;
-        a->cloth_pin_morph_count = 0u;
         if (pin_cap) {
-            RecompCostumeClothPinMorph *list = malloc((size_t)pin_cap * sizeof *list);
-            if (!list) {
+            pin_list = malloc((size_t)pin_cap * sizeof *pin_list);
+            if (!pin_list) {
                 ok = false;
             } else {
-                uint32_t n = 0u;
                 for (uint32_t li = 0u; li < a->cloth->layer_count; ++li) {
                     const McLayer *l = &a->cloth->layers[li];
                     for (uint32_t pi = 0u; pi < l->pin_count; ++pi) {
@@ -935,24 +922,69 @@ static bool match_chest_morphs(RecompCostumeAsset *a)
                         float delta[6][3], peak = 0.0f;
                         if (sample_chest_morph(skin, count, l->pins[pi].local, 0.025f, delta, &peak) < INFINITY &&
                             peak > 1e-4f) {
-                            list[n].layer = li;
-                            list[n].pin = pi;
-                            memcpy(list[n].rest_local, l->pins[pi].local, sizeof list[n].rest_local);
-                            memcpy(list[n].delta, delta, sizeof list[n].delta);
-                            ++n;
+                            pin_list[pin_count].layer = li;
+                            pin_list[pin_count].pin = pi;
+                            memcpy(pin_list[pin_count].rest_local, l->pins[pi].local, sizeof pin_list[pin_count].rest_local);
+                            memcpy(pin_list[pin_count].delta, delta, sizeof pin_list[pin_count].delta);
+                            ++pin_count;
                         }
                     }
                 }
-                if (n) {
-                    RecompCostumeClothPinMorph *shrunk = realloc(list, (size_t)n * sizeof *list);
-                    a->cloth_pin_morph = shrunk ? shrunk : list;
-                    a->cloth_pin_morph_count = n;
+                if (pin_count) {
+                    RecompCostumeClothPinMorph *shrunk = realloc(pin_list, (size_t)pin_count * sizeof *pin_list);
+                    if (shrunk) pin_list = shrunk;
                 } else {
-                    free(list);
+                    free(pin_list);
+                    pin_list = NULL;
                 }
             }
         }
     }
+    if (ok) {
+        for (uint32_t i = 0; i < a->part_count; ++i) {
+            if (!staged[i]) continue;
+            RecompCostumePart *p = &a->parts[i];
+            if (staged_same[i]) {
+                memcpy(p->breast_morph, staged[i], (size_t)staged_count[i] * sizeof *staged[i]);
+                free(staged[i]);
+            } else {
+                free(p->breast_morph);
+                p->breast_morph = staged[i];
+                p->breast_morph_count = staged_count[i];
+            }
+            staged[i] = NULL;
+        }
+        for (uint32_t i = 0; i < a->chain_count; ++i) {
+            RecompCostumeAssetChain *ch = &a->chains[i];
+            ch->chest_morph = false;
+            ch->rope_chest_morph = false;
+            if (ch->shape.bone == 0u) {
+                float peak = 0.0f;
+                if (sample_chest_morph(skin, count, ch->shape.root, 0.025f, ch->chest_morph_delta, &peak) < INFINITY &&
+                    peak > 1e-4f) {
+                    ch->chest_morph = true;
+                    ch->chest_morph_x = ch->shape.root[0];
+                }
+            }
+            if (ch->tied && ch->rope.bone == 0u) {
+                float peak = 0.0f;
+                if (sample_chest_morph(skin, count, ch->rope.end, 0.025f, ch->rope_chest_morph_delta, &peak) < INFINITY &&
+                    peak > 1e-4f) {
+                    ch->rope_chest_morph = true;
+                    ch->rope_chest_morph_x = ch->rope.end[0];
+                }
+            }
+        }
+        free(a->cloth_pin_morph);
+        a->cloth_pin_morph = pin_list;
+        a->cloth_pin_morph_count = pin_count;
+    } else {
+        for (uint32_t i = 0; staged && i < a->part_count; ++i) free(staged[i]);
+        free(pin_list);
+    }
+    free(staged);
+    free(staged_count);
+    free(staged_same);
     free(skin);
     return ok;
 }
@@ -976,9 +1008,7 @@ static bool step_breast_morph(RecompCostumeFighterPose *pose, const RecompCostum
 
     bool reset = cut || pose->breast_present == 0u || present <= pose->breast_present ||
         present - pose->breast_present > 4u;
-    if (!reset && pose->breast_present + 1u != present) {
-        pose->breast_history_count = 0u;
-    } else if (!reset && pose->breast_history_count >= 1u) {
+    if (!reset && pose->breast_history_count >= 1u) {
         for (unsigned side = 0u; side < 2u && !reset; ++side) {
             float jump = 0.0f;
             for (unsigned c = 0u; c < 3u; ++c) {
@@ -988,6 +1018,8 @@ static bool step_breast_morph(RecompCostumeFighterPose *pose, const RecompCostum
             if (jump > 0.25f * 0.25f) reset = true;
         }
     }
+    if (!reset && pose->breast_present + 1u != present)
+        pose->breast_history_count = 0u;
 
     float inv_row[3];
     for (unsigned c = 0u; c < 3u; ++c) {
@@ -2123,7 +2155,8 @@ void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAs
     memcpy(pose->bank, bank, sizeof pose->bank);
     recomp_costume_hand_shift(game_bones[5], bank[5], pose->hand_shift[0]);
     recomp_costume_hand_shift(game_bones[11], bank[11], pose->hand_shift[1]);
-    if (!a->chest_matched) a->chest_matched = match_chest_softness(a) && match_chest_morphs(a);
+    if (!a->chest_matched) a->chest_matched = match_chest_softness(a);
+    if (!a->chest_morph_matched) a->chest_morph_matched = match_chest_morphs(a);
     if (!a->body_bound && (a->skirt_count || a->cloth)) bind_body(a);
     step_soft(pose, a, bank, present);
     float breast_w[2][3] = {{0}};
