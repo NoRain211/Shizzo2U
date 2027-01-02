@@ -53,6 +53,8 @@ class ReleaseSelectionTest(unittest.TestCase):
     def test_each_platform_ships_its_own_backends(self):
         self.assertTrue(shipped("recomp-runtime/d3d_presenter_d3d11.cpp", "windows"))
         self.assertFalse(shipped("recomp-runtime/d3d_presenter_d3d11.cpp", "linux"))
+        self.assertFalse(shipped("recomp-runtime/d3d_screenshot_d3d11.h", "linux"))
+        self.assertFalse(shipped("recomp-runtime/d3d_presenter_window_test.cpp", "macos"))
         self.assertFalse(shipped("recomp-runtime/overlay_d3d11.cpp", "macos"))
         # Windows builds the SDL_GPU presenter as its Vulkan renderer.
         for name in ("d3d_presenter_sdl_gpu.cpp", "d3d_presenter_inline.cpp", "d3d_shader_compiler.cpp",
