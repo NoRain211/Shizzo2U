@@ -1217,7 +1217,7 @@ RecompSuitPack *recomp_suit_pack_open(const char *path)
     k->file = fopen(path, "rb");
     uint8_t magic[4]; uint32_t head[5];
     bool ok = k->file && fread(magic, 1, 4, k->file) == 4 && memcmp(magic, "DXP1", 4) == 0 &&
-        fread(head, 4, 5, k->file) == 5 && head[0] >= 1u && head[0] <= 4u && head[1] <= 64u && head[2] <= 65536u &&
+        fread(head, 4, 5, k->file) == 5 && head[0] >= 1u && head[0] <= 5u && head[1] <= 64u && head[2] <= 65536u &&
         head[3] <= (1u << 24) && head[4] <= (1u << 24);
     if (ok) {
         k->girl_count = head[1]; k->suit_count = head[2]; k->chunk_count = head[3]; k->ref_count = head[4];

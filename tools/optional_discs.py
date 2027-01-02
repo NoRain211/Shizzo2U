@@ -233,7 +233,7 @@ def _has_doa3_costumes(root):
 DOAX2_PACK = "private/doax2-suits.pack"
 DOAX2_ACCESSORY_PACK = "private/doax2-accessories.pack"  # beside it, where the importer puts it
 # import_doax2_swimsuits.py's PACK_HEAD + 7-girl count: older 5-girl packs or a new layout import again.
-DOAX2_PACK_HEAD = struct.pack("<4s2I", b"DXP1", 4, 7)
+DOAX2_PACK_HEAD = struct.pack("<4s2I", b"DXP1", 5, 7)
 FAILED_DOAX2_SWIMSUITS = "private/doax2-swimsuits-failed.txt"
 DOA4_COSTUMES_RECEIPT = ".doa4-costumes.json"
 DOA4_COSTUMES_LAYOUT = 7

@@ -126,8 +126,11 @@ static OutBuf serialize_cloth(const RecompCostumeAsset *a, uint32_t part)
 static OutBuf serialize_dxc1(const RecompCostumeAsset *a, const OutBuf *cloth)
 {
     OutBuf b = {0};
+    bool has_breast = false;
+    for (uint32_t i = 0; i < a->part_count; ++i)
+        if (a->parts[i].breast_morph_count) has_breast = true;
     buf_put(&b, "DXC1", 4u);
-    buf_u32(&b, cloth ? 11u : 7u);
+    buf_u32(&b, has_breast ? 12u : (cloth ? 11u : 7u));
     buf_u32(&b, a->relative_count);
     buf_u32(&b, a->texture_count);
     buf_u32(&b, a->part_count);
@@ -153,7 +156,7 @@ static OutBuf serialize_dxc1(const RecompCostumeAsset *a, const OutBuf *cloth)
     for (uint32_t i = 0; i < a->part_count; ++i) {
         const RecompCostumePart *p = &a->parts[i];
         uint32_t h[8] = {p->stride, p->fvf, p->primitive, p->vertex_count, p->index_count,
-            (uint32_t)p->texture, p->flags & ~4u, p->world_count};
+            (uint32_t)p->texture, (p->flags & ~4u) | (p->breast_morph_count ? 32u : 0u), p->world_count};
         buf_put(&b, h, sizeof h);
         for (uint32_t w = 0; w < p->world_count; ++w) {
             buf_u32(&b, p->bones[w]);
@@ -163,6 +166,27 @@ static OutBuf serialize_dxc1(const RecompCostumeAsset *a, const OutBuf *cloth)
         buf_put(&b, p->material, sizeof p->material);
         uint32_t alpha[3] = {p->alpha_test ? 1u : 0u, p->alpha_func, p->alpha_ref};
         buf_put(&b, alpha, sizeof alpha);
+        if (has_breast && p->breast_morph_count) {
+            float scale = 0.0f;
+            for (uint32_t m = 0; m < p->breast_morph_count; ++m)
+                for (unsigned t = 0; t < 6u; ++t)
+                    for (unsigned c = 0; c < 3u; ++c)
+                        if (fabsf(p->breast_morph[m].delta[t][c]) > scale)
+                            scale = fabsf(p->breast_morph[m].delta[t][c]);
+            if (scale < 1e-6f) scale = 1e-4f;
+            buf_f32(&b, scale);
+            buf_u32(&b, p->breast_morph_count);
+            for (uint32_t m = 0; m < p->breast_morph_count; ++m) {
+                buf_u32(&b, p->breast_morph[m].vertex);
+                int16_t q[18];
+                for (unsigned t = 0; t < 6u; ++t)
+                    for (unsigned c = 0; c < 3u; ++c) {
+                        const float v = roundf(p->breast_morph[m].delta[t][c] * (32767.0f / scale));
+                        q[t * 3u + c] = (int16_t)(v < -32767.0f ? -32767.0f : (v > 32767.0f ? 32767.0f : v));
+                    }
+                buf_put(&b, q, sizeof q);
+            }
+        }
         buf_put(&b, p->vertices, (size_t)p->vertex_count * p->stride);
         buf_put(&b, p->indices, (size_t)p->index_count * 2u);
     }
@@ -181,6 +205,11 @@ static OutBuf serialize_dxc1(const RecompCostumeAsset *a, const OutBuf *cloth)
         buf_put(&b, cloth->p, cloth->n);
         buf_u32(&b, 1u); buf_u32(&b, 0u); /* the first chain is a rope */
         buf_put(&b, &a->chains[0].rope, sizeof a->chains[0].rope);
+    } else if (has_breast) {
+        buf_u32(&b, 0u); /* skirts */
+        buf_u32(&b, 0u); /* chains */
+        buf_u32(&b, 0u); /* cloth */
+        buf_u32(&b, 0u); /* ropes */
     }
     return b;
 }
@@ -695,43 +724,74 @@ int main(void)
         recomp_costume_asset_free(armB);
     }
 
-    /* 6. End-to-end version 2 (DOAX2) pack: exclusive suit refits onto another girl
-       through recomp_suit_pack_open() + recomp_costume_asset_load(..., disc=NULL). */
+    /* 6. End-to-end DOAX2 pack: exclusive suit refits onto another girl through
+       recomp_suit_pack_open() + recomp_costume_asset_load(..., disc=NULL), covering
+       both a legacy DXC1 v11 cloth+rope suit and a DXC1 v12 breast-morph suit. */
     {
         recomp_suit_refit_clear_cache();
         RecompCostumeAsset *girlB_suit = make_girl_asset(rxB, rzB, y0B, y1B, b0B, b23B, nB, 0.05f, true);
         OutBuf cloth = serialize_cloth(girlA, 2u);
+        OutBuf imgA_v11 = serialize_dxc1(girlA, &cloth);
+        girlA->parts[2].breast_morph_count = 1u;
+        girlA->parts[2].breast_morph = calloc(1u, sizeof *girlA->parts[2].breast_morph);
+        girlA->parts[2].breast_morph[0].vertex = 0u;
+        girlA->parts[2].breast_morph[0].delta[0][0] = 0.03f;  /* +X */
+        girlA->parts[2].breast_morph[0].delta[2][1] = 0.05f;  /* +Y */
+        girlB_suit->parts[0].breast_morph_count = 1u;
+        girlB_suit->parts[0].breast_morph = calloc(1u, sizeof *girlB_suit->parts[0].breast_morph);
+        girlB_suit->parts[0].breast_morph[0].vertex = 0u;
+        girlB_suit->parts[0].breast_morph[0].delta[2][1] = 0.04f;
         OutBuf imgA = serialize_dxc1(girlA, &cloth);
         OutBuf imgB = serialize_dxc1(girlB_suit, NULL);
         OutBuf pk = {0};
-        /* 2 girls (kasumi, tina), 2 raw suits: kasumi has 1000 (excl), tina has 1001 (excl). */
+        /* 2 girls (kasumi, tina), 3 raw suits: 1000 (v12 excl), 1001 (v12 excl), 1002 (v11 excl). */
         buf_put(&pk, "DXP1", 4u);
-        buf_u32(&pk, 2u); buf_u32(&pk, 2u); buf_u32(&pk, 2u); buf_u32(&pk, 2u); buf_u32(&pk, 2u);
+        buf_u32(&pk, 5u); buf_u32(&pk, 2u); buf_u32(&pk, 3u); buf_u32(&pk, 3u); buf_u32(&pk, 3u);
         char g0[16] = "kasumi", g1[16] = "tina";
         buf_put(&pk, g0, 16u); buf_f32(&pk, 6.75f); buf_f32(&pk, 1.75f);
         buf_put(&pk, g1, 16u); buf_f32(&pk, 7.5f);  buf_f32(&pk, 1.5f);
-        char s0[48] = "CS-A 1 Kasumi (DOAX2)", s1[48] = "CS-E 1 Tina (DOAX2)";
+        char s0[48] = "CS-A 1 Kasumi (DOAX2)", s1[48] = "CS-E 1 Tina (DOAX2)", s2[48] = "CS-B 1 Kasumi (v11)";
         buf_u32(&pk, 0u); buf_u32(&pk, 1000u); buf_put(&pk, s0, 48u); buf_u32(&pk, 0u); buf_u32(&pk, 1u);
+        buf_u32(&pk, 0u); buf_u32(&pk, 1002u); buf_put(&pk, s2, 48u); buf_u32(&pk, 2u); buf_u32(&pk, 1u);
         buf_u32(&pk, 1u); buf_u32(&pk, 1001u); buf_put(&pk, s1, 48u); buf_u32(&pk, 1u); buf_u32(&pk, 1u);
-        buf_u32(&pk, 0u); buf_u32(&pk, 1u);
+        buf_u32(&pk, 0u); buf_u32(&pk, 1u); buf_u32(&pk, 2u);
         buf_u32(&pk, 0u); buf_u32(&pk, (uint32_t)imgA.n);
         buf_u32(&pk, (uint32_t)imgA.n); buf_u32(&pk, (uint32_t)imgB.n);
+        buf_u32(&pk, (uint32_t)(imgA.n + imgB.n)); buf_u32(&pk, (uint32_t)imgA_v11.n);
         buf_put(&pk, imgA.p, imgA.n);
         buf_put(&pk, imgB.p, imgB.n);
+        buf_put(&pk, imgA_v11.p, imgA_v11.n);
         const char *pack_path = "suit_refit_test_v2.pack";
         FILE *f = fopen(pack_path, "wb");
         CHECK(f != NULL);
         if (f) { fwrite(pk.p, 1u, pk.n, f); fclose(f); }
         RecompSuitPack *pack = recomp_suit_pack_open(pack_path);
-        CHECK(pack != NULL && recomp_suit_pack_suit_count(pack) == 4u);
+        CHECK(pack != NULL && recomp_suit_pack_suit_count(pack) == 6u);
         if (pack) {
-            /* Index 2 is Tina wearing Kasumi's exclusive 1000 via refit, with disc == NULL. */
+            /* Legacy DXC1 v11 cloth+rope suit still loads natively (index 2 = Kasumi 1002). */
+            RecompCostumeAsset *v11_loaded = calloc(1, sizeof *v11_loaded);
+            CHECK(recomp_costume_asset_load(pack, 2u, 2u, NULL, v11_loaded));
+            CHECK(v11_loaded->cloth && v11_loaded->chain_count == 1u && v11_loaded->chains[0].tied);
+            recomp_costume_asset_free(v11_loaded);
+
+            /* Index 3 is Tina wearing Kasumi's exclusive v12 1000 via refit, with disc == NULL. */
             uint32_t bsrc = 0u, ssrc = 0u;
-            CHECK(recomp_suit_pack_suit(pack, 2u)->girl == 1u && recomp_suit_pack_suit(pack, 2u)->suit == 1000u);
-            CHECK(recomp_suit_pack_refit_sources(pack, 2u, &bsrc, &ssrc));
+            CHECK(recomp_suit_pack_suit(pack, 3u)->girl == 1u && recomp_suit_pack_suit(pack, 3u)->suit == 1000u);
+            CHECK(recomp_suit_pack_refit_sources(pack, 3u, &bsrc, &ssrc));
             RecompCostumeAsset *loaded = calloc(1, sizeof *loaded);
-            CHECK(recomp_costume_asset_load(pack, 2u, 1u, NULL, loaded));
+            CHECK(recomp_costume_asset_load(pack, 3u, 1u, NULL, loaded));
             CHECK(loaded->part_count == 4u && loaded->texture_count == 3u);
+            /* Refitted suit part retains breast morph and scales its X delta down from girlA to narrower girlB. */
+            {
+                const RecompCostumePart *mp = NULL;
+                for (uint32_t pi = 0; pi < loaded->part_count; ++pi)
+                    if ((loaded->parts[pi].flags & 16u) && loaded->parts[pi].breast_morph_count) mp = &loaded->parts[pi];
+                CHECK(mp != NULL && mp->breast_morph_count == 1u);
+                if (mp) {
+                    CHECK(mp->breast_morph[0].delta[0][0] > 0.01f && mp->breast_morph[0].delta[0][0] < 0.03f);
+                    CHECK(mp->breast_morph[0].delta[2][1] > 0.02f);
+                }
+            }
 
             /* Her cloth follows its refitted part: at rest on it, then hanging from the pinned vertex. */
             CHECK(loaded->cloth && loaded->cloth->layer_count == 1u && loaded->cloth->layers[0].write_count == 2u);
@@ -765,7 +825,7 @@ int main(void)
             recomp_suit_pack_close(pack);
         }
         remove(pack_path);
-        free(pk.p); free(imgA.p); free(imgB.p); free(cloth.p);
+        free(pk.p); free(imgA.p); free(imgA_v11.p); free(imgB.p); free(cloth.p);
         recomp_costume_asset_free(girlB_suit);
     }
 

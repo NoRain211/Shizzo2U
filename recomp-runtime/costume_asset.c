@@ -105,6 +105,33 @@ static bool load_parts(Image *f, RecompCostumeAsset *a, uint32_t version, uint32
             }
             if (!read_all(f, p->mask, (size_t)p->vertex_count * sizeof(float))) return false;
         }
+        if (version >= 12u && (p->flags & 32u)) {
+            float scale = 0.0f;
+            uint32_t morph_count = 0u;
+            if (!read_all(f, &scale, 4u) || !read_all(f, &morph_count, 4u) ||
+                !(scale > 0.0f && scale <= 1.0f) || morph_count > p->vertex_count ||
+                morph_count > (f->n - f->at) / 40u)
+                return false;
+            p->breast_morph_count = morph_count;
+            if (morph_count) {
+                p->breast_morph = malloc((size_t)morph_count * sizeof *p->breast_morph);
+                if (!p->breast_morph) return false;
+                const float inv = scale / 32767.0f;
+                uint32_t prev = 0u;
+                for (uint32_t m = 0u; m < morph_count; ++m) {
+                    uint32_t vtx = 0u;
+                    int16_t raw[18];
+                    if (!read_all(f, &vtx, 4u) || !read_all(f, raw, sizeof raw) ||
+                        vtx >= p->vertex_count || (m > 0u && vtx <= prev))
+                        return false;
+                    prev = vtx;
+                    p->breast_morph[m].vertex = vtx;
+                    for (unsigned t = 0u; t < 6u; ++t)
+                        for (unsigned c = 0u; c < 3u; ++c)
+                            p->breast_morph[m].delta[t][c] = (float)raw[t * 3u + c] * inv;
+                }
+            }
+        }
         p->vertices = malloc((size_t)p->vertex_count * p->stride + 1u);
         p->indices = malloc((size_t)p->index_count * 2u + 2u);
         p->skinned = malloc((size_t)p->vertex_count * 32u + 32u);
@@ -339,7 +366,7 @@ static bool load_native_asset(RecompSuitPack *pack, uint32_t pack_index,
     char magic[4];
     uint32_t head[4];
     bool ok = read_all(f, magic, 4) && memcmp(magic, "DXC1", 4) == 0 &&
-        read_all(f, head, sizeof head) && head[0] >= 2u && head[0] <= 11u && head[1] <= 16u;
+        read_all(f, head, sizeof head) && head[0] >= 2u && head[0] <= 12u && head[1] <= 16u;
     if (ok) {
         a->relative_count = head[1];
         for (uint32_t i = 0; ok && i < head[1]; ++i)
@@ -396,6 +423,7 @@ void recomp_costume_asset_free(RecompCostumeAsset *a)
             free(p->indices);
             free(p->skinned);
             free(p->mask);
+            free(p->breast_morph);
             free(p->fist);
             free(p->flat);
             free(p->leg);
@@ -413,6 +441,7 @@ void recomp_costume_asset_free(RecompCostumeAsset *a)
         for (uint32_t i = 0; i < a->chain_count; ++i) free(a->chains[i].ref);
     }
     free(a->chains);
+    free(a->cloth_pin_morph);
     if (a->cloth) mc_free(a->cloth);
     free(a->cloth);
     free(a->body);

@@ -134,7 +134,7 @@ class ConverterTests(unittest.TestCase):
             struct.pack_into(">3H", data, 400, 0, 1, 2)
             model = doax2.Model.__new__(doax2.Model)
             model.xpr, model.cloth, model.hands, model.parts, model.covered_bones = mock.Mock(d=bytes(data)), False, {}, [], set()
-            model.bone, model.vertices, model.placed, model.first_part = {}, {}, {}, 20
+            model.bone, model.vertices, model.placed, model.first_part, model.shape = {}, {}, {}, 20, None
             model.xpr.of.return_value = [None]
             model.geometry, model.info = mock.Mock(offs={obj: 0}), mock.Mock(offs={obj: 0})
             model.vertex_buffers, model.index_buffers = [(0, 512)], [(400, 6)]
@@ -158,7 +158,7 @@ class ConverterTests(unittest.TestCase):
         struct.pack_into(">3I", data, 0x34, 11, 0, 1_000_000)
         model = doax2.Model.__new__(doax2.Model)
         model.xpr, model.cloth, model.hands, model.parts, model.covered_bones = mock.Mock(d=bytes(data)), False, {}, [], set()
-        model.bone, model.vertices, model.placed, model.first_part = {}, {}, {}, 20
+        model.bone, model.vertices, model.placed, model.first_part, model.shape = {}, {}, {}, 20, None
         model.geometry, model.info = mock.Mock(offs={11: 0}), mock.Mock(offs={11: 0})
         with mock.patch.object(doax2, "Chunk", return_value=mock.Mock(offs=[])):
             with self.assertRaisesRegex(ValueError, "1000000 bones"):
@@ -192,6 +192,86 @@ class ConverterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "strip indices"):
                 model.add_object(4, 11)
         triangles.assert_not_called()
+
+    def test_breast_morphs_extract_canonicalize_and_pack_sparse(self):
+        # Build a minimal ObjGeo + GeoDecl chunk with 7 streams (base + 6 morph targets) for 4 vertices.
+        # Vertices 0 and 2 move; vertex 1 is static; vertex 3 is unused by any triangle.
+        base_pos = np.array([
+            [-0.06, 0.08, 0.14],
+            [0.00, 0.00, -0.08],
+            [0.06, 0.08, 0.14],
+            [0.00, 0.20, 0.00],
+        ], np.float32)
+        # Raw stream deltas: streams 1..6 = (+X, +Z, -Z, -X, +Y, -Y) on shape 0; shape 1 swaps stream 1 & 4.
+        raw_deltas = [
+            np.array([[0.02, 0, 0], [0, 0, 0], [0.02, 0, 0], [0, 0, 0]], np.float32),   # stream 1
+            np.array([[0, 0, 0.015], [0, 0, 0], [0, 0, 0.015], [0, 0, 0]], np.float32), # stream 2 (+Z)
+            np.array([[0, 0, -0.01], [0, 0, 0], [0, 0, -0.01], [0, 0, 0]], np.float32), # stream 3 (-Z)
+            np.array([[-0.03, 0, 0], [0, 0, 0], [-0.03, 0, 0], [0, 0, 0]], np.float32), # stream 4
+            np.array([[0, 0.05, 0], [0, 0, 0], [0, 0.05, 0], [0, 0, 0]], np.float32),   # stream 5 (+Y)
+            np.array([[0, -0.04, 0], [0, 0, 0], [0, -0.04, 0], [0, 0, 0]], np.float32), # stream 6 (-Y)
+        ]
+        # Construct ObjGeo at 0x0, GeoDecl at 0x60, Decl0 at 0xA0, streams table at 0xC0,
+        # material at 0x200, MdlInfo at 0x300, IBUF at 0x400, VBUFs 0..6 at 0x500..
+        buf = bytearray(0x1000)
+        # ObjGeo chunk header (tab[0]=0x40 mat table, tab[2]=0x60 GeoDecl)
+        buf[0:8] = b"ObjGeo\0\0"
+        struct.pack_into(">5I", buf, 8, 0, 0x30, 0x280, 1, 1)
+        struct.pack_into(">4I", buf, 0x20, 0x40, 0, 0x60, 0)
+        struct.pack_into(">I", buf, 0x40, 0x200)
+        # GeoDecl chunk header at 0x60 (tab[0]=0x30 -> offset 0x40 -> decl at 0xA0)
+        buf[0x60:0x68] = b"GeoDecl\0"
+        struct.pack_into(">5I", buf, 0x68, 0, 0x30, 0x100, 1, 1)
+        struct.pack_into(">4I", buf, 0x80, 0x30, 0, 0, 0)
+        struct.pack_into(">I", buf, 0x90, 0x40)
+        # Decl0 at 0xA0: tail=0x40 (streams at 0xE0), nstreams=7, ibuf=0, icount=3, nel=0, vcount=4
+        struct.pack_into(">6I", buf, 0xA0, 0x40, 7, 0, 3, 0, 4)
+        buf[0xD0 + 1] = 0xFF  # end of vertex elements
+        for s in range(7):
+            struct.pack_into(">2I", buf, 0xE0 + 16 * s, s, 32 if s == 0 else 12)
+        # Material at 0x200: source=0, first=0, length=3, stages=1, stage_at=0x40, colors_at=0x60
+        struct.pack_into(">9I", buf, 0x200, 0, 0, 0, 0, 0, 3, 1, 0x40, 0x60)
+        # MdlInfo at 0x300: ident=0, flags=0, count=0
+        struct.pack_into(">3I", buf, 0x334, 0, 0, 0)
+        # IBUF at 0x400: triangle (0, 1, 2)
+        struct.pack_into(">3H", buf, 0x400, 0, 1, 2)
+        vbufs = [(0x500, 4 * 32)]
+        for s, delta in enumerate(raw_deltas, start=1):
+            at = 0x600 + (s - 1) * 0x40
+            vbufs.append((at, 4 * 12))
+            buf[at:at + 4 * 12] = (base_pos + delta).astype(">f4").tobytes()
+
+        for shape, expect_px, expect_nx in ((0, 0.02, -0.03), (1, -0.03, 0.02)):
+            model = doax2.Model.__new__(doax2.Model)
+            model.xpr, model.cloth, model.hands, model.parts, model.covered_bones = mock.Mock(d=bytes(buf)), True, {}, [], set()
+            model.bone, model.vertices, model.placed, model.first_part, model.shape = {}, {}, {}, 0, shape
+            model.xpr.of.return_value = [None]
+            model.geometry, model.info = mock.Mock(offs={0: 0}), mock.Mock(offs={0: 0x300})
+            model.vertex_buffers, model.index_buffers = vbufs, [(0x400, 6)]
+            model.rest, model.skeleton = {0: np.zeros(3, np.float32)}, {0: np.zeros(3, np.float32)}
+            model._texture = lambda number: 0
+            rows = np.hstack([base_pos, np.zeros((4, 5), np.float32)])
+            with mock.patch.object(doax2, "_vertices", return_value=rows):
+                model.add_object(0, 0)
+            part = model.parts[0]
+            stride, _fvf, _prim, nv, _ni, _tex, flags, worlds = struct.unpack_from("<8I", part, 0)
+            self.assertEqual((stride, nv, worlds), (32, 3, 1))
+            self.assertTrue(flags & doax2.BREAST_MORPH)
+            # Breast morph payload follows head(32) + world(68) + mat(72) + alpha(12) = 184.
+            scale, count = struct.unpack_from("<fI", part, 184)
+            self.assertAlmostEqual(scale, 0.05, places=6)
+            self.assertEqual(count, 2)  # only the 2 moving vertices of the 3 kept
+            inv = scale / 32767.0
+            for m in range(count):
+                vtx = struct.unpack_from("<I", part, 192 + 40 * m)[0]
+                raw = struct.unpack_from("<18h", part, 196 + 40 * m)
+                self.assertLess(vtx, nv)
+                self.assertAlmostEqual(raw[0] * inv, expect_px, places=4)  # +X slot
+                self.assertAlmostEqual(raw[3] * inv, expect_nx, places=4)  # -X slot
+                self.assertAlmostEqual(raw[7] * inv, 0.05, places=4)       # +Y slot
+                self.assertAlmostEqual(raw[10] * inv, -0.04, places=4)     # -Y slot
+                self.assertAlmostEqual(raw[14] * inv, 0.015, places=4)     # +Z slot
+                self.assertAlmostEqual(raw[17] * inv, -0.01, places=4)     # -Z slot
 
 
     def test_accessory_placements_by_girl(self):

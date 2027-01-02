@@ -67,7 +67,10 @@ UPPER_ARMS = {8: 30, 14: 31}  # drawn on the bones costume_pose.c gives half the
 FOREARMS = (4, 10)
 HEEL_FOOT = -5  # the CAT's mark on a foot raised for heels, drawn in place of the flat foot and toes
 TEXTURE_BITS = {12: 4, 15: 8, 6: 32}
-BLEND, DEPTH_WRITE, CLOTH = 1, 2, 16
+BLEND, DEPTH_WRITE, CLOTH, BREAST_MORPH = 1, 2, 16, 32
+# Extra stream order -> canonical (+X, -X, +Y, -Y, +Z, -Z); shape 1 swaps +X/-X.
+MORPH_ORDER = {1: (3, 0, 4, 5, 1, 2)}
+DEFAULT_MORPH_ORDER = (0, 3, 4, 5, 1, 2)
 TRIANGLE_LIST, GREATER = 5, 4
 HANDS = {12: 5, 31: 11}  # body object -> hand bone
 HAND_STRIDE = 32
@@ -228,12 +231,41 @@ MAX_MATERIAL_INDICES = 1 << 18
 MAX_MODEL_INDICES = 1 << 20
 
 
+def _breast_deltas(d, geometry, source, vertex_count, vertex_buffers, base_pos, shape):
+    """(vertex_count, 18) float32 deltas in canonical (+X, -X, +Y, -Y, +Z, -Z) order, or None."""
+    if shape is None:
+        return None
+    gd = Chunk(d, geometry.o + geometry.tab[2])
+    o = gd.offs[source]
+    tail, nstreams = u32s(d, o, 2)
+    if nstreams != 7:
+        return None
+    streams = [u32s(d, o + tail + 16 * s, 2) for s in range(1, 7)]
+    order = MORPH_ORDER.get(shape, DEFAULT_MORPH_ORDER)
+    targets = []
+    for idx in order:
+        vbuf, stride = streams[idx]
+        if stride != 12 or vbuf >= len(vertex_buffers):
+            raise ValueError(f"invalid DOAX2 breast morph stream {idx + 1}")
+        addr, size = vertex_buffers[vbuf]
+        if vertex_count * 12 > size:
+            raise ValueError(f"DOAX2 breast morph stream {idx + 1} overruns its buffer")
+        target = np.ndarray((vertex_count, 3), ">f4", d, addr, (12, 4)).astype(np.float32)
+        targets.append(target - base_pos)
+    deltas = np.hstack(targets)
+    if not np.isfinite(deltas).all():
+        raise ValueError("DOAX2 breast morph deltas are not finite")
+    return deltas if np.abs(deltas).max() > 1e-4 else None
+
+
 class Model:
     """One body shape's textures and DXC1 parts from an XPR2 and its CAT."""
 
-    def __init__(self, xpr, draw_list, skeleton, *, cloth, first_texture=0, first_part=0, hands=None, rest=None):
+    def __init__(self, xpr, draw_list, skeleton, *, cloth, first_texture=0, first_part=0, hands=None, rest=None,
+                 shape=None):
         require_numpy()
         self.xpr, self.cloth, self.first_texture, self.first_part = xpr, cloth, first_texture, first_part
+        self.shape = shape
         self.physics = b""
         self.textures, self.parts, self.slots = [], [], {}
         self.covered_bones = set()
@@ -318,25 +350,47 @@ class Model:
             rows = _vertices(self.xpr, address, vertex_count, stride, elements, bones, rigid)
             self.vertices[obj][starts[source]:starts[source + 1]] = rows[:, :3]
             width = rows.shape[1]
+            hand_at = None
             if obj in self.hands:
                 vertices, fist, flat = self.hands[obj]
                 offsets = np.zeros((vertex_count, 6), np.float32)
                 offsets[vertices] = np.hstack([fist, flat])
+                hand_at = rows.shape[1]
                 rows = np.hstack([rows, offsets])
+            morph_at = None
+            morph_deltas = _breast_deltas(d, geometry, source, vertex_count, self.vertex_buffers,
+                                          rows[:, :3], self.shape)
+            if morph_deltas is not None:
+                morph_at = rows.shape[1]
+                rows = np.hstack([rows, morph_deltas])
             # The disc repeats a vertex for each triangle strip; keep one of each used.
             used, indices = np.unique(indices, return_inverse=True)
             rows, welded = np.unique(rows[used], axis=0, return_inverse=True)
             indices = welded.ravel()[indices]
             for vertex, kept in zip((used + starts[source]).tolist(), welded.ravel().tolist()):
                 self.placed[obj].setdefault(vertex, []).append((self.first_part + len(self.parts), kept))
-            if obj in self.hands:
+            if hand_at is not None:
                 self.hand_offsets.append(struct.pack("<3I", len(self.parts), own_bone, len(rows))
-                                         + rows[:, width:width + 3].astype("<f4").tobytes()
-                                         + rows[:, width + 3:].astype("<f4").tobytes())
+                                         + rows[:, hand_at:hand_at + 3].astype("<f4").tobytes()
+                                         + rows[:, hand_at + 3:hand_at + 6].astype("<f4").tobytes())
+            breast_blob = b""
+            if morph_at is not None:
+                deltas = rows[:, morph_at:morph_at + 18].reshape(-1, 6, 3)
+                moving = np.flatnonzero(np.abs(deltas).max(axis=(1, 2)) > 1e-4)
+                if moving.size:
+                    selected = deltas[moving]
+                    scale = float(np.abs(selected).max())
+                    if scale > 1.0:
+                        raise ValueError(f"DOAX2 object {obj} has oversized breast morph delta {scale}")
+                    packed = np.empty(moving.size, dtype=[("v", "<u4"), ("d", "<i2", 18)])
+                    packed["v"] = moving.astype("<u4")
+                    packed["d"] = np.rint(selected * (32767.0 / scale)).clip(-32767, 32767).astype("<i2").reshape(moving.size, 18)
+                    breast_blob = struct.pack("<fI", scale, int(moving.size)) + packed.tobytes()
+            if hand_at is not None or morph_at is not None:
                 rows = np.ascontiguousarray(rows[:, :width])
             colors = struct.unpack_from(">13f", d, material + colors_at)
             blend = u32s(d, material + 0x50, 1)[0] != 0
-            flags = DEPTH_WRITE | (BLEND if blend else 0) | (CLOTH if self.cloth else 0)
+            flags = DEPTH_WRITE | (BLEND if blend else 0) | (CLOTH if self.cloth else 0) | (BREAST_MORPH if breast_blob else 0)
             ambient = [min(1.0, 2.0 * c) for c in colors[4:7]]
             if self.cloth:
                 specular, power = [SPECULAR * c for c in colors[8:11]], colors[12]
@@ -347,7 +401,7 @@ class Model:
             self.parts.append(
                 struct.pack("<8I", 4 * rows.shape[1], fvf, TRIANGLE_LIST, len(rows), indices.size,
                             self._texture(number), flags, len(palette))
-                + worlds + lit + struct.pack("<3I", blend, GREATER, 8)
+                + worlds + lit + struct.pack("<3I", blend, GREATER, 8) + breast_blob
                 + rows.astype("<f4").tobytes() + indices.astype("<u2").tobytes())
         if len(self.parts) > before_parts:
             self.covered_bones.add(own_bone)
@@ -356,12 +410,13 @@ class Model:
 def body(code, xpr_bytes, cat, morphs):
     """(Model of the girl's body, its skeleton)."""
     lists = draw_lists(cat)
-    if set(lists) != {GIRLS[code][1]}:
+    shape = GIRLS[code][1]
+    if set(lists) != {shape}:
         raise ValueError(f"{code} has an unexpected body shape")
-    draw_list = [entry for entry in lists[GIRLS[code][1]] if entry[2] != HEEL_FOOT]
+    draw_list = [entry for entry in lists[shape] if entry[2] != HEEL_FOOT]
     xpr = Xpr(xpr_bytes)
     skeleton = body_skeleton(draw_list, rest_positions(xpr))
-    return Model(xpr, draw_list, skeleton, cloth=False, hands=hand_poses(morphs)), skeleton
+    return Model(xpr, draw_list, skeleton, cloth=False, hands=hand_poses(morphs), shape=shape), skeleton
 
 
 def heel_feet(code, xpr_bytes, cat, first_texture):
@@ -378,7 +433,7 @@ def suit(xpr_bytes, cat, shape, skeleton, first_texture, first_part):
     if not draw_list:
         return None
     model = Model(Xpr(xpr_bytes), draw_list, skeleton, cloth=True, first_texture=first_texture,
-                  first_part=first_part)
+                  first_part=first_part, shape=shape)
     if not model.parts:
         return None
     model.physics = physics.sections(cat, shape, model)
@@ -387,7 +442,7 @@ def suit(xpr_bytes, cat, shape, skeleton, first_texture, first_part):
 
 def header(skeleton, texture_count, part_count):
     """DXC1's magic, counts and skeleton."""
-    out = struct.pack("<4s4I", b"DXC1", 11, len(RELATIVE), texture_count, part_count)
+    out = struct.pack("<4s4I", b"DXC1", 12, len(RELATIVE), texture_count, part_count)
     for bone, parent in RELATIVE:
         matrix = np.eye(4, dtype=np.float32)
         matrix[3, :3] = skeleton[bone] - skeleton[parent]

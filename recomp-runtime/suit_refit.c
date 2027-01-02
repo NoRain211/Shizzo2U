@@ -930,6 +930,13 @@ static bool clone_part_base(const RecompCostumePart *src, int32_t new_texture,
         if (!dst->mask) return false;
         memcpy(dst->mask, src->mask, (size_t)src->vertex_count * sizeof(float));
     }
+    if (src->breast_morph && src->breast_morph_count) {
+        dst->breast_morph_count = src->breast_morph_count;
+        dst->breast_morph = malloc((size_t)src->breast_morph_count * sizeof *dst->breast_morph);
+        if (!dst->breast_morph) return false;
+        memcpy(dst->breast_morph, src->breast_morph,
+            (size_t)src->breast_morph_count * sizeof *dst->breast_morph);
+    }
     if (src->joint) {
         dst->joint = calloc(1, sizeof *dst->joint);
         if (!dst->joint) return false;
@@ -1139,11 +1146,31 @@ static void warp_suit_part(RecompCostumePart *p, const RbfWarp *warp,
         return;
     }
 
+    uint32_t bi = 0u;
     for (uint32_t v = 0; v < p->vertex_count; ++v) {
         float posA[3], nrmA[3], posB[3], nrmB[3], J[3][3];
         vertex_rest_world(p, &lay, rest_src, v, posA, nrmA);
         eval_rbf(warp, posA, posB, J);
         warp_normal(J, nrmA, nrmB);
+        if (bi < p->breast_morph_count && p->breast_morph[bi].vertex == v) {
+            if (!warp->identity) {
+                for (unsigned t = 0u; t < 6u; ++t) {
+                    const float *d = p->breast_morph[bi].delta[t];
+                    float out[3];
+                    for (int r = 0; r < 3; ++r)
+                        out[r] = J[r][0] * d[0] + J[r][1] * d[1] + J[r][2] * d[2];
+                    if (isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2])) {
+                        const float src_len = len3(d), dst_len = len3(out);
+                        if (src_len > 1e-6f && dst_len > 4.0f * src_len) {
+                            const float s = (4.0f * src_len) / dst_len;
+                            for (int r = 0; r < 3; ++r) out[r] *= s;
+                        }
+                        memcpy(p->breast_morph[bi].delta[t], out, sizeof out);
+                    }
+                }
+            }
+            ++bi;
+        }
 
         /* Closest-triangle clearance guard: preserve original skin clearance for
            vertices that sat within 2.5 cm of same-facing source skin without
@@ -1398,6 +1425,7 @@ static void cleanup_partial_asset(RecompCostumeAsset *a)
             free(p->indices);
             free(p->skinned);
             free(p->mask);
+            free(p->breast_morph);
             free(p->fist);
             free(p->flat);
             free(p->leg);
