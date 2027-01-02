@@ -577,7 +577,8 @@ cloth. Guest RAM rewinds through
 counters, QPC bookkeeping, the lens flare's visibility counts
 (`0xe5d728`-`0xe5d768`), XAPI fiber and guest thread stacks, and the whole
 reserved final MiB (`0x03f00000`-`0x04000000`): the startup thread's stack,
-kernel data and the PCR page.
+kernel data and the PCR page. It also skips popped x87 slots, which can hold
+what the lens flares made of those counts.
 
 On Windows, fibers are saved as plain data: each parked fiber's captured
 CONTEXT and the live part of its native stack, up to 64 KiB. The running
