@@ -39,6 +39,11 @@ typedef struct RecompCostumeWrapVertex {
     float weight[3];
 } RecompCostumeWrapVertex;
 
+typedef struct RecompCostumeBreastMorph {
+    uint32_t vertex;
+    float delta[6][3]; /* +X, -X, +Y, -Y, +Z, -Z in object rest space */
+} RecompCostumeBreastMorph;
+
 typedef struct RecompCostumePart {
     uint32_t stride, fvf, primitive, vertex_count, index_count, flags, world_count;
     int32_t texture;
@@ -57,6 +62,8 @@ typedef struct RecompCostumePart {
     float anchor[3];
     bool hang;
     float *mask;
+    uint32_t breast_morph_count;
+    RecompCostumeBreastMorph *breast_morph;
     uint32_t file_index;
     RecompSuitJoint *joint;
     uint32_t hand_bone;
@@ -87,7 +94,20 @@ typedef struct RecompCostumeAssetChain {
     RecompSuitChainVertex *ref;
     bool tied; /* at its other end too, by `rope` */
     RecompSuitRope rope;
+    bool chest_morph;
+    float chest_morph_x;
+    float chest_morph_delta[6][3];
+    bool rope_chest_morph;
+    float rope_chest_morph_x;
+    float rope_chest_morph_delta[6][3];
 } RecompCostumeAssetChain;
+
+typedef struct RecompCostumeClothPinMorph {
+    uint32_t layer;
+    uint32_t pin;
+    float rest_local[3];
+    float delta[6][3];
+} RecompCostumeClothPinMorph;
 
 /* A vertex skirts and cloth stay outside of: where it is posed, and the next one in its grid cell. */
 typedef struct RecompCostumeBodyVertex { float at[3]; int32_t next; uint32_t part, vertex; } RecompCostumeBodyVertex;
@@ -117,6 +137,8 @@ typedef struct RecompCostumeAsset {
     RecompCostumeAssetSkirt *skirts;
     uint32_t chain_count;
     RecompCostumeAssetChain *chains;
+    uint32_t cloth_pin_morph_count;
+    RecompCostumeClothPinMorph *cloth_pin_morph;
     bool body_bound;
     uint32_t body_count, draped_count;
     RecompCostumeBodyVertex *body;

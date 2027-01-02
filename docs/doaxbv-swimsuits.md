@@ -79,9 +79,9 @@ They are named by kind and number, such as _Headwear 12 (DOAXBV)_.
 Choose or drop your DOAX2 `.iso` on **Game** > **Import Disc** in the launcher.
 In the game, **PC SETTINGS** > **Gameplay** > **Costumes & Christie** adds it at
 the next start. The import takes a minute or two and writes
-`private/doax2-suits.pack` (about 270 MB) and `private/doax2-accessories.pack`
+`private/doax2-suits.pack` (about 285 MB) and `private/doax2-accessories.pack`
 (about 90 MB); the game no longer needs the disc after that. An import from
-before accessories or moving skirts runs again by itself while its disc is still there. From a terminal:
+before accessories, moving skirts or breast physics runs again by itself while its disc is still there. From a terminal:
 
 ```
 python tools/import_doax2_swimsuits.py <DOAX2 ISO or folder>

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Unit tests for pure DOAXBV swimsuit pose helpers (costume_pose.c). */
 #include "costume_pose.h"
+#include "multi_cloth_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -850,6 +851,170 @@ static int test_lined_skirt_is_one_sided(void)
     return 0;
 }
 
+static int test_doax2_breast_morphs_bounce_independently_and_match_cloth(void)
+{
+    /* Skin part (3 chest verts: right -X, sternum 0, left +X), an unmorphed chest cloth trim
+       part within 1 cm of skin (must inherit skin morphs), a tied chest cord with both ends
+       on bone 0 over the breasts, a back chain, and a bone-0 MULTI_CLOTH pin on the breast. */
+    float skin_v[3 * 8] = {
+        -0.06f, 0.08f, 0.14f,  0, 0, 1,  0, 0,
+         0.00f, 0.09f, 0.11f,  0, 0, 1,  0, 0,
+         0.06f, 0.08f, 0.14f,  0, 0, 1,  0, 0,
+    };
+    float cloth_v[3 * 8] = {
+        -0.06f, 0.08f, 0.143f, 0, 0, 1,  0, 0,
+         0.00f, 0.09f, 0.113f, 0, 0, 1,  0, 0,
+         0.06f, 0.08f, 0.143f, 0, 0, 1,  0, 0,
+    };
+    float chain_v[3 * 8] = {
+        -0.06f, 0.08f, 0.145f, 0, 0, 1,  0, 0,
+         0.06f, 0.08f, 0.145f, 0, 0, 1,  0, 0,
+         0.00f, 0.08f, -0.09f, 0, 0, -1, 0, 0,
+    };
+    float skin_out[3 * 8] = {0}, cloth_out[3 * 8] = {0}, chain_out[3 * 8] = {0};
+    uint16_t idx3[3] = {0, 1, 2};
+    RecompCostumeBreastMorph *skin_m = calloc(3u, sizeof *skin_m);
+    CHECK(skin_m != NULL);
+    for (uint32_t v = 0; v < 3u; ++v) {
+        skin_m[v].vertex = v;
+        skin_m[v].delta[0][0] =  0.03f; /* +X */
+        skin_m[v].delta[1][0] = -0.03f; /* -X */
+        skin_m[v].delta[2][1] =  0.05f; /* +Y */
+        skin_m[v].delta[3][1] = -0.04f; /* -Y */
+        skin_m[v].delta[4][2] =  0.02f; /* +Z */
+        skin_m[v].delta[5][2] = -0.02f; /* -Z */
+    }
+
+    RecompCostumePart parts[3];
+    memset(parts, 0, sizeof parts);
+    parts[0].stride = 32u; parts[0].fvf = 0x112u; parts[0].vertex_count = 3u; parts[0].index_count = 3u;
+    parts[0].flags = 2u | 32u; parts[0].world_count = 1u; parts[0].bones[0] = 0u;
+    parts[0].vertices = (uint8_t *)skin_v; parts[0].indices = idx3; parts[0].skinned = skin_out;
+    parts[0].breast_morph = skin_m; parts[0].breast_morph_count = 3u;
+    set_identity(parts[0].offsets[0]);
+
+    /* Cloth trim starts with zero morph entries and must inherit from nearby skin. */
+    parts[1].stride = 32u; parts[1].fvf = 0x112u; parts[1].vertex_count = 3u; parts[1].index_count = 3u;
+    parts[1].flags = 2u | 16u; parts[1].world_count = 1u; parts[1].bones[0] = 0u;
+    parts[1].vertices = (uint8_t *)cloth_v; parts[1].indices = idx3; parts[1].skinned = cloth_out;
+    set_identity(parts[1].offsets[0]);
+
+    parts[2].stride = 32u; parts[2].fvf = 0x112u; parts[2].vertex_count = 3u; parts[2].index_count = 0u;
+    parts[2].flags = 2u | 16u; parts[2].world_count = 1u; parts[2].bones[0] = 0u;
+    parts[2].vertices = (uint8_t *)chain_v; parts[2].skinned = chain_out;
+    set_identity(parts[2].offsets[0]);
+
+    RecompSuitChainVertex cref[3];
+    memset(cref, 0, sizeof cref);
+    cref[0].node = 0u; cref[0].part = 2u; cref[0].vertex = 0u;
+    cref[1].node = 1u; cref[1].part = 2u; cref[1].vertex = 1u;
+    cref[2].node = 0u; cref[2].part = 2u; cref[2].vertex = 2u;
+    RecompCostumeAssetChain chains[2];
+    memset(chains, 0, sizeof chains);
+    /* Chain 0 is a tied cord spanning right breast (-X) to left breast (+X); chain 1 sits on the back. */
+    chains[0].shape.bone = 0u; chains[0].shape.nodes = 2u; chains[0].shape.length = 0.06f;
+    chains[0].shape.root[0] = -0.06f; chains[0].shape.root[1] = 0.08f; chains[0].shape.root[2] = 0.145f;
+    chains[0].tied = true;
+    chains[0].rope.bone = 0u;
+    chains[0].rope.end[0] = 0.06f; chains[0].rope.end[1] = 0.08f; chains[0].rope.end[2] = 0.145f;
+    chains[0].ref = &cref[0]; chains[0].ref_count = 2u;
+    chains[1].shape.bone = 0u; chains[1].shape.nodes = 1u; chains[1].shape.length = 0.05f;
+    chains[1].shape.root[0] = 0.0f; chains[1].shape.root[1] = 0.08f; chains[1].shape.root[2] = -0.09f;
+    chains[1].ref = &cref[2]; chains[1].ref_count = 1u;
+
+    /* Minimal MULTI_CLOTH layer with one bone-0 pin on the left breast. */
+    McNode mc_nodes[2] = {{{0.06f, 0.08f, 0.145f}, 0u}, {{0.06f, 0.04f, 0.145f}, 1u}};
+    McPin mc_pins[1] = {{0u, 0u, {0.06f, 0.08f, 0.145f}}};
+    McEdge mc_edges[1] = {{0u, 1u, 0u, 0.04f}};
+    uint16_t mc_free[1] = {1u};
+    float mc_pos[6] = {0}, mc_prev[6] = {0}, mc_norm[6] = {0}, mc_stiff[8] = {0};
+    McLayer mc_layer;
+    memset(&mc_layer, 0, sizeof mc_layer);
+    mc_layer.node_count = 2u; mc_layer.pin_count = 1u; mc_layer.edge_count = 1u; mc_layer.free_node_count = 1u;
+    mc_layer.gravity = -0.002f; mc_layer.damping = 0.9f; mc_layer.stiff_struct = 1.0f;
+    mc_layer.nodes = mc_nodes; mc_layer.pins = mc_pins; mc_layer.edges = mc_edges; mc_layer.free_nodes = mc_free;
+    mc_layer.pos = mc_pos; mc_layer.prev = mc_prev; mc_layer.norm = mc_norm; mc_layer.root_stiff = mc_stiff;
+    McSlot mc_slot;
+    memset(&mc_slot, 0, sizeof mc_slot);
+    mc_slot.layer_count = 1u; mc_slot.layers[0] = mc_layer; mc_slot.fitted = true;
+
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.parts = parts; asset.part_count = 3u;
+    asset.chains = chains; asset.chain_count = 2u;
+    asset.cloth = &mc_slot;
+    asset.serial = 1u;
+
+    float game[RECOMP_COSTUME_DOAX_BONES][16];
+    for (unsigned b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) set_identity(game[b]);
+    const float relaxed[2] = {0.0f, 0.0f};
+    RecompCostumeFighterPose pose;
+    memset(&pose, 0, sizeof pose);
+
+    /* Frame 1 at rest: exact rest pose, unmorphed cloth matched, both rope ends & cloth pin bound. */
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 1u, false, false, relaxed, relaxed, NULL);
+    CHECK(fabsf(skin_out[1] - 0.08f) < 1e-5f && fabsf(cloth_out[1] - 0.08f) < 1e-5f);
+    CHECK(parts[1].breast_morph_count == 3u);
+    CHECK(chains[0].chest_morph && chains[0].rope_chest_morph && !chains[1].chest_morph);
+    CHECK(asset.cloth_pin_morph_count == 1u);
+
+    /* Upward takeoff acceleration: breasts drop (-Y), unmorphed cloth, tied cord end and cloth pin all follow. */
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 2u, false, false, relaxed, relaxed, NULL);
+    game[0][13] = 0.01f;
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 3u, false, false, relaxed, relaxed, NULL);
+    game[0][13] = 0.03f;
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 4u, false, false, relaxed, relaxed, NULL);
+    game[0][13] = 0.06f;
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 5u, false, false, relaxed, relaxed, NULL);
+    const float drop_r = skin_out[1] - (0.08f + 0.06f);
+    const float drop_l = skin_out[17] - (0.08f + 0.06f);
+    const float cloth_drop = cloth_out[1] - (0.08f + 0.06f);
+    const float pin_drop = pose.cloth->layers[0].pins[0].local[1] - 0.08f;
+    const float cord_root_drop = chain_out[1] - (0.08f + 0.06f);
+    const float cord_mid_drop = chain_out[9] - (0.08f + 0.06f);
+    CHECK(drop_r < -0.005f && fabsf(drop_r - drop_l) < 1e-5f);
+    CHECK(fabsf(cloth_drop - drop_r) < 1e-3f);
+    CHECK(fabsf(pin_drop - drop_l) < 1e-3f);
+    CHECK(cord_root_drop < -0.005f && cord_mid_drop < -0.005f);
+
+    /* Reset, then yaw chest around Y: left (+X) and right (-X) move in opposite Z directions. */
+    recomp_costume_pose_reset(&pose);
+    game[0][13] = 0.0f;
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 10u, false, false, relaxed, relaxed, NULL);
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 11u, false, false, relaxed, relaxed, NULL);
+    const float ang = 0.35f;
+    game[0][0] = cosf(ang);  game[0][2] = -sinf(ang);
+    game[0][8] = sinf(ang);  game[0][10] = cosf(ang);
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 12u, false, false, relaxed, relaxed, NULL);
+    float dz[3];
+    for (uint32_t v = 0; v < 3u; ++v) {
+        const float *o = skin_out + v * 8u;
+        const float lz = o[0] * game[0][8] + o[1] * game[0][9] + o[2] * game[0][10];
+        dz[v] = lz - skin_v[v * 8u + 2u];
+    }
+    CHECK(dz[0] * dz[2] < -1e-6f); /* opposite Z signs on left vs right breast */
+    CHECK(fabsf(dz[1]) < 0.25f * fabsf(dz[0])); /* sternum smoothly centered */
+
+    /* Cut onto a lying-back pose starts at static gravity equilibrium without wobble. */
+    for (unsigned b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) set_identity(game[b]);
+    /* Rotate +90 deg around X so chest +Z points straight up (+Y) and chest +Y points back (-Z). */
+    game[0][5] = 0.0f;  game[0][6] = -1.0f;
+    game[0][9] = 1.0f;  game[0][10] = 0.0f;
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 20u, false, false, relaxed, relaxed, NULL);
+    const float z_cut = pose.breast_state[0][2];
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 21u, false, false, relaxed, relaxed, NULL);
+    CHECK(z_cut < -0.005f && fabsf(pose.breast_state[0][2] - z_cut) < 1e-4f);
+
+    recomp_costume_pose_free(&pose);
+    free(parts[0].breast_morph);
+    free(parts[1].breast_morph);
+    free(parts[2].breast_morph);
+    free(asset.cloth_pin_morph);
+    free(asset.draped);
+    free(asset.body);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && strcmp(argv[1], "floor") == 0) return test_skirt_starts_over_raised_leg();
@@ -863,5 +1028,6 @@ int main(int argc, char **argv)
     if (test_skirt_starts_over_raised_leg() != 0) return 1;
     if (test_skirt_stays_outside_the_body() != 0) return 1;
     if (test_lined_skirt_is_one_sided() != 0) return 1;
+    if (test_doax2_breast_morphs_bounce_independently_and_match_cloth() != 0) return 1;
     return 0;
 }

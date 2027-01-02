@@ -20,8 +20,8 @@ from test_import_soundtrack import ctr_image
 
 
 def make_doax2_pack(girls=7, *, girl=0, first=0, count=1, ref=0):
-    """Minimal structurally valid DXP1 v4 pack accepted by _has_doax2_swimsuits()."""
-    head = struct.pack("<4s5I", b"DXP1", 4, girls, 1, 1, 1)
+    """Minimal structurally valid DXP1 v5 pack accepted by _has_doax2_swimsuits()."""
+    head = struct.pack("<4s5I", b"DXP1", 5, girls, 1, 1, 1)
     girl_recs = b"".join(struct.pack("<16s2f", f"g{i}".encode(), 0.0, 0.0) for i in range(girls))
     suit_rec = struct.pack("<2I48s2I", girl, 1000, b"Suit", first, count)
     refs = struct.pack("<I", ref)

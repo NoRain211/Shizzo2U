@@ -40,7 +40,7 @@ typedef struct RecompSuitPackGirl { char name[16]; float head_up, head_forward; 
 typedef struct RecompSuitPackSuit { uint32_t girl, suit; char name[48]; } RecompSuitPackSuit;
 RecompSuitPack *recomp_suit_pack_open(const char *path);
 /* Adds another pack's suits and girls after pack's own, which keep their
-   indices. A version 4 pack (doax2-suits.pack, tools/import_doax2_swimsuits.py)
+   indices. A version 5 pack (doax2-suits.pack, tools/import_doax2_swimsuits.py)
    holds finished DXC1 images instead of recipes. One append per pack. */
 bool recomp_suit_pack_append(RecompSuitPack *pack, const char *path);
 void recomp_suit_pack_close(RecompSuitPack *pack);

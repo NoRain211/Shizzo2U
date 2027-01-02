@@ -45,6 +45,9 @@ typedef struct RecompCostumeFighterPose {
     float *soft_state;
     float history[2][RECOMP_COSTUME_DOAX_BONES][3];
     uint32_t history_present, history_count;
+    float breast_state[2][6];      /* side 0 (-X), side 1 (+X): chest-local pos[3], vel[3] */
+    float breast_history[2][2][3]; /* last 2 frames of world-space breast centre per side */
+    uint32_t breast_present, breast_history_count;
     RecompSuitSkirt *skirt;
     RecompSuitChain *chain;
     uint32_t skirt_serial;
