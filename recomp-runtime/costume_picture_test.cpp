@@ -30,7 +30,7 @@ using File = std::vector<uint8_t>;
 using Rgba = std::vector<uint8_t>;
 
 std::vector<uint8_t> guest(0x00800000u);
-std::string xprPath, catPath, archivePath;
+std::string xprPath, catPath, archivePath, suitPackPath;
 unsigned nextCostume;
 
 void check(bool condition, const char *what)
@@ -228,10 +228,95 @@ bool recomp_mod_overlay_read(const RecompModOverlay *, RecompModBaseRead, void *
     return false;
 }
 const char *recomp_mod_overlay_big_xpr_at(const RecompModOverlay *, uint64_t, bool *) { return nullptr; }
+/* One untextured emissive-white square on bone 0 inside a DXP1 v2 pack. */
+File makeDoax2Pack(const char *girlName, uint32_t suitId, uint32_t bone = 2u)
+{
+    File dxc;
+    put(dxc, dxc.size(), 0x31435844u); /* DXC1 */
+    put(dxc, dxc.size(), uint32_t{5}); /* version */
+    put(dxc, dxc.size(), uint32_t{0}); /* relative_count */
+    put(dxc, dxc.size(), uint32_t{0}); /* texture_count */
+    put(dxc, dxc.size(), uint32_t{1}); /* part_count */
+    put(dxc, dxc.size(), uint32_t{0}); /* hierarchy_count */
+    /* Part header: stride=32, fvf=0x112 (XYZ|NORMAL|TEX1), prim=TRIANGLELIST(5), 4 verts, 12 idx, tex=-1, flags=0, worlds=1 */
+    put(dxc, dxc.size(), uint32_t{32});
+    put(dxc, dxc.size(), uint32_t{0x112});
+    put(dxc, dxc.size(), uint32_t{5});
+    put(dxc, dxc.size(), uint32_t{4});
+    put(dxc, dxc.size(), uint32_t{12});
+    put(dxc, dxc.size(), int32_t{-1});
+    put(dxc, dxc.size(), uint32_t{0});
+    put(dxc, dxc.size(), uint32_t{1});
+    /* World 0: a bone, the hips by default, + identity matrix */
+    put(dxc, dxc.size(), bone);
+    for (unsigned r = 0u; r < 16u; ++r)
+        put(dxc, dxc.size(), (r % 5u == 0u) ? 1.0f : 0.0f);
+    /* Material: present=1, 17 floats with opaque alpha and emissive white */
+    put(dxc, dxc.size(), uint32_t{1});
+    for (unsigned k = 0u; k < 17u; ++k)
+        put(dxc, dxc.size(), (k == 3u || (k >= 12u && k <= 14u)) ? 1.0f : 0.0f);
+    /* Alpha test (v5): disabled */
+    put(dxc, dxc.size(), uint32_t{0});
+    put(dxc, dxc.size(), uint32_t{0});
+    put(dxc, dxc.size(), uint32_t{0});
+    /* 4 vertices (stride 32) */
+    for (unsigned i = 0u; i < 4u; ++i) {
+        const float u = static_cast<float>(i & 1u), v = static_cast<float>(i >> 1);
+        for (const float val : {(u * 2.0f - 1.0f) * 0.3f, (1.0f - v * 2.0f) * 0.3f, 0.0f,
+                 0.0f, 0.0f, 1.0f, u, v})
+            put(dxc, dxc.size(), val);
+    }
+    /* 12 indices (both windings so the quad is visible regardless of pose facing) */
+    for (const uint16_t i : {uint16_t{0}, uint16_t{1}, uint16_t{2}, uint16_t{2}, uint16_t{1}, uint16_t{3},
+             uint16_t{0}, uint16_t{2}, uint16_t{1}, uint16_t{1}, uint16_t{2}, uint16_t{3}})
+        put(dxc, dxc.size(), i);
+
+    File pack;
+    put(pack, 0u, 0x31505844u); /* DXP1 */
+    put(pack, 4u, uint32_t{2}); /* version 2 */
+    put(pack, 8u, uint32_t{1}); /* 1 girl */
+    put(pack, 12u, uint32_t{1}); /* 1 suit */
+    put(pack, 16u, uint32_t{1}); /* 1 chunk */
+    put(pack, 20u, uint32_t{1}); /* 1 ref */
+    /* Girl record (24 bytes): name[16], head_up, head_forward */
+    pack.resize(24u + 24u, 0u);
+    std::strncpy(reinterpret_cast<char *>(&pack[24u]), girlName, 15u);
+    /* Suit record (64 bytes): girl, suit, name[48], first, count */
+    const size_t suitAt = pack.size();
+    pack.resize(suitAt + 64u, 0u);
+    put(pack, suitAt + 0u, uint32_t{0});
+    put(pack, suitAt + 4u, suitId);
+    std::strncpy(reinterpret_cast<char *>(&pack[suitAt + 8u]), "DOAX2 Test", 47u);
+    put(pack, suitAt + 56u, uint32_t{0});
+    put(pack, suitAt + 60u, uint32_t{1});
+    /* Ref table (4 bytes): chunk 0 */
+    put(pack, pack.size(), uint32_t{0});
+    /* Chunk table (8 bytes): offset within data blob, length */
+    put(pack, pack.size(), uint32_t{0});
+    put(pack, pack.size(), static_cast<uint32_t>(dxc.size()));
+    pack.insert(pack.end(), dxc.begin(), dxc.end());
+    return pack;
+}
+
 bool recomp_costume_menu_open_source(RecompSuitPack **pack, RecompSuitDisc **disc)
 {
-    *pack = nullptr;
     *disc = nullptr;
+    *pack = suitPackPath.empty() ? nullptr : recomp_suit_pack_open(suitPackPath.c_str());
+    return *pack != nullptr;
+}
+bool recomp_costume_menu_item_id(unsigned index, char girl_name[16], uint32_t *suit_id)
+{
+    /* Simulates a combined menu where index 0 is DOAXBV and index 1 is DOAX2. */
+    if (index == 0u) {
+        std::snprintf(girl_name, 16u, "%s", "kasumi");
+        *suit_id = 40u;
+        return true;
+    }
+    if (index == 1u) {
+        std::snprintf(girl_name, 16u, "%s", "kasumi");
+        *suit_id = 1001u;
+        return true;
+    }
     return false;
 }
 }
@@ -293,6 +378,34 @@ int main()
     check(draw(recomp_costume_picture_suit_key(5u, 0u)) == RECOMP_COSTUME_PICTURE_FAILED, "a suit without its disc");
     check(draw(recomp_costume_picture_costume_key(63u, 80u)) == RECOMP_COSTUME_PICTURE_FAILED, "no such fighter");
 
+    /* Combined menu (0=DOAXBV, 1=DOAX2) followed by a DOAX2-only worker open:
+       index 0 must not draw DOAX2's index 0, while index 1 resolves to it. */
+    recomp_costume_picture_shutdown();
+    suitPackPath = (root / "doax2.pack").string();
+    save(suitPackPath, makeDoax2Pack("kasumi", 1001u));
+    Rgba suitPic;
+    check(draw(recomp_costume_picture_suit_key(5u, 0u)) == RECOMP_COSTUME_PICTURE_FAILED,
+        "disconnected DOAXBV index does not draw DOAX2 suit");
+    check(draw(recomp_costume_picture_suit_key(5u, 1u), &suitPic) == RECOMP_COSTUME_PICTURE_READY,
+        "DOAX2 index resolves by girl and suit ID after DOAXBV disconnects");
+    check(pixel(suitPic, 64u, 111u) != 0u, "resolved DOAX2 suit draws visible pixels");
+    suitPackPath.clear();
+    recomp_costume_picture_shutdown();
+
+    /* An accessory fills the picture by itself, from its own pack. */
+    const std::string accessoryPath = (root / "accessories.pack").string();
+    save(accessoryPath, makeDoax2Pack("kasumi", 2000u, 1u));
+#ifdef _WIN32
+    _putenv_s("RECOMP_DOAX2_ACCESSORIES", accessoryPath.c_str());
+#else
+    setenv("RECOMP_DOAX2_ACCESSORIES", accessoryPath.c_str(), 1);
+#endif
+    check(draw(recomp_costume_picture_accessory_key(5u, 0u), &suitPic) == RECOMP_COSTUME_PICTURE_READY,
+        "an accessory is drawn");
+    check(pixel(suitPic, 1u, 1u) == 0x96a0b4ffu && pixel(suitPic, 64u, 111u) != 0x96a0b4ffu, "on a light backdrop");
+    check(draw(recomp_costume_picture_accessory_key(5u, 1u)) == RECOMP_COSTUME_PICTURE_FAILED, "past the pack's end");
+    recomp_costume_picture_shutdown();
+
     /* Damaged files: a failure or some picture, never a crash. */
     for (const bool model : {true, false}) {
         const File &whole = model ? xpr : cat;
@@ -336,7 +449,8 @@ int main()
     recomp_costume_picture_shutdown();
     check(draw(again) == RECOMP_COSTUME_PICTURE_READY, "so does the same list");
     recomp_costume_picture_shutdown();
-    fs::remove_all(root);
+    std::error_code ignored; /* Windows keeps accessories.pack, which the catalog holds open */
+    fs::remove_all(root, ignored);
     std::puts("costume picture tests passed");
     return 0;
 }

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
+import io
 import json
 import os
 import struct
@@ -1164,14 +1166,14 @@ class XbeTests(unittest.TestCase):
             with mock.patch.object(soundtrack, "ROOT", str(root)), \
                     mock.patch.dict(soundtrack.sys.modules, {"game_process": None}), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
-                soundtrack._sync_doa3_costumes(disc)
+                soundtrack._sync_doa3(disc)
             self.assertIn("soundtrack was still imported", output.getvalue())
 
             with mock.patch.object(soundtrack, "ROOT", str(root)), \
                     mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda root: True)}), \
                     mock.patch.object(soundtrack.optional_discs, "remembered_discs", return_value={}), \
                     contextlib.redirect_stdout(io.StringIO()) as output:
-                soundtrack._sync_doa3_costumes(disc)
+                soundtrack._sync_doa3(disc)
             self.assertIn("Import the disc again", output.getvalue())
 
             # 3. Offline Jukebox import (Launcher / CLI): runs DOA3 costume import immediately.
@@ -1825,6 +1827,209 @@ class JukeboxSyncTests(unittest.TestCase):
         self.assertEqual(path_file.read_text(encoding="utf-8"), "/existing/doaxbv.iso\n")
         saved = json.loads((root / "private" / "launcher.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["doaxbv_source"], str(partial.resolve()))
+
+    def test_doa3_unified_import_syncs_christie_and_costumes(self):
+        import contextlib
+        import io
+        import json
+        from test_optional_discs import fake_doa3_costume_import
+
+        root = self.root
+        (root / "tools" / "import_doa3_costumes.py").write_text("# stub\n", encoding="utf-8")
+        adx = b"\x80\x00\x00\x20" + bytes(100)
+        disc = self.base / "doa3_jp"
+        disc.mkdir()
+        (disc / "bgm.afs").write_bytes(afs([adx + b"1"]))
+        (disc / "voice.afs").write_bytes(b"AFS\0")
+        (disc / "loadfile.afs").write_bytes(b"AFS\0")
+        (disc / "default.xbe").write_bytes(b"XBEH")
+
+        # 1. US disc (no Christie): imports soundtrack + costumes and prints the region note.
+        buf = io.StringIO()
+        argv = ["import_soundtrack.py", str(disc), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack.optional_discs, "_doa3_supports_christie", return_value=False), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_doa3_costume_import) as call, \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        call.assert_called_once()
+        self.assertIn("DOA3 soundtrack and costumes imported.", buf.getvalue())
+        self.assertIn("Japan (3.1) or Europe (3.2)", buf.getvalue())
+
+        # 2. JP/EU disc while game is running: queues Christie for next launch.
+        buf = io.StringIO()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack.optional_discs, "_doa3_supports_christie", return_value=True), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: True)}), \
+                mock.patch.object(soundtrack.subprocess, "call") as call, \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        call.assert_not_called()
+        self.assertIn("restart the game to load DOA3 Christie.", buf.getvalue())
+        queued = json.loads((root / "private" / "queued-extras.json").read_text(encoding="utf-8"))
+        self.assertEqual(queued["doa3"], str(disc.resolve()))
+
+        # 3. JP/EU disc offline with --refresh: upgrades costumes + imports Christie (even if a
+        #    partial saved DOA4 folder fails slope throws) and clears the stale queue entry.
+        partial_doa4 = self.make_doa4_disc("partial_doa4")
+        soundtrack.optional_discs.remember_discs(root, {"doa4": partial_doa4})
+        calls = []
+
+        def fake_refresh_call(cmd):
+            script_name = Path(cmd[1]).name
+            calls.append((script_name, list(cmd)))
+            if script_name == "import_christie.py":
+                return 1 if "--doa4" in cmd else 0
+            if script_name == "import_doa3_costumes.py":
+                return fake_doa3_costume_import(cmd)
+            return 0
+
+        buf = io.StringIO()
+        refresh_argv = ["import_soundtrack.py", "--refresh", str(disc), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack.optional_discs, "_doa3_supports_christie", return_value=True), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_refresh_call), \
+                mock.patch.object(soundtrack.sys, "argv", refresh_argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertEqual([name for name, _ in calls],
+                         ["import_christie.py", "import_christie.py", "import_doa3_costumes.py"])
+        self.assertIn("--doa4", calls[0][1])
+        self.assertNotIn("--doa4", calls[1][1])
+        self.assertIn("DOA3 soundtrack, costumes, and playable Christie imported.", buf.getvalue())
+        self.assertFalse((root / "private" / "queued-extras.json").exists())
+
+        # 4. RUNNING_EXIT during Christie import queues Christie instead of warning as failed.
+        buf = io.StringIO()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "find_encoder", return_value=None), \
+                mock.patch.object(soundtrack.optional_discs, "_doa3_supports_christie", return_value=True), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", return_value=soundtrack.optional_discs.RUNNING_EXIT), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertIn("restart the game to load DOA3 Christie.", buf.getvalue())
+        self.assertTrue((root / "private" / "queued-extras.json").is_file())
+
+    def test_doa4_import_without_ffmpeg_still_imports_costumes(self):
+        import contextlib
+        import io
+        import json
+        from test_optional_discs import fake_doa4_costume_import
+
+        root = self.root
+        disc = self.make_doa4_disc("doa4_no_ffmpeg")
+        buf = io.StringIO()
+        argv = ["import_soundtrack.py", "--refresh", str(disc), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", side_effect=ValueError("FFmpeg lacks the XMA decoder required by DOA4")), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", side_effect=fake_doa4_costume_import) as call, \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        call.assert_called_once()
+        self.assertEqual(Path(call.call_args.args[0][1]).name, "import_doa4_costumes.py")
+        self.assertIn("Warning: DOA4 soundtrack and hit voices need FFmpeg", buf.getvalue())
+        self.assertIn("DOA4 costumes imported.", buf.getvalue())
+
+        # Without FFmpeg, a DOA4 refresh whose costumes fail and whose slope throws lack a JP/EU DOA3
+        # disc must not falsely claim success from an existing edges.bin.
+        christie = self.make_christie_core()
+        (christie / "edges.bin").write_bytes(b"old")
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", side_effect=ValueError("FFmpeg lacks the XMA decoder required by DOA4")), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: False)}), \
+                mock.patch.object(soundtrack.subprocess, "call", return_value=1), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()) as err_buf:
+            with self.assertRaises(SystemExit):
+                soundtrack.main()
+        self.assertNotIn("Christie DOA4 slope throws imported.", err_buf.getvalue())
+
+        # Refreshing DOA4 while the game is running queues costumes without promising slope throws when no DOA3 disc is saved.
+        buf = io.StringIO()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", return_value="ffmpeg"), \
+                mock.patch.object(soundtrack, "import_doa4", return_value=1), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: True)}), \
+                mock.patch.object(soundtrack.subprocess, "call", side_effect=self.fake_voice_import()), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertIn("Kept the existing Christie DOA4 slope throws", buf.getvalue())
+        self.assertIn("restart the game to load DOA4 costumes.", buf.getvalue())
+        queued = json.loads((root / "private" / "queued-extras.json").read_text(encoding="utf-8"))
+        self.assertEqual(queued["doa4"], str(disc.resolve()))
+
+        # Without FFmpeg on an unbuilt game, exit cleanly with the FFmpeg error rather than crashing.
+        (root / "private" / "play-disc" / "DOA2" / "datahdd2.afs").unlink()
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack, "resolve_ffmpeg", side_effect=ValueError("FFmpeg lacks the XMA decoder required by DOA4")), \
+                mock.patch.dict(soundtrack.sys.modules, {"game_process": SimpleNamespace(game_running=lambda _r: False)}), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                soundtrack.main()
+
+    def test_doaxbv_swimsuit_only_folder_and_datahdd_are_detected_and_saved(self):
+        import contextlib
+        import io
+
+        root = self.root
+        suits_dir = self.base / "doax_suits"
+        suits_dir.mkdir()
+        (suits_dir / "datahdd.afs").write_bytes(b"AFS\0\0\0\0\0")
+        (suits_dir / "datadvd.afs").write_bytes(b"AFS\0\0\0\0\0")
+
+        for picked in (suits_dir, suits_dir / "datahdd.afs"):
+            buf = io.StringIO()
+            with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                    mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", "--detect", str(picked)]), \
+                    contextlib.redirect_stdout(buf):
+                self.assertEqual(soundtrack.main(), 0)
+            self.assertEqual(buf.getvalue().strip(), "doaxbv")
+
+        buf = io.StringIO()
+        argv = ["import_soundtrack.py", str(suits_dir / "datahdd.afs"), "--out", str(root / "jukebox")]
+        with mock.patch.object(soundtrack, "ROOT", str(root)), \
+                mock.patch.object(soundtrack.sys, "argv", argv), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(soundtrack.main(), 0)
+        self.assertIn(f"DOAXBV swimsuits disc set to {suits_dir.name}.", buf.getvalue())
+        self.assertEqual((root / "private" / "doaxbv-path.txt").read_text(encoding="utf-8").strip(),
+                         str(suits_dir.resolve()))
+
+    def test_playstation_discs_import_their_costumes(self):
+        cue = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Dead or Alive.cue"
+        cue.write_bytes(b"")
+        for args, code, imports in ((["--detect"], 0, 0), ([], 75, 1)):
+            out = io.StringIO()
+            with mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", str(cue), "--refresh", *args]), \
+                    mock.patch.object(soundtrack.optional_discs, "import_costumes", return_value=75) as run, \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(soundtrack.main(), code)
+            self.assertEqual((run.call_count, out.getvalue()), (imports, "" if imports else "playstation\n"))
+
+    def test_a_doax2_disc_imports_its_swimsuits(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        for name in ("chr.afs", "werone.afs", "wertwo.afs"):
+            Path(folder, name).write_bytes(b"AFS\0")
+        for args, code, imports in ((["--detect"], 0, 0), ([], 75, 1)):
+            out = io.StringIO()
+            with mock.patch.object(soundtrack.sys, "argv", ["import_soundtrack.py", folder, "--refresh", *args]), \
+                    mock.patch.object(soundtrack.optional_discs, "import_costumes", return_value=75) as run, \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(soundtrack.main(), code)
+            self.assertEqual((run.call_count, out.getvalue()), (imports, "" if imports else "doax2\n"))
 
 
 if __name__ == "__main__":

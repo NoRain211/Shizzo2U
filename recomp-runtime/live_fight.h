@@ -22,6 +22,8 @@ extern "C" {
 RecompFunction recomp_live_fight_lookup(uint32_t guest_address);
 /* The body the 0x53680 item hook runs: the decompiled one, or NULL for the generated one. */
 void recomp_live_set_accessory_item_body(RecompFunction body);
+/* The same for the 0x286790 view test hook. */
+void recomp_live_set_view_test_body(RecompFunction body);
 
 /* netplay_session.cpp: Live / rollback session state for this boot. Declared
    here because live_fight.c is C and netplay_session.h is C++. */

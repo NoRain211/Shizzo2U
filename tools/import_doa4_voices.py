@@ -21,6 +21,7 @@ Nothing it writes into private/ may be committed; the mapping holds no audio. Ne
     python tools/import_doa4_voices.py F:/DOA4U/extracted_ISO/snd.afs --save-selections
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import csv
 import json
@@ -149,25 +150,31 @@ def decode_bank(afs, entries, prefix, out_folder, ffmpeg, rows=None, only=None):
     for cue, wave in cues.items():
         names.setdefault(wave, []).append(cue[len(prefix) + 1:] if cue.startswith(prefix + "_") else cue)
     os.makedirs(out_folder, exist_ok=True)
+
+    def decode(n):
+        offset, length, channels, rate, _samples = waves[n]
+        labels = sorted(names.get(n, []))
+        source = os.path.join(scratch, f"{n}.wav")
+        with open(source, "wb") as file:
+            file.write(xma1_riff(bank[offset:offset + length], channels, rate))
+        # A cue name may hold any character (Tina's has a space), so its file name keeps only safe ones.
+        name = f"{prefix}_{n:03d}" + (f"_{safe_cue(labels[0])}" if labels else "") + ".wav"
+        target = os.path.join(out_folder, name)
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-i", source, "-ac", "1", "-ar", "48000",
+            "-c:a", "pcm_s16le", target], check=True, stdin=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        return n, name, target, labels
+
+    wanted = [n for n in range(len(waves)) if only is None or n in only]
     files = {}
     with tempfile.TemporaryDirectory(prefix=".decode-", dir=out_folder) as scratch:
-        for n, (offset, length, channels, rate, _samples) in enumerate(waves):
-            if only is not None and n not in only:
-                continue
-            labels = sorted(names.get(n, []))
-            source = os.path.join(scratch, "clip.wav")
-            with open(source, "wb") as file:
-                file.write(xma1_riff(bank[offset:offset + length], channels, rate))
-            # A cue name may hold any character (Tina's has a space), so its file name keeps only safe ones.
-            name = f"{prefix}_{n:03d}" + (f"_{safe_cue(labels[0])}" if labels else "") + ".wav"
-            target = os.path.join(out_folder, name)
-            subprocess.run([ffmpeg, "-v", "error", "-y", "-i", source, "-ac", "1", "-ar", "48000",
-                "-c:a", "pcm_s16le", target], check=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-            files[n] = name
-            if rows is not None:
-                frames = (os.path.getsize(target) - 44) // 2
-                rows.append([prefix, n, name, f"{frames / 48000:.2f}", " ".join(labels)])
+        # The pool closes first, so no ffmpeg still reads the scratch folder when it is removed.
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            for n, name, target, labels in pool.map(decode, wanted):
+                files[n] = name
+                if rows is not None:
+                    frames = (os.path.getsize(target) - 44) // 2
+                    rows.append([prefix, n, name, f"{frames / 48000:.2f}", " ".join(labels)])
     return files
 
 

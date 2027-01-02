@@ -1,6 +1,93 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* Direct3D 11 device recovery test. d3d_presenter_thread_test.cpp includes this
+/* Direct3D 11 window and device recovery tests. d3d_presenter_thread_test.cpp includes this
    before testMipSampler to stay under public-export.json's size limit. */
+
+// F11 and Alt+Enter switch the window between a captioned window and a borderless one over its monitor.
+// A scaled presenter starts fullscreen and leaves it for a window centered in the monitor's work area.
+static bool testFullscreenKeys(bool start_fullscreen = false)
+{
+    struct ScaleEnv { // cleared on every return, so a failure here leaves later tests unscaled
+        explicit ScaleEnv(const char *value) { _putenv_s("RECOMP_D3D_SCALE", value); }
+        ~ScaleEnv() { _putenv_s("RECOMP_D3D_SCALE", ""); }
+    } scale_env(start_fullscreen ? "2" : "1");
+    RecompD3dPresenter *presenter = nullptr;
+    if (!expect("create fullscreen", recomp_d3d_presenter_create(&config, &presenter))) return false;
+    uint32_t swap = 1;
+    bool passed = expect("show window", tick(presenter, swap++));
+    const HWND window = presenterWindow();
+    if (window == nullptr) passed = false;
+    const auto fullscreen = [&] {
+        RECT rect{}, screen{};
+        GetWindowRect(window, &rect);
+        MONITORINFO monitor{sizeof monitor};
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+        screen = monitor.rcMonitor;
+        return (GetWindowLongW(window, GWL_STYLE) & WS_CAPTION) == 0 && EqualRect(&rect, &screen);
+    };
+    // The presenter thread dispatches posted keys between packets, so keep ticking until it has.
+    const auto press = [&](UINT message, WPARAM key, bool expected) {
+        PostMessageW(window, message, key, message == WM_SYSKEYDOWN ? (1 << 29) : 0);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (fullscreen() != expected && std::chrono::steady_clock::now() < until)
+            passed &= expect("tick", tick(presenter, swap++));
+        if (fullscreen() != expected) std::fprintf(stderr, "FAIL fullscreen key %u\n", message);
+        passed &= fullscreen() == expected;
+    };
+    if (passed) {
+        passed &= fullscreen() == start_fullscreen;
+        press(WM_KEYDOWN, VK_F11, !start_fullscreen);
+        if (start_fullscreen) {
+            RECT rect{};
+            GetWindowRect(window, &rect);
+            MONITORINFO monitor{sizeof monitor};
+            GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+            const auto centered = [&](const RECT &area) {
+                const LONG dx = (rect.left + rect.right) - (area.left + area.right);
+                const LONG dy = (rect.top + rect.bottom) - (area.top + area.bottom);
+                return std::abs(dx) <= 1 && std::abs(dy) <= 1;
+            };
+            // A CI desktop's taskbar can come back after the placement was computed, so the window
+            // may be centered on the whole monitor rather than on the work area it has now.
+            const bool ok = centered(monitor.rcWork) || centered(monitor.rcMonitor);
+            if (!ok) std::fprintf(stderr,
+                "FAIL not centered window=%ld,%ld,%ld,%ld work=%ld,%ld,%ld,%ld monitor=%ld,%ld,%ld,%ld\n",
+                rect.left, rect.top, rect.right, rect.bottom,
+                monitor.rcWork.left, monitor.rcWork.top, monitor.rcWork.right, monitor.rcWork.bottom,
+                monitor.rcMonitor.left, monitor.rcMonitor.top, monitor.rcMonitor.right, monitor.rcMonitor.bottom);
+            passed &= ok;
+        }
+        press(WM_SYSKEYDOWN, VK_RETURN, start_fullscreen);
+        press(WM_SYSKEYDOWN, VK_RETURN, !start_fullscreen);
+        press(WM_KEYDOWN, VK_F11, start_fullscreen);
+    }
+    passed &= destroy(presenter);
+    if (passed) std::puts(start_fullscreen ? "PASS F11 leaves fullscreen centered" : "PASS F11 and Alt+Enter toggle fullscreen");
+    return passed;
+}
+
+// A query on a lost device must report the loss, not stay pending forever.
+static bool testLostQuery()
+{
+    struct Context {
+        long result;
+        long GetData(void *, uint64_t *, size_t, unsigned) { return result; }
+    };
+    struct Device {
+        long reason;
+        long GetDeviceRemovedReason() { return reason; }
+    };
+    const long lost = static_cast<long>(0x887A0006u); // DXGI_ERROR_DEVICE_HUNG
+    const auto poll = [](long result, long reason) {
+        Context context{result};
+        Device device{reason};
+        uint64_t count = 0u;
+        return recompD3dQueryData(&context, &device, static_cast<void *>(nullptr), &count);
+    };
+    const bool passed = poll(1, 0) == 1 && poll(1, lost) == lost && poll(0, 0) == 0 &&
+        poll(0, lost) == 0 && poll(lost, lost) == lost;
+    if (!passed) std::fprintf(stderr, "FAIL a query on a lost device stays pending\n");
+    return passed;
+}
 
 /* A lost device is made again in the same window: the counts the guest waits
    for still resolve, an open count resolves as 0 pixels, and a cached texture
@@ -11,7 +98,8 @@ static bool testDeviceRecovery()
     if (!GetTempPathA(MAX_PATH, folder) || !GetTempFileNameA(folder, "dev", 0, path)) return false;
     _putenv_s("RECOMP_D3D_FRAME_DUMP", path);
     RecompD3dPresenter *presenter = nullptr;
-    bool passed = expect("create device recovery", d3d_backend_create(&config, &presenter));
+    bool passed = testLostQuery();
+    passed &= expect("create device recovery", d3d_backend_create(&config, &presenter));
     if (passed && d3d_backend_uses_warp(presenter)) {
         ++skipped_tests;
         std::puts("SKIP device recovery: startup uses WARP");

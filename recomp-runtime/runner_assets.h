@@ -18,6 +18,10 @@ void recomp_runner_assets_reset(void);
 /* Zeroed guest memory for this boot. The features' needs are fixed, so a
    full area stops the runner. */
 uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment);
+/* For optional assets: returns 0 instead of stopping when the area cannot fit
+   the request and still keep RECOMP_RUNNER_LATE_RESERVE bytes. */
+enum { RECOMP_RUNNER_LATE_RESERVE = 0x1000u }; /* combo_hud.c asks for two palettes during a fight */
+uint32_t recomp_runner_try_alloc(uint32_t size, uint32_t alignment);
 
 /* ---- Sprites ---------------------------------------------------------- */
 
@@ -25,7 +29,7 @@ uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment);
    12-byte rectangle {left, top, right, bottom, u16 index, u16 group} and
    0xaa9b0 its texture entry {texture, palette}. The game has 0x1a5 groups,
    which it loads and unloads by number, so the runner's are a group past them. */
-enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 68 };
+enum { RECOMP_RUNNER_SPRITE_GROUP = 0x1f0, RECOMP_RUNNER_SPRITE_SLOTS = 70 };
 enum {
     RECOMP_RUNNER_SPRITE_PC_LABEL = 0,  /* the main menu's PC Settings label and pictures, with PC_WIDE */
     RECOMP_RUNNER_SPRITE_PC_PICTURE = 1,
@@ -55,7 +59,9 @@ enum {
     RECOMP_RUNNER_SPRITE_CHRISTIE_FACE_ALT = 25,
     RECOMP_RUNNER_SPRITE_CHRISTIE_RECORD_FACE = 26, /* her 52x24 Ranking and records row face */
     RECOMP_RUNNER_SPRITE_CHRISTIE_RECORD_FACE_ALT = 27,
-    RECOMP_RUNNER_SPRITE_REBIND = 28,      /* Button Config's rebind art to the last slot: an atlas, then its cells (rebind_art.c) */
+    RECOMP_RUNNER_SPRITE_REBIND = 28,      /* Button Config's rebind art, through slot 67: an atlas, then its cells (rebind_art.c) */
+    RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON = 68, /* her 60x33 Team Battle icons, cut out of her Character Select ones */
+    RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON_ALT = 69,
 };
 static inline uint32_t recomp_runner_sprite_id(unsigned slot)
 {

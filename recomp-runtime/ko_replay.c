@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ko_replay.h"
+#include "christie.h"
 #include "kernel_abi.h"
 
 #include <stdio.h>
@@ -48,6 +49,8 @@
    - A KO of the stage's (KO_KIND 3: hazards, fences, falls into another
      area, which the multi-angle mode never takes and some stages never
      replay) gets no replay at all: neither ours nor the game's.
+   - Christie's list (0x14) is empty, so while ours runs hers holds one of
+     her strikes (christie_list_begin).
    - Its pass step times the passes as Tekken Tag Tournament's replay does
      (measured from footage at 60 frames a second; RecompKoReplayTiming): the cut comes `cut` frames past the KO; the earlier
      passes show `before` frames up to the hit and `after` past it, the last
@@ -93,6 +96,8 @@ enum {
     REPLAY_STAGE = 4u,
     PASSES = 3u,            /* the most the multi-angle mode has cameras for */
     CHARACTERS = 25u,
+    CHRISTIE = 0x14u,
+    CHRISTIE_STRIKE = 0x127u, /* 6F+K's first hit */
 };
 
 
@@ -135,6 +140,28 @@ int recomp_ko_replay_listed_move(uint8_t character)
     return move == 0xffffu ? -1 : (int)move;
 }
 
+/* For a KO by Christie, whose list is empty: a list of one strike. Not the
+   KO's own move: some of hers (6F+K's second hit) have no timing (0x109a10),
+   for which the task drops a strike KO to the single pass.
+   The list it replaced, for christie_list_end, or 0 when left alone. */
+static uint32_t christie_list_begin(void)
+{
+    if (*recomp_memory(KO_CHARACTER, 1u) != CHRISTIE || recomp_ko_replay_listed_move(CHRISTIE) >= 0) return 0u;
+    const uint32_t list = recomp_christie_ko_replay_list();
+    uint32_t *entry = recomp_memory_u32(MOVE_LISTS + 4u * CHRISTIE);
+    const uint32_t old = *entry;
+    if (list == 0u || old == 0u) return 0u;
+    *recomp_memory_u16(list) = CHRISTIE_STRIKE;
+    *recomp_memory_u16(list + 2u) = 0xffffu;
+    *entry = list;
+    return old;
+}
+
+static void christie_list_end(uint32_t old)
+{
+    if (old != 0u) *recomp_memory_u32(MOVE_LISTS + 4u * CHRISTIE) = old;
+}
+
 static float position(void)
 {
     float value;
@@ -166,6 +193,7 @@ static void run_replay(void)
     uint8_t *human = recomp_memory(HUMAN + SIDE_STRIDE * winner, 1u);
     const uint8_t was_human = *human;
     const uint16_t old_move = *recomp_memory_u16(KO_MOVE);
+    const uint32_t christie_list = christie_list_begin();
     const int move = recomp_ko_replay_listed_move(*recomp_memory(KO_CHARACTER, 1u));
     /* The newest frame is `cut` past the KO's. */
     const RecompKoReplayTiming *timing = &state.timing;
@@ -203,6 +231,7 @@ static void run_replay(void)
     memcpy(recomp_memory(START_TABLES_ZERO, 12u), tables + 3, 12u);
     *human = was_human;
     *recomp_memory_u16(KO_MOVE) = old_move;
+    christie_list_end(christie_list);
     *recomp_memory(WINNER, 1u) = old_winner;
     *recomp_memory_u32(ROUND_STAGE) = round_stage;
     *recomp_memory(STAGE, 1u) = stage;

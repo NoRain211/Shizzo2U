@@ -3,7 +3,8 @@
    presenters (RECOMP_SHADER_CACHE). Entries are stored as <key_hex>.<ext>
    under the cache directory, written atomically via per-thread temp files,
    and pruned per extension on an amortized cadence so different shader
-   formats (.dxbc, .spv, .dxil, .msl) never evict one another. */
+   formats (.dxbc, .spv, .dxil, .msl) and SDL_GPU pipeline records (.pipeline)
+   never evict one another. */
 #ifndef DOA2U_RECOMP_D3D_SHADER_CACHE_H
 #define DOA2U_RECOMP_D3D_SHADER_CACHE_H
 

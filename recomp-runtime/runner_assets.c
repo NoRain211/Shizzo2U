@@ -43,17 +43,32 @@ void recomp_runner_assets_reset(void)
     redirect_from = redirect_to = 0u;
 }
 
+static uint32_t place(uint32_t size, uint32_t alignment, uint32_t reserve)
+{
+    const uint32_t limit = XBOX_RUNNER_ASSET_SIZE - reserve;
+    if (alignment == 0u || (alignment & (alignment - 1u)) != 0u) return 0u;
+    if (cursor > UINT32_MAX - (alignment - 1u)) return 0u;
+    const uint32_t start = (cursor + alignment - 1u) & ~(alignment - 1u);
+    if (size > limit || start > XBOX_RUNNER_ASSET_BASE + limit - size) return 0u;
+    cursor = start + size;
+    return start;
+}
+
+uint32_t recomp_runner_try_alloc(uint32_t size, uint32_t alignment)
+{
+    return place(size, alignment, RECOMP_RUNNER_LATE_RESERVE);
+}
+
 uint32_t recomp_runner_alloc(uint32_t size, uint32_t alignment)
 {
-    const uint32_t start = (cursor + alignment - 1u) & ~(alignment - 1u);
-    if (size > XBOX_RUNNER_ASSET_SIZE || start > XBOX_RUNNER_ASSET_BASE + XBOX_RUNNER_ASSET_SIZE - size) {
+    const uint32_t start = place(size, alignment, 0u);
+    if (start == 0u) {
         fprintf(stderr,
             "recomp runner-assets: full (used=%u/%u request=%u align=%u)\n",
             cursor - XBOX_RUNNER_ASSET_BASE, XBOX_RUNNER_ASSET_SIZE, size, alignment);
         recomp_stop(2, "runner-assets:full");
         return 0u;
     }
-    cursor = start + size;
     return start;
 }
 

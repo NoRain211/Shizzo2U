@@ -17,6 +17,8 @@ extern "C" {
 void recomp_cpu_costume_install(bool online);
 /* Turns random costumes on or off at once (PC Settings). */
 void recomp_cpu_costume_set_enabled(bool enabled);
+/* Whether a random pick may be a costume imported from DOA1 or DOA1U; on at first. */
+void recomp_cpu_costume_set_doa1(bool allowed);
 /* DOA ONLINE's logon state: while online the setting stays off but is kept. */
 void recomp_cpu_costume_set_online(bool online);
 bool recomp_cpu_costume_enabled(void);

@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "host_notice.h"
+#include "host_time.h"
 #include "live_chat.h"
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
@@ -125,11 +127,17 @@ int main()
         state.font_panel != nullptr && state.font_body != nullptr &&
         state.font_header != nullptr && state.font_small != nullptr);
 
+#ifdef RECOMP_HAS_ROBOTO_FONT
+    expect("the font has a glyph for a dash", state.font_panel->FindGlyphNoFallback(0x2014) != nullptr);
+#endif
+
     RecompOverlayText empty_text{};
     recomp_overlay_clear(&empty_text);
     recomp_overlay_hud_set_hidden(false);
-    recomp_overlay_hud_publish_frame_data(nullptr);
-    recomp_overlay_hud_publish_netplay(nullptr);
+    /* Every snapshot is published at 0.0, which never expires, so a slow render still draws it.
+       overlay_hud_test.c covers the expiry. */
+    recomp_overlay_hud_publish_frame_data_at(nullptr, 0.0);
+    recomp_overlay_hud_publish_netplay_at(nullptr, 0.0);
 
     /* A 16:9 picture in a 640x480 window starts at y=60 and is 360 pixels tall. */
     const uint8_t kid[8] = {1u};
@@ -148,6 +156,28 @@ int main()
     }
     expect("TV chat renders above the watching bar", chat_bottom > 0.0f && chat_bottom < 60.0f + 412.0f * 0.75f);
     recomp_live_chat_reset();
+
+    expect("no notice, no overlay", !recomp_overlay_imgui_has_content(&empty_text));
+    recomp_host_notice_show("Update v9.9.9 is available. Open the Launcher to update; online play needs the same version.",
+        recomp_host_monotonic_ms_u64());
+    expect("a notice alone needs the overlay", recomp_overlay_imgui_has_content(&empty_text));
+    ImDrawData *notice = nullptr;
+    for (int frame = 0; frame < 3; ++frame)
+        notice = recomp_overlay_imgui_render(state, 640u, 480u, 16.0f / 9.0f, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+    float left = 640.0f, right = 0.0f, top = 480.0f, bottom = 0.0f;
+    if (notice != nullptr) {
+        for (const auto *list : notice->CmdLists)
+            for (const auto &v : list->VtxBuffer) {
+                left = std::min(left, v.pos.x);
+                right = std::max(right, v.pos.x);
+                top = std::min(top, v.pos.y);
+                bottom = std::max(bottom, v.pos.y);
+            }
+    }
+    expect("the notice is centered below the life bars and wraps", left > 60.0f && right < 580.0f &&
+        std::abs(left + right - 640.0f) < 4.0f && top > 80.0f && bottom > top + 20.0f && bottom < 240.0f);
+    recomp_host_notice_show("", 0u);
 
     /* Worst-case strings across all 3 pages + top Frame Meter */
     RecompOverlayFrameData fd{};
@@ -190,7 +220,7 @@ int main()
     for (uint8_t page = 0u; page < RECOMP_FRAME_DATA_PAGES; ++page) {
         fd.page = page;
         fd.locked = (page == RECOMP_FRAME_DATA_PAGE_RIGHT);
-        recomp_overlay_hud_publish_frame_data(&fd);
+        recomp_overlay_hud_publish_frame_data_at(&fd, 0.0);
         ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("frame data page emits draw commands",
@@ -216,7 +246,7 @@ int main()
         ns.history[i].stalled = (i == 15u) ? 1u : 0u;
         ns.history[i].ping_known = i >= 2u ? 1u : 0u; /* first buckets predate the ping */
     }
-    recomp_overlay_hud_publish_netplay(&ns);
+    recomp_overlay_hud_publish_netplay_at(&ns, 0.0);
 
     /* Test 480p, 4:3 720p, 1080p, 4K, 21:9, and narrow 400x600 without crashing */
     const uint32_t sizes[6][2] = {
@@ -225,11 +255,8 @@ int main()
     };
     for (const auto &sz : sizes) {
         const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
-        /* A new size rebuilds the fonts, which can outlast a snapshot on a busy PC: do that first. */
-        recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
-            stubInvalidateFonts, stubNewFrame, nullptr);
-        recomp_overlay_hud_publish_frame_data(&fd);
-        recomp_overlay_hud_publish_netplay(&ns);
+        recomp_overlay_hud_publish_frame_data_at(&fd, 0.0);
+        recomp_overlay_hud_publish_netplay_at(&ns, 0.0);
         ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("combined frame data + netplay renders cleanly across resolutions",
@@ -264,6 +291,27 @@ int main()
             }
         expect("swimsuit icon on idle row, selected row and docked browser header", icon);
         expect("single-side browser leaves active fighter portrait unobstructed", !ownPortraitCovered);
+    }
+    /* An inactive COS. row with a non-empty hint renders the bottom variant hint bar (y = 449). */
+    {
+        RecompOverlayText idleHint{};
+        idleHint.suits[0].visible = true;
+        idleHint.suits[0].active = false;
+        idleHint.suits[0].browsing = false;
+        std::strcpy(idleHint.suits[0].title, "All costumes   Up from COS. 1");
+        auto hasBottomBar = [](const ImDrawData *dd) {
+            for (int i = 0; dd && i < dd->CmdListsCount; ++i)
+                for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                    if (v.pos.y >= 448.f && v.pos.y <= 472.f) return true;
+            return false;
+        };
+        ImDrawData *noHint = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &idleHint,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("idle COS. row without hint omits bottom hint bar", !hasBottomBar(noHint));
+        std::strcpy(idleHint.suits[0].hint, "< Left/Right >   COS. 2   1/4");
+        ImDrawData *withHint = recomp_overlay_imgui_render(state, 640u, 480u, 4.f / 3.f, &idleHint,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("idle COS. row with non-empty hint renders bottom hint bar", hasBottomBar(withHint));
     }
     suits.suits[0].browsing = false;
     std::strcpy(suits.suits[0].title, "DOAXBV   < Alpha >  1/307");
@@ -395,6 +443,25 @@ int main()
     ImDrawData *dd_hidden = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("photo mode hide draws nothing", dd_hidden == nullptr);
+    /* The screenshot toast and the netplay notice still show there. */
+    const auto drawnVertices = [&](const RecompOverlayText &text) {
+        const ImDrawData *dd = recomp_overlay_imgui_render(state, 1280u, 720u, 4.0f / 3.0f, &text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        for (int i = 0; dd != nullptr && i < dd->CmdListsCount; ++i)
+            for (const ImDrawVert &v : dd->CmdLists[i]->VtxBuffer)
+                expect("messages stay inside the picture", v.pos.x >= 160.0f && v.pos.x <= 1120.0f &&
+                    v.pos.y >= 0.0f && v.pos.y <= 720.0f);
+        return dd != nullptr ? dd->TotalVtxCount : 0;
+    };
+    expect("no overlay content without a message", !recomp_overlay_imgui_has_content(&empty_text));
+    recomp_overlay_hud_show_toast("Screenshot saved");
+    expect("a toast is overlay content", recomp_overlay_imgui_has_content(&empty_text));
+    const int toast_vertices = drawnVertices(empty_text);
+    expect("the toast draws in photo mode", toast_vertices > 0);
+    recomp_overlay_hud_publish_notice_at("WAITING FOR OPPONENT", "ENDING THE SESSION IN 14 S", 0.0);
+    expect("the netplay notice draws", drawnVertices(empty_text) > toast_vertices);
+    recomp_overlay_hud_publish_notice_at(nullptr, nullptr, 0.0);
+    recomp_overlay_hud_show_toast_at("", -1e9); /* over long ago */
     recomp_overlay_hud_set_hidden(false);
 
     /* Free camera modal text suppresses fight HUDs so hint never overlaps Skill Info.
@@ -413,17 +480,36 @@ int main()
     expect("modal text renders cleanly", dd_cam != nullptr && dd_cam->CmdListsCount > 0);
 
     /* Netplay alone (lockstep + loopback variants) */
-    recomp_overlay_hud_publish_frame_data(nullptr);
+    recomp_overlay_hud_publish_frame_data_at(nullptr, 0.0);
     ns.window = 0u;
     ns.stalled = false;
     ns.loopback = true;
-    recomp_overlay_hud_publish_netplay(&ns);
+    recomp_overlay_hud_publish_netplay_at(&ns, 0.0);
     ImDrawData *dd_net = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     expect("netplay alone renders cleanly",
         dd_net != nullptr && dd_net->CmdListsCount > 0 && dd_net->TotalVtxCount > 80);
 
-    recomp_overlay_hud_publish_netplay(nullptr);
+    /* The desync banner alone, inside every window and near the top of the picture. */
+    RecompOverlayNetplayStats banner{};
+    banner.banner = RECOMP_DESYNC_BANNER_VOID;
+    for (const auto &sz : sizes) {
+        const float aspect = static_cast<float>(sz[0]) / static_cast<float>(sz[1]);
+        recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        recomp_overlay_hud_publish_netplay_at(&banner, 0.0);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, sz[0], sz[1], aspect, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+        bool inside = dd != nullptr && dd->TotalVtxCount > 80;
+        if (dd != nullptr)
+            for (const auto *list : dd->CmdLists)
+                for (const auto &v : list->VtxBuffer)
+                    inside = inside && v.pos.x >= 0.0f && v.pos.x <= static_cast<float>(sz[0]) &&
+                        v.pos.y >= 0.0f && v.pos.y <= static_cast<float>(sz[1]) * 0.4f;
+        expect("desync banner renders without the netplay card", inside);
+    }
+
+    recomp_overlay_hud_publish_netplay_at(nullptr, 0.0);
 
     /* Stage Select variant discoverability cue renders inside layout.hud across
        resolutions and aspect ratios (including pillarboxed 4:3, letterboxed 16:9,
@@ -437,7 +523,7 @@ int main()
     std::strcpy(sv.label, "Snowing + Snowman");
     std::strcpy(sv.key_up, "Up");
     std::strcpy(sv.key_down, "Down");
-    recomp_overlay_hud_publish_stage_variant(&sv);
+    recomp_overlay_hud_publish_stage_variant_at(&sv, 0.0);
     expect("stage variant cue reports overlay content",
         recomp_overlay_imgui_has_content(&empty_text));
 
@@ -458,9 +544,7 @@ int main()
     for (const auto &c : sv_cases) {
         const RecompOverlayHudLayout l = recomp_overlay_hud_compute_layout(
             static_cast<float>(c.w), static_cast<float>(c.h), c.aspect, false, false, false, false);
-        /* As above: rebuild the fonts before the snapshot starts to age. */
-        recomp_overlay_imgui_render(state, c.w, c.h, c.aspect, &suits, stubInvalidateFonts, stubNewFrame, nullptr);
-        recomp_overlay_hud_publish_stage_variant(&sv);
+        recomp_overlay_hud_publish_stage_variant_at(&sv, 0.0);
         ImDrawData *dd = recomp_overlay_imgui_render(state, c.w, c.h, c.aspect, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("stage variant pill emits draw commands",
@@ -489,7 +573,7 @@ int main()
         sv.icon = icon;
         sv.confirming = (icon == RECOMP_STAGE_ICON_CALM);
         sv.input_style = (icon & 1u) ? RECOMP_OVERLAY_INPUT_PLAYSTATION : RECOMP_OVERLAY_INPUT_XBOX;
-        recomp_overlay_hud_publish_stage_variant(&sv);
+        recomp_overlay_hud_publish_stage_variant_at(&sv, 0.0);
         ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("stage variant icon renders cleanly",
@@ -511,11 +595,29 @@ int main()
     ImDrawData *dd_sv_modal = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &modal_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     const int vtx_with_sv = dd_sv_modal != nullptr ? dd_sv_modal->TotalVtxCount : 0;
-    recomp_overlay_hud_publish_stage_variant(nullptr);
+    recomp_overlay_hud_publish_stage_variant_at(nullptr, 0.0);
     ImDrawData *dd_no_sv_modal = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &modal_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
     const int vtx_without_sv = dd_no_sv_modal != nullptr ? dd_no_sv_modal->TotalVtxCount : 0;
     expect("modal text suppresses stage variant pill", vtx_with_sv > 0 && vtx_with_sv == vtx_without_sv);
+
+    /* Modal text (such as the quit prompt) suppresses the host notice so it never covers the title,
+       and the notice returns once the modal panel closes. */
+    recomp_host_notice_show("Update v9.9.9 is available. Open the Launcher to update; online play needs the same version.",
+        recomp_host_monotonic_ms_u64());
+    ImDrawData *dd_notice_modal = nullptr;
+    for (int frame = 0; frame < 3; ++frame)
+        dd_notice_modal = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &modal_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+    const int vtx_notice_modal = dd_notice_modal != nullptr ? dd_notice_modal->TotalVtxCount : 0;
+    expect("modal quit prompt suppresses the host notice", vtx_notice_modal == vtx_without_sv);
+    ImDrawData *dd_notice_after = nullptr;
+    for (int frame = 0; frame < 3; ++frame)
+        dd_notice_after = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
+            stubInvalidateFonts, stubNewFrame, nullptr);
+    expect("host notice draws again after modal quit prompt closes",
+        dd_notice_after != nullptr && dd_notice_after->TotalVtxCount > 0);
+    recomp_host_notice_show("", 0u);
 
     /* Random hint pill renders inside layout.hud on normal viewports and skips
        drawing rather than overflowing a very narrow HUD window. */
@@ -523,7 +625,7 @@ int main()
     rh.visible = true;
     rh.input_style = RECOMP_OVERLAY_INPUT_KEYBOARD;
     std::strcpy(rh.key, "Space");
-    recomp_overlay_hud_publish_random_hint(&rh);
+    recomp_overlay_hud_publish_random_hint_at(&rh, 0.0);
     {
         const RecompOverlayHudLayout normal = recomp_overlay_hud_compute_layout(
             1920.0f, 1080.0f, 16.0f / 9.0f, false, false, false, false);
@@ -548,8 +650,45 @@ int main()
             &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
         expect("random hint pill skipped when wider than narrow HUD", dd_rh_narrow == nullptr);
     }
-    recomp_overlay_hud_publish_random_hint(nullptr);
+    recomp_overlay_hud_publish_random_hint_at(nullptr, 0.0);
 
+    /* The Sparring record pill sits under the Frame Meter when that shows. */
+    RecompOverlaySparringRecord record{true, RECOMP_OVERLAY_SPARRING_PLAYING, "PLAY 1.2s / 3.5s [LOOP]"};
+    recomp_overlay_hud_publish_sparring_record_at(&record, 0.0);
+    {
+        const RecompOverlayHudLayout normal = recomp_overlay_hud_compute_layout(
+            1920.0f, 1080.0f, 16.0f / 9.0f, false, false, false, false);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f,
+            &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        expect("sparring record pill draws", dd != nullptr && dd->TotalVtxCount > 20);
+        bool below_bar = true;
+        for (int i = 0; dd != nullptr && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                below_bar = below_bar && v.pos.y >= normal.hud.y0 + normal.hud.height() * (79.0f / 480.0f) &&
+                    v.pos.y <= normal.hud.y0 + normal.hud.height() * 0.25f;
+        expect("sparring record pill clears the info bar", below_bar);
+        expect("sparring record pill skipped on a narrow HUD", recomp_overlay_imgui_render(state, 64u, 480u,
+            64.0f / 480.0f, &empty_text, stubInvalidateFonts, stubNewFrame, nullptr) == nullptr);
+    }
+    recomp_overlay_hud_publish_sparring_record_at(nullptr, 0.0);
+
+    /* The disconnect notice, em dash and all, fits a 4:3 and a narrow picture. */
+    recomp_overlay_hud_publish_hud_notice("Controller disconnected \xe2\x80\x94 reconnect pad or use keyboard");
+    for (const uint32_t width : {1920u, 640u, 320u}) {
+        const RecompOverlayHudLayout area = recomp_overlay_hud_compute_layout(
+            static_cast<float>(width), 480.0f, static_cast<float>(width) / 480.0f, false, false, false, false);
+        ImDrawData *dd = recomp_overlay_imgui_render(state, width, 480u, static_cast<float>(width) / 480.0f,
+            &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
+        bool inside = dd != nullptr && dd->TotalVtxCount > 100;
+        for (int i = 0; inside && i < dd->CmdListsCount; ++i)
+            for (const auto &v : dd->CmdLists[i]->VtxBuffer)
+                inside = inside && v.pos.x >= area.hud.x0 && v.pos.x <= area.hud.x1;
+        expect("disconnect notice stays inside layout.hud", inside);
+    }
+#ifdef RECOMP_HAS_ROBOTO_FONT
+    expect("notice font has the em dash", state.font_body->FindGlyphNoFallback(0x2014) != nullptr);
+#endif
+    recomp_overlay_hud_publish_hud_notice(nullptr);
 
     /* Shattered Glass Stage Select (23 stages + variant pills + online countdown) */
     RecompOverlayStageSelect ss{};
@@ -566,10 +705,7 @@ int main()
         ss.entries[i].variant_count = (i == 4u || i == 9u) ? 2u : (i == 8u || i == 21u ? 4u : 1u);
         ss.entries[i].is_tag_arena = (i >= 16u && i <= 20u);
     }
-    /* The fonts rebuild for this size, which can outlast a snapshot on a busy PC: do that first. */
-    recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &suits,
-        stubInvalidateFonts, stubNewFrame, nullptr);
-    recomp_overlay_stage_select_publish(&ss);
+    recomp_overlay_stage_select_publish_at(&ss, 0.0);
     expect("stage select marks overlay active", recomp_overlay_imgui_has_content(&empty_text));
     ImDrawData *dd_ss = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &empty_text,
         stubInvalidateFonts, stubNewFrame, nullptr);
@@ -584,7 +720,7 @@ int main()
         const float aspect = static_cast<float>(w) / static_cast<float>(h);
         recomp_overlay_imgui_render(state, w, h, aspect, &empty_text, stubInvalidateFonts, stubNewFrame, nullptr);
         std::this_thread::sleep_for(std::chrono::milliseconds(16)); /* the live scene fades in over time */
-        recomp_overlay_stage_select_publish(&ss);
+        recomp_overlay_stage_select_publish_at(&ss, 0.0);
         ImDrawData *dd = recomp_overlay_imgui_render(state, w, h, aspect, &empty_text,
             stubInvalidateFonts, stubNewFrame, nullptr);
         expect("wide hero renders", dd != nullptr && dd->TotalVtxCount > 300);
@@ -639,7 +775,7 @@ int main()
         browser.suits[1].tile_count = 2u;
         browser.suits[1].tiles[1].picture = 6u; /* still in its cell from the page above */
         const auto draws = [&](const RecompOverlayText &text, uint64_t texture) {
-            recomp_overlay_stage_select_publish(&ss);
+            recomp_overlay_stage_select_publish_at(&ss, 0.0);
             ImDrawData *dd = recomp_overlay_imgui_render(state, 1920u, 1080u, 16.0f / 9.0f, &text,
                 stubInvalidateFonts, stubNewFrame, nullptr);
             for (int i = 0; dd != nullptr && i < dd->CmdListsCount; ++i)

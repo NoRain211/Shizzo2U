@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* The SDL_GPU presenter's test hooks. d3d_presenter_sdl_gpu.cpp includes this
    after its internals, whose shader table it uses; it sits in its own file to
-   keep that one under public-export.json's file size limit. Hooks only SDL_GPU
-   has are declared in d3d_presenter_sdl_gpu_test.h. */
-#include "d3d_presenter_sdl_gpu_test.h"
+   keep that one under public-export.json's file size limit. */
 
 unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter)
 {
@@ -16,6 +14,14 @@ unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter)
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter)
 {
     if (presenter->precompile.joinable()) presenter->precompile.join();
+}
+
+void d3d_backend_pipeline_counts(RecompD3dPresenter *presenter, unsigned &drawn, unsigned &waiting)
+{
+    d3d_backend_join_precompile(presenter);
+    drawn = static_cast<unsigned>(presenter->pipelines.size());
+    waiting = 0u;
+    for (const auto &entry : presenter->warm_pipelines) waiting += entry.second != nullptr;
 }
 
 void d3d_backend_wait_upscales(RecompD3dPresenter *presenter)

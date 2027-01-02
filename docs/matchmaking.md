@@ -34,7 +34,11 @@ none. Each line counts the accounts, sessions, friends, requests, invites,
 mutes, stats and feedback, the CONNECT pairs and the cached answers and their
 KiB, then the relayed packets and KiB, the packets over a cap and the packets
 whose cookie was refused since the line before (a new socket's first request
-is one of them). It holds no addresses or names.
+is one of them), and last the deployed version. It holds no addresses or names.
+
+`--healthcheck` asks the server at `--address` (127.0.0.1 by default) and
+`--port` for an answer and exits 0 when one comes, 1 when none does. It asks
+without a cookie, so it creates nothing on the server.
 
 SIGTERM or Ctrl+C ends the server cleanly: it closes the socket and writes
 what changed to the store before it exits, so `systemctl stop` or a restart
@@ -51,6 +55,11 @@ logs routine searches, finds, stat reads/writes, leaderboards, presence
 changes, pair expiry, and refusals that a sender without a logon can cause
 (LOGON with no live challenge or bad arguments, requests from an offline
 socket) or that repeat per packet (pair cap).
+
+`MATCHMAKER_LATEST_VERSION` (such as `0.9.2`), or without it a `VERSION` file
+beside `matchmaker.py`, names the newest release. The server reads it once at
+start and tells it to each player who logs on, and the runner shows an update
+notice when its own version is older. With neither, it says nothing.
 
 The runner's built-in server is a deployed one; [Deploying](#deploying) says
 how it is set up. The relay costs bandwidth: a Live session sends about 60
@@ -94,10 +103,17 @@ These steps set up one like it.
    reinstall `matchmaker.py`, `matchmaker_store.py`, `matchmaker_tv.py`,
    `ed25519.py` and `matchmaker.service` with the first two commands, then run
    `sudo systemctl daemon-reload` and `sudo systemctl restart doa2u-matchmaker`.
+   For the update notice, also install the release ZIP's `VERSION` file into
+   `/opt/doa2u-matchmaker` after each release, before the restart.
    The service keeps its store in `/var/lib/doa2u-matchmaker/live.json`
    (systemd makes the folder, readable by the service alone), so accounts,
    friends, stats and the server's Ed25519 key outlive a restart.
    `journalctl -u doa2u-matchmaker -f` shows a status line every minute.
+
+   The startup and status lines name the deployed version from a `VERSION`
+   file beside `matchmaker.py`. Write it with each install, before the restart:
+
+       git describe --tags --always | sudo tee /opt/doa2u-matchmaker/VERSION
 6. From home, run the game with `RECOMP_LIVE_SERVER=<VM address>:47700`
    (or `[<VM IPv6 address>]:47700` for a literal IPv6 address)
    and log on. The next status line
@@ -112,6 +128,31 @@ These steps set up one like it.
    built-in server instead. Both should log on and see the other's
    session in the Live pages, which is also the first test of punching
    through real routers.
+
+## Backup and uptime
+
+The store is one JSON file that the server replaces whole (write, sync,
+rename), so a plain copy is always a complete store, even while it runs. It
+holds every account's key and the server's Ed25519 seed: keep each copy as
+private as the original. Losing the seed locks out players whose runner
+pinned the old key. As root, `/etc/cron.d/doa2u-matchmaker` keeps 30 daily
+copies and restarts a server that stopped answering:
+
+    0 5 * * * root install -D -m 0600 /var/lib/doa2u-matchmaker/live.json /var/backups/doa2u-matchmaker/live-$(date +\%F).json && find /var/backups/doa2u-matchmaker -name 'live-*.json' -mtime +30 -delete
+    */5 * * * * root python3 /opt/doa2u-matchmaker/matchmaker.py --healthcheck >/dev/null || systemctl restart doa2u-matchmaker
+
+Copy the newest one off the VM too, for example with `scp`. To restore, stop
+the service, put the copy back as `live.json` in the same folder and start it:
+
+    sudo systemctl stop doa2u-matchmaker
+    sudo cp /var/backups/doa2u-matchmaker/live-<date>.json /var/lib/doa2u-matchmaker/live.json
+    sudo systemctl start doa2u-matchmaker
+
+`cp` onto the existing file keeps its owner, which the service needs. From
+another machine, the same probe checks the firewalls and DNS as well; run it
+from any scheduler that reports a failed command:
+
+    python3 tools/matchmaker.py --healthcheck --address <name or address> --port 47700
 
 ## Packets
 
@@ -148,9 +189,11 @@ stops, as when a player drops: the runner tells the host until the opponent is
 out of the session, and holds back the opponent's datagrams meanwhile, so
 character select cannot go on with two different lists. A player's cursor skips
 costumes only the other one has, and a costume the viewer lacks draws as a stock
-one of that fighter. A costume whose bone lengths differ from that stock one's
-needs both players to have it, since bones move the hit boxes; so does Christie,
-with the same files. A stand-in also drops the joint blending some stock
+one of that fighter. DOA4's extra hairstyles go in the list on their own, each
+after its costume, because how many a player has depends on their other mods.
+The slots left after both players' costumes go to those both have. A costume
+whose bone lengths differ from that stock one's needs both players to have it,
+since bones move the hit boxes; so does Christie, with the same files. A stand-in also drops the joint blending some stock
 costumes ask for (CAT tag 10), which the desync check would see; the note DOA TV
 viewers get names the fight's blending, and a spectator in the room asks a
 fighter for it, and gets no fight in an added costume before it has that. A viewer without the players' Christie,
@@ -158,6 +201,16 @@ or without a costume of theirs whose bones differ from its stand-in's,
 leaves the match with a message; a spectator in the room gets that message
 instead of the fight's records, until the next fight or, for Christie, until
 the fighter's list shows the same files for her.
+
+The launchers' **Added Costumes** and **Christie** switches do not change the
+digest either. A player who turned one off meets the same players, and counts
+in all of the above as one who never imported them, but is not told to add what
+they turned off.
+
+DOAXBV swimsuits are only drawn, so they need no agreement. On the same channel
+(first byte 5) each runner sends the suit number each of its player's girls
+wears, on every change and once a second. The others draw it over that player's
+fighter from their own disc.
 
 | Kind | From | Body | Answer |
 | --- | --- | --- | --- |
@@ -195,7 +248,7 @@ rather than applied twice.
 The periodic status line holds only counts:
 `live: accounts 3, online 1, sessions 1, spectators 0, connects 0, pushes 0, friends 2,
 requests 1, invites 0, mutes 0, stats 4, feedback 0, pairs 0, cache 1 (0 KiB),
-relayed 0 (0 KiB), over the cap 0, bad cookies 0`. Per-event `live event:` lines
+relayed 0 (0 KiB), over the cap 0, bad cookies 0, version v0.9.0-3-g1a2b3c4`. Per-event `live event:` lines
 controlled by `--log-level` identify players only by gamertag and virtual
 `10.x.x.x` address, never by public endpoint.
 
@@ -208,7 +261,7 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 16 SESSION_DEL | host | request, session id; zero logs off | 25 DONE |
 | 17 SEARCH | anyone | request, procedure (1), filter length and bytes | 18 RESULT, one per session |
 | 19 FIND | anyone | request, session id | 18 RESULT |
-| 20 CONNECT | either player | request, the other player's virtual address | 21 LPEER to both |
+| 20 CONNECT | either player | request, the other player's virtual address | 21 LPEER to both, or 58 NOTICE to the sender when the builds differ |
 | 21 LPEER | server | the other's virtual address, public endpoint, LAN endpoint, the pair's 8-byte token, relay flag | — |
 | 22 FRIENDS | anyone | request | 23 FRIEND, one per entry |
 | 24 FRIEND_OP | anyone | request, op, XUID, answer, session id | 25 DONE |
@@ -238,6 +291,13 @@ controlled by `--log-level` identify players only by gamertag and virtual
 | 54 TV_PUBLISH | session host or member (active fighter) while spectators > 0 | session id, stream kind (0 header, 1 frame, 2 end), payload (no request id) | 55 TV_FRAME fanned out to that session's spectators (first frame marked for mid-round sync) |
 | 56 TV_NOTIFY | server | session id, event (1 viewers/publisher, 2 lobby closed, 3 slot offer, 4 offer expired), value, extra (for event 1: 1 viewer joined, 2 count/publisher sync), XUID, optional 16-byte zero-padded joining viewer gamertag | — |
 | 57 TV_SCORE | session host, once a second while its game shows the fight | request, session id, round timer, then per side: character, life, max life | — (the 11 scoreboard bytes follow that session's TV_ROW attributes while it is fighting and the last one is at most 5 s old) |
+| 58 NOTICE | server | request it is about (0 for none), code (1 the other player has another build, 2 the latest release), then 16 bytes: that release's version, zero-padded, empty for code 1 | — |
+
+NOTICE carries a code, not text, and the runner words it (`live_bridge.cpp`).
+Code 1 answers a CONNECT to a player on another build and follows the DONE of
+a game invite to an online one; it also ends the runner's CONNECT repeats.
+Code 2 follows the LOGGED of a fresh logon, not of a heartbeat. A runner from
+before the kind ignores it, and an older server never sends it.
 
 A RESULT row is the session id, its key, the host's XUID, gamertag and
 virtual address, the four slot counts and the attributes. A FRIEND row is the

@@ -115,11 +115,28 @@ int main()
         if (passed) passed = checkReverbCapture(recording, 1, false);
         if (passed) passed = checkReverbCapture(recording, 1, true);
         if (passed) {
+            {
+                /* XAudio2 keeps a submix that a retired voice still sends to. */
+                ScopedSrwLock lock(output_mutex);
+                joinReaper();
+            }
             reverb_voice->DestroyVoice();
             reverb_voice = nullptr;
             passed = check("fresh stereo reverb", recomp_audio_output_set_reverb(&parameters) != 0);
             if (passed) passed = checkReverbCapture(recording, 2, true);
         }
+    }
+    if (passed) {
+        /* A reported loss reopens the real endpoint with its reverb. Nothing plays. */
+        callback.OnCriticalError(XAUDIO2_E_DEVICE_INVALIDATED);
+        recomp_audio_output_initialize();
+        passed = check("lost device", !engine && recomp_audio_output_ready() && !recomp_audio_output_enabled());
+        const ULONGLONG deadline = GetTickCount64() + kRetryMs + 1000;
+        while (!recomp_audio_output_enabled() && GetTickCount64() < deadline) {
+            recomp_audio_output_initialize();
+            Sleep(5);
+        }
+        passed &= check("reopened device", recomp_audio_output_enabled() && reverb_voice);
     }
     recomp_audio_output_shutdown();
     if (recording) recording->Release();

@@ -147,7 +147,49 @@ int main(void)
         !recomp_overlay_hud_take_all_at(&all, 2000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0) &&
         !all.stage_variant.visible);
     recomp_overlay_hud_publish_stage_variant(NULL);
+
+    RecompOverlaySparringRecord record = {true, RECOMP_OVERLAY_SPARRING_RECORDING, "REC 2.4s / 10.0s"};
+    recomp_overlay_hud_publish_sparring_record_at(&record, 2000.0);
+    expect("sparring record round-trips", recomp_overlay_hud_take_all_at(&all, 2100.0) &&
+        all.sparring_record.visible && all.sparring_record.state == RECOMP_OVERLAY_SPARRING_RECORDING &&
+        strcmp(all.sparring_record.label, "REC 2.4s / 10.0s") == 0);
+    expect("stale sparring record expires",
+        !recomp_overlay_hud_take_all_at(&all, 2000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0));
+    recomp_overlay_hud_publish_sparring_record(NULL);
     expect("clearing stage variant hides overlay", !recomp_overlay_hud_any_visible());
+
+    recomp_overlay_hud_publish_hud_notice_at("Lost", 3000.0);
+    expect("hud notice round-trips", recomp_overlay_hud_take_all_at(&all, 3100.0) && all.hud_notice.visible &&
+        strcmp(all.hud_notice.text, "Lost") == 0);
+    expect("stale hud notice expires",
+        !recomp_overlay_hud_take_all_at(&all, 3000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0));
+    recomp_overlay_hud_publish_hud_notice(NULL);
+    expect("clearing the hud notice hides overlay", !recomp_overlay_hud_take_all_at(&all, 3100.0));
+
+    /* The netplay notice and the toast show whether or not the HUDs are hidden. */
+    RecompOverlayMessages messages;
+    recomp_overlay_hud_set_hidden(true);
+    expect("no message at first", !recomp_overlay_hud_take_messages_at(&messages, 1000.0));
+    recomp_overlay_hud_publish_notice_at("WAITING FOR OPPONENT", "ENDING THE SESSION IN 9 S", 1000.0);
+    expect("notice round-trips while hidden", recomp_overlay_hud_take_messages_at(&messages, 1100.0) &&
+        messages.notice.visible && !messages.toast.visible &&
+        strcmp(messages.notice.title, "WAITING FOR OPPONENT") == 0 &&
+        strcmp(messages.notice.detail, "ENDING THE SESSION IN 9 S") == 0);
+    expect("a notice not presented again expires",
+        !recomp_overlay_hud_take_messages_at(&messages, 1000.0 + (double)RECOMP_OVERLAY_HUD_STALE_MS + 1.0));
+    recomp_overlay_hud_publish_notice_at(NULL, NULL, 1050.0);
+    expect("clearing the notice hides it at once", !recomp_overlay_hud_take_messages_at(&messages, 1060.0));
+
+    const double fade = 1000.0 + (double)RECOMP_OVERLAY_TOAST_HOLD_MS;
+    const double gone = fade + (double)RECOMP_OVERLAY_TOAST_FADE_MS;
+    recomp_overlay_hud_show_toast_at("Screenshot saved", 1000.0);
+    expect("toast holds while hidden", recomp_overlay_hud_take_messages_at(&messages, fade) &&
+        messages.toast.alpha == 1.0f && strcmp(messages.toast.text, "Screenshot saved") == 0);
+    expect("toast fades", recomp_overlay_hud_take_messages_at(&messages, (fade + gone) / 2.0) &&
+        messages.toast.alpha > 0.4f && messages.toast.alpha < 0.6f);
+    expect("toast ends", !recomp_overlay_hud_take_messages_at(&messages, gone));
+    expect("a clock that went back shows no toast", !recomp_overlay_hud_take_messages_at(&messages, 900.0));
+    recomp_overlay_hud_set_hidden(false);
 
     return failures == 0 ? 0 : 1;
 }

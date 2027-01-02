@@ -2,6 +2,7 @@
 """Compiler download checks without network access."""
 # Adapted from committed DOAXBV tools/test_build_prerequisites.py at 5761e89.
 import hashlib
+import http.server
 import io
 import os
 from pathlib import Path
@@ -10,6 +11,8 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 import urllib.error
@@ -233,26 +236,40 @@ class PrerequisiteTests(unittest.TestCase):
 
     def test_prefetch_cmake_downloads_linux_fetches_sdl3_only_when_system_lacks_it(self):
         build_dir = self.root / "build-linux"
-        sdl_bytes, common_bytes = b"sdl3-src", b"smaa-src"
+        sdl_bytes, non_win_bytes, common_bytes = b"sdl3-src", b"miniaudio-hdr", b"smaa-src"
         sdl_dl = (("sdl.tar.gz", "https://example.invalid/sdl.tar.gz",
                    hashlib.sha256(sdl_bytes).hexdigest()),)
+        non_win_dl = (("_deps/miniaudio/miniaudio.h", "https://example.invalid/miniaudio.h",
+                       hashlib.sha256(non_win_bytes).hexdigest()),)
         common_dl = (("common.tar.gz", "https://example.invalid/common.tar.gz",
                       hashlib.sha256(common_bytes).hexdigest()),)
         payloads = {"https://example.invalid/sdl.tar.gz": sdl_bytes,
+                    "https://example.invalid/miniaudio.h": non_win_bytes,
                     "https://example.invalid/common.tar.gz": common_bytes}
         self.download.side_effect = lambda url, **kwargs: io.BytesIO(payloads[url])
         with mock.patch.object(prerequisites, "CMAKE_LINUX_SDL3_DOWNLOAD", sdl_dl), \
+                mock.patch.object(prerequisites, "CMAKE_NON_WINDOWS_DOWNLOADS", non_win_dl), \
                 mock.patch.object(prerequisites, "CMAKE_COMMON_DOWNLOADS", common_dl), \
                 mock.patch.object(prerequisites, "_has_system_sdl3", return_value=True):
             prerequisites.prefetch_cmake_downloads(build_dir, platform_name="linux")
         self.assertFalse((build_dir / "sdl.tar.gz").exists())
+        self.assertEqual((build_dir / "_deps/miniaudio/miniaudio.h").read_bytes(), non_win_bytes)
         self.assertEqual((build_dir / "common.tar.gz").read_bytes(), common_bytes)
         with mock.patch.object(prerequisites, "CMAKE_LINUX_SDL3_DOWNLOAD", sdl_dl), \
+                mock.patch.object(prerequisites, "CMAKE_NON_WINDOWS_DOWNLOADS", non_win_dl), \
                 mock.patch.object(prerequisites, "CMAKE_COMMON_DOWNLOADS", common_dl), \
                 mock.patch.object(prerequisites, "_has_system_sdl3", return_value=False), \
                 mock.patch.object(prerequisites, "_find_cached_sdl3_cmake_dir", return_value=None):
             prerequisites.prefetch_cmake_downloads(build_dir, platform_name="linux")
         self.assertEqual((build_dir / "sdl.tar.gz").read_bytes(), sdl_bytes)
+        macos_dir = self.root / "build-macos"
+        with mock.patch.object(prerequisites, "CMAKE_LINUX_SDL3_DOWNLOAD", sdl_dl), \
+                mock.patch.object(prerequisites, "CMAKE_NON_WINDOWS_DOWNLOADS", non_win_dl), \
+                mock.patch.object(prerequisites, "CMAKE_COMMON_DOWNLOADS", common_dl):
+            prerequisites.prefetch_cmake_downloads(macos_dir, platform_name="darwin")
+        self.assertFalse((macos_dir / "sdl.tar.gz").exists())
+        self.assertEqual((macos_dir / "_deps/miniaudio/miniaudio.h").read_bytes(), non_win_bytes)
+        self.assertEqual((macos_dir / "common.tar.gz").read_bytes(), common_bytes)
 
     def test_ensure_linux_sdl3_cache_reuses_ready_prefix_and_skips_when_system_has_sdl3(self):
         cache_root = self.root / "xdg-cache"
@@ -272,13 +289,157 @@ class PrerequisiteTests(unittest.TestCase):
         (prefix / ".doa2u-sdl3-ready").write_text("stale\n", encoding="utf-8")
         self.assertIsNone(prerequisites._find_cached_sdl3_cmake_dir(prefix))
 
+    @staticmethod
+    def _parse_cmakelists_downloads(cmake_text):
+        """Resolve every top-level recomp_download_verified(url dest sha256) call in CMakeLists.txt."""
+        build_sentinel = "<BUILD>"
+        variables = {
+            "CMAKE_BINARY_DIR": build_sentinel,
+            "CMAKE_CURRENT_BINARY_DIR": build_sentinel,
+        }
+
+        def expand(value):
+            return re.sub(
+                r"\$\{([A-Za-z0-9_]+)\}",
+                lambda m: variables.get(m.group(1), m.group(0)),
+                value,
+            )
+
+        # Strip comments outside double quotes while keeping line breaks.
+        cleaned_lines = []
+        for line in cmake_text.splitlines():
+            in_quote = False
+            escaped = False
+            out = []
+            for ch in line:
+                if escaped:
+                    escaped = False
+                elif ch == '\\' and in_quote:
+                    escaped = True
+                elif ch == '"':
+                    in_quote = not in_quote
+                elif ch == '#' and not in_quote:
+                    break
+                out.append(ch)
+            cleaned_lines.append("".join(out))
+        cleaned = "\n".join(cleaned_lines)
+
+        downloads = {"win32": [], "non_win32": [], "common": []}
+        in_function = False
+        if_stack = []
+        pos = 0
+        cmd_re = re.compile(
+            r"\b(function|endfunction|if|elseif|else|endif|set|recomp_download_verified)\s*\(",
+            re.IGNORECASE,
+        )
+        while True:
+            match = cmd_re.search(cleaned, pos)
+            if not match:
+                break
+            cmd = match.group(1).lower()
+            start = match.end()
+            depth = 1
+            in_quote = False
+            escaped = False
+            i = start
+            while i < len(cleaned) and depth > 0:
+                ch = cleaned[i]
+                if escaped:
+                    escaped = False
+                elif ch == '\\' and in_quote:
+                    escaped = True
+                elif ch == '"':
+                    in_quote = not in_quote
+                elif not in_quote:
+                    if ch == '(':
+                        depth += 1
+                    elif ch == ')':
+                        depth -= 1
+                i += 1
+            if depth != 0:
+                raise AssertionError(f"Unbalanced parentheses in {cmd}(...)")
+            raw_args = cleaned[start:i - 1]
+            pos = i
+            if cmd == "function":
+                in_function = True
+                continue
+            if cmd == "endfunction":
+                in_function = False
+                continue
+            if in_function:
+                continue
+            if cmd == "if":
+                cond = " ".join(raw_args.split()).upper()
+                if cond == "WIN32":
+                    if_stack.append(("win32", True))
+                elif cond == "NOT WIN32":
+                    if_stack.append(("non_win32", True))
+                else:
+                    if_stack.append(("other", False))
+                continue
+            if cmd == "elseif":
+                cond = " ".join(raw_args.split()).upper()
+                if if_stack:
+                    branch = "win32" if cond == "WIN32" else ("non_win32" if cond == "NOT WIN32" else "other")
+                    if_stack[-1] = (branch, False)
+                continue
+            if cmd == "else":
+                if if_stack:
+                    prev, can_flip = if_stack[-1]
+                    if can_flip:
+                        if_stack[-1] = ("non_win32" if prev == "win32" else "win32", False)
+                    else:
+                        if_stack[-1] = ("other", False)
+                continue
+            if cmd == "endif":
+                if if_stack:
+                    if_stack.pop()
+                continue
+            args = [tok[1:-1] if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"' else tok
+                    for tok in re.findall(r'"(?:\\.|[^"])*"|[^\s]+', raw_args)]
+            if cmd == "set" and len(args) == 2:
+                variables[args[0]] = expand(args[1])
+            elif cmd == "recomp_download_verified":
+                if len(args) != 3:
+                    raise AssertionError(f"Expected 3 args to recomp_download_verified, got {args!r}")
+                url, dest, digest = (expand(arg) for arg in args)
+                for field_name, field_value in (("url", url), ("dest", dest), ("sha256", digest)):
+                    if "${" in field_value:
+                        raise AssertionError(f"Unresolved CMake variable in {field_name}: {field_value!r}")
+                prefix = f"{build_sentinel}/"
+                if not dest.startswith(prefix):
+                    raise AssertionError(f"Download destination not rooted at build dir: {dest!r}")
+                active = {branch for branch, _ in if_stack}
+                bucket = "win32" if "win32" in active else ("non_win32" if "non_win32" in active else "common")
+                downloads[bucket].append((dest[len(prefix):], url, digest.lower()))
+        total_parsed = sum(len(entries) for entries in downloads.values())
+        total_calls = len(re.findall(r"\brecomp_download_verified\s*\(", cleaned, re.IGNORECASE))
+        if total_parsed != total_calls:
+            raise AssertionError(
+                f"Parsed {total_parsed} recomp_download_verified calls, expected {total_calls}")
+        return downloads
+
     def test_cmake_downloads_stay_in_sync_with_cmakelists(self):
         cmake_text = (Path(__file__).resolve().parents[1] / "recomp-runtime/CMakeLists.txt").read_text(
             encoding="utf-8")
-        for rel, url, digest in prerequisites.CMAKE_DOWNLOADS + prerequisites.CMAKE_LINUX_SDL3_DOWNLOAD:
-            with self.subTest(rel=rel):
-                self.assertIn(digest, cmake_text)
-                self.assertIn(url.rsplit("/", 1)[-1], cmake_text)
+        # Every CMake network fetch must go through recomp_download_verified.
+        self.assertEqual(len(re.findall(r"\bfile\s*\(\s*DOWNLOAD\b", cmake_text, re.IGNORECASE)), 1)
+
+        cmake_buckets = self._parse_cmakelists_downloads(cmake_text)
+        prefetch_buckets = {
+            "win32": list(prerequisites.CMAKE_WINDOWS_DOWNLOADS),
+            "non_win32": list(prerequisites.CMAKE_NON_WINDOWS_DOWNLOADS + prerequisites.CMAKE_LINUX_SDL3_DOWNLOAD),
+            "common": list(prerequisites.CMAKE_COMMON_DOWNLOADS),
+        }
+        all_cmake = [entry for entries in cmake_buckets.values() for entry in entries]
+        all_prefetch = [entry for entries in prefetch_buckets.values() for entry in entries]
+        self.assertEqual(len(all_cmake), len({rel for rel, _, _ in all_cmake}),
+                         "Duplicate download destination in CMakeLists.txt")
+        self.assertEqual(len(all_prefetch), len({rel for rel, _, _ in all_prefetch}),
+                         "Duplicate download destination in build_prerequisites.py")
+        for bucket in ("win32", "non_win32", "common"):
+            self.assertEqual(set(prefetch_buckets[bucket]), set(cmake_buckets[bucket]),
+                             f"Download mismatch in {bucket} bucket")
 
     def test_prefetch_cmake_downloads_reports_mismatches_and_failures(self):
         build_dir = self.root / "build"
@@ -334,8 +495,7 @@ class PrerequisiteTests(unittest.TestCase):
 
     CMAKE_EXE = shutil.which("cmake")
 
-    @unittest.skipUnless(CMAKE_EXE, "cmake is required to test recomp_download_verified")
-    def test_cmake_recomp_download_verified_preserves_files_and_reports_failures(self):
+    def _run_recomp_download_verified(self, url, dest, expected, **cmake_vars):
         cmake_text = (Path(__file__).resolve().parents[1] / "recomp-runtime/CMakeLists.txt").read_text(
             encoding="utf-8")
         match = re.search(
@@ -344,16 +504,24 @@ class PrerequisiteTests(unittest.TestCase):
             re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(match, "recomp_download_verified helper missing from CMakeLists.txt")
-        helper = match.group(0)
+        script = self.root / "run_dl.cmake"
+        script.write_text(
+            f"cmake_minimum_required(VERSION 3.20)\n{match.group(0)}\n"
+            f"recomp_download_verified(\"{url}\" \"{dest.as_posix()}\" \"{expected}\")\n",
+            encoding="utf-8",
+        )
+        defines = [f"-D{key}={value}" for key, value in cmake_vars.items()]
+        env = {k: v for k, v in os.environ.items()
+               if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+        return subprocess.run([self.CMAKE_EXE, *defines, "-P", str(script)],
+                              capture_output=True, text=True, timeout=30, env=env)
 
+    @unittest.skipUnless(CMAKE_EXE, "cmake is required to test recomp_download_verified")
+    def test_cmake_recomp_download_verified_preserves_files_and_reports_failures(self):
         def run_helper(url, dest, expected):
-            script = self.root / "run_dl.cmake"
-            script.write_text(
-                f"{helper}\nrecomp_download_verified(\"{url}\" \"{dest.as_posix()}\" \"{expected}\")\n",
-                encoding="utf-8",
-            )
-            return subprocess.run([self.CMAKE_EXE, "-P", str(script)], capture_output=True, text=True,
-                                  timeout=30)
+            return self._run_recomp_download_verified(url, dest, expected, RECOMP_DOWNLOAD_RETRY_DELAY=0)
 
         payload = b"verified-payload"
         digest = hashlib.sha256(payload).hexdigest()
@@ -376,6 +544,8 @@ class PrerequisiteTests(unittest.TestCase):
         # CMake wraps diagnostics depending on the length of the temporary path.
         self.assertIn(missing.as_posix(), " ".join(res.stderr.split()))
         self.assertIn(unavailable, res.stderr)
+        self.assertRegex(res.stderr, r'status: \[\d+;"[^"]+"\]')
+        self.assertIn("attempts: 4/4", res.stderr)
 
         # 3. Existing wrong-hash file is preserved intact (never truncated to 0 bytes).
         bad_bytes = b"wrong-bytes"
@@ -408,6 +578,7 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertIn("failed SHA-256 verification", " ".join(res.stderr.split()))
         self.assertIn(hashlib.sha256(b"corrupt").hexdigest(), res.stderr)
         self.assertIn(digest, res.stderr)
+        self.assertIn("attempts: 4/4", res.stderr)
 
         # 6. Verified download atomically replaces an existing wrong-hash file.
         good_src = self.root / "good_src.tar.gz"
@@ -416,6 +587,163 @@ class PrerequisiteTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(bad.read_bytes(), payload)
         self.assertFalse(bad.with_name(bad.name + ".part").exists())
+
+    @unittest.skipUnless(CMAKE_EXE, "cmake is required to test recomp_download_verified")
+    def test_cmake_recomp_download_verified_retries_transient_failures(self):
+        payload = b"recovered-payload"
+        digest = hashlib.sha256(payload).hexdigest()
+        counts = {}
+        stall_release = threading.Event()
+
+        class FlakyHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                attempt = counts.get(self.path, 0) + 1
+                counts[self.path] = attempt
+                if self.path == "/flaky":
+                    if attempt == 1:
+                        self.send_response(503)
+                        self.end_headers()
+                        self.wfile.write(b"try again")
+                        return
+                    if attempt == 2:
+                        self.connection.close()
+                        return
+                elif self.path == "/timeout-once":
+                    if attempt == 1:
+                        stall_release.wait(timeout=15)
+                        return
+                    stall_release.set()
+                elif self.path == "/corrupt-once":
+                    if attempt == 1:
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"truncated")
+                        return
+                elif self.path == "/always-503":
+                    self.send_response(503)
+                    self.end_headers()
+                    self.wfile.write(b"down")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FlakyHandler)
+        server.daemon_threads = True
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(stall_release.set)
+        base = f"http://127.0.0.1:{port}"
+
+        # 1. Transient HTTP 503 + connection drop recovers on attempt 3.
+        flaky_dest = self.root / "flaky.bin"
+        res = self._run_recomp_download_verified(
+            f"{base}/flaky", flaky_dest, digest,
+            RECOMP_DOWNLOAD_MAX_ATTEMPTS=4, RECOMP_DOWNLOAD_RETRY_DELAY=0)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(flaky_dest.read_bytes(), payload)
+        self.assertFalse(flaky_dest.with_name(flaky_dest.name + ".part").exists())
+        self.assertEqual(counts["/flaky"], 3)
+        self.assertIn("attempt 1/4 failed", res.stdout)
+        self.assertIn("attempt 2/4 failed", res.stdout)
+
+        # 2. Stalled response hits INACTIVITY_TIMEOUT (status 28) and recovers on retry.
+        timeout_dest = self.root / "timeout.bin"
+        res = self._run_recomp_download_verified(
+            f"{base}/timeout-once", timeout_dest, digest,
+            RECOMP_DOWNLOAD_MAX_ATTEMPTS=3,
+            RECOMP_DOWNLOAD_RETRY_DELAY=0,
+            RECOMP_DOWNLOAD_INACTIVITY_TIMEOUT=1)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(timeout_dest.read_bytes(), payload)
+        self.assertFalse(timeout_dest.with_name(timeout_dest.name + ".part").exists())
+        self.assertEqual(counts["/timeout-once"], 2)
+        self.assertIn("[28;", res.stdout)
+
+        # 3. Transient SHA-256 mismatch retries and atomically replaces an existing bad file.
+        corrupt_dest = self.root / "corrupt.bin"
+        corrupt_dest.write_bytes(b"stale-data")
+        res = self._run_recomp_download_verified(
+            f"{base}/corrupt-once", corrupt_dest, digest,
+            RECOMP_DOWNLOAD_MAX_ATTEMPTS=3, RECOMP_DOWNLOAD_RETRY_DELAY=0)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(corrupt_dest.read_bytes(), payload)
+        self.assertFalse(corrupt_dest.with_name(corrupt_dest.name + ".part").exists())
+        self.assertEqual(counts["/corrupt-once"], 2)
+        self.assertIn("SHA-256 mismatch", res.stdout)
+
+        # 4. Persistent failure exhausts bounded attempts with exponential backoff and keeps existing file.
+        exhausted_dest = self.root / "exhausted.bin"
+        exhausted_dest.write_bytes(b"keep-me")
+        started = time.monotonic()
+        res = self._run_recomp_download_verified(
+            f"{base}/always-503", exhausted_dest, digest,
+            RECOMP_DOWNLOAD_MAX_ATTEMPTS=3, RECOMP_DOWNLOAD_RETRY_DELAY=1)
+        elapsed = time.monotonic() - started
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(counts["/always-503"], 3)
+        self.assertEqual(exhausted_dest.read_bytes(), b"keep-me")
+        self.assertFalse(exhausted_dest.with_name(exhausted_dest.name + ".part").exists())
+        self.assertIn("retrying in 1s", res.stdout)
+        self.assertIn("retrying in 2s", res.stdout)
+        self.assertGreaterEqual(elapsed, 2.5)
+        self.assertRegex(res.stderr, r'status: \[22;"[^"]+"\]')
+        self.assertIn("attempts: 3/3", res.stderr)
+        self.assertIn(f"size={len(b'keep-me')}", res.stderr)
+
+    def test_ensure_windows_sdl3_cache_reuses_ready_prefix_and_invalidates_on_patch_change(self):
+        cache_root = self.root / "localappdata"
+        patch_cmake = self.root / "sdl3_d3d12_patch.cmake"
+        probes_cmake = self.root / "llvm_mingw_probes.cmake"
+        patch_cmake.write_text("# patch v1\n", encoding="utf-8")
+        probes_cmake.write_text("# probes v1\n", encoding="utf-8")
+        x64_ver = "clang version 23.1.3\nTarget: x86_64-w64-windows-gnu\n"
+        arm64_ver = "clang version 23.1.3\nTarget: aarch64-w64-windows-gnu\n"
+        msvc_ver = "clang version 23.1.3\nTarget: x86_64-pc-windows-msvc\n"
+        compiler_id = "clang version 23.1.3 | Target: x86_64-w64-windows-gnu"
+        stamp = prerequisites._windows_sdl3_stamp(patch_cmake, probes_cmake, compiler_id)
+        prefix = prerequisites.windows_sdl3_cache_dir(cache_root, stamp=stamp)
+        cmake_dir = prefix / "lib" / "cmake" / "SDL3"
+        cmake_dir.mkdir(parents=True)
+        (cmake_dir / "SDL3Config.cmake").write_text("# cached\n", encoding="utf-8")
+        (prefix / "lib" / "libSDL3.dll.a").write_bytes(b"!<arch>\n")
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin" / "SDL3.dll").write_bytes(b"MZ")
+        (prefix / ".doa2u-sdl3-ready").write_text(stamp, encoding="utf-8")
+        with mock.patch.object(prerequisites.platform, "machine", return_value="AMD64"), \
+                mock.patch.object(prerequisites.subprocess, "check_output", return_value=x64_ver), \
+                mock.patch.object(prerequisites.subprocess, "run") as run:
+            found = prerequisites.ensure_windows_sdl3_cache(
+                self.root / "build", self.root / "clang.exe", self.root / "ninja.exe",
+                patch_cmake, probes_cmake=probes_cmake, cache_root=cache_root,
+            )
+            self.assertEqual(found, cmake_dir)
+            run.assert_not_called()
+            # Changing the D3D12 patch gives a distinct cache dir so concurrent worktrees never clash.
+            patch_cmake.write_text("# patch v2\n", encoding="utf-8")
+            self.assertIsNone(prerequisites.find_windows_sdl3_cache(
+                self.root / "clang.exe", patch_cmake, probes_cmake=probes_cmake, cache_root=cache_root,
+            ))
+            # ARM64 and MSVC Clang targets skip the x86-64 llvm-mingw cache cleanly.
+            patch_cmake.write_text("# patch v1\n", encoding="utf-8")
+            for other_ver in (arm64_ver, msvc_ver):
+                with mock.patch.object(prerequisites.subprocess, "check_output", return_value=other_ver):
+                    self.assertIsNone(prerequisites.find_windows_sdl3_cache(
+                        self.root / "clang.exe", patch_cmake, probes_cmake=probes_cmake, cache_root=cache_root,
+                    ))
+            # Missing import library or DLL invalidates the cached prefix.
+            (prefix / "lib" / "libSDL3.dll.a").unlink()
+            self.assertIsNone(prerequisites._find_cached_windows_sdl3_cmake_dir(prefix, stamp))
+            (prefix / "lib" / "libSDL3.dll.a").write_bytes(b"!<arch>\n")
+            (prefix / "bin" / "SDL3.dll").unlink()
+            self.assertIsNone(prerequisites._find_cached_windows_sdl3_cmake_dir(prefix, stamp))
 
 
 if __name__ == "__main__":

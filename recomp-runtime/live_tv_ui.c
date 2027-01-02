@@ -336,17 +336,6 @@ static void draw_text_ex(const char *text, int x, int y, uint32_t argb, float sc
     recomp_hud_text_draw(text, x, y, RECOMP_HUD_TEXT_LABEL, &st);
 }
 
-/* The fighters' ids as hit_voice.c and story_roster.c name them. */
-static const char *character_name(uint8_t id)
-{
-    static const char *const names[25] = {
-        [0] = "Zack", [1] = "Tina", [2] = "Jann Lee", [3] = "Ein", [4] = "Ryu", [5] = "Kasumi",
-        [6] = "Gen Fu", [7] = "Helena", [8] = "Leon", [9] = "Bass", [12] = "Leifang", [13] = "Ayane",
-        [17] = "Tengu", [21] = "Hitomi", [24] = "Bayman",
-    };
-    return id < 25u && names[id] != NULL ? names[id] : "";
-}
-
 /* One side's life bar, filling from the box's outer edge as the fight HUD's do. */
 static void draw_life_bar(int x, int y, int w, const RecompLiveTvScore *s, unsigned side)
 {
@@ -440,9 +429,9 @@ static void draw_browser_screen(const RecompLiveTvUiSnapshot *snap)
                 score ? 0.80f : 0.88f, RECOMP_HUD_TEXT_LEFT, 1u);
             if (score) {
                 /* Scoreboard: characters and round timer, then both life bars. */
-                draw_text_ex(character_name(r->score.character[0]), cx + 12, cy + 38, 0xffbfe4ffu, 0.68f,
+                draw_text_ex(recomp_game_character_name(r->score.character[0]), cx + 12, cy + 38, 0xffbfe4ffu, 0.68f,
                     RECOMP_HUD_TEXT_LEFT, 1u);
-                draw_text_ex(character_name(r->score.character[1]), cx + 244, cy + 38, 0xffbfe4ffu, 0.68f,
+                draw_text_ex(recomp_game_character_name(r->score.character[1]), cx + 244, cy + 38, 0xffbfe4ffu, 0.68f,
                     RECOMP_HUD_TEXT_RIGHT, 1u);
                 char timer[8];
                 snprintf(timer, sizeof timer, "%u", (unsigned)r->score.timer);

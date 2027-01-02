@@ -59,7 +59,7 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
     recomp_live_tv_ui_snapshot(&snap);
 
     if (snap.mode == RECOMP_LIVE_TV_BROWSER) {
-        recomp_overlay_set_title(text, "DOA TV — Live Public Lobbies");
+        recomp_overlay_set_title(text, "DOA TV - Live Public Lobbies");
         if (snap.show_notice) recomp_overlay_add_line(text, "%s", snap.notice);
         if (snap.row_count == 0u) {
             recomp_overlay_add_line(text, snap.list_loading ? "Searching for live lobbies..."
@@ -100,7 +100,7 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
             recomp_overlay_add_line(text, "SLOT OPEN! Press A to Join now, or B to decline (%us)",
                 (unsigned)snap.offer_seconds);
         } else if (snap.waitlist_pos != 0u) {
-            recomp_overlay_add_line(text, "Waitlist #%u — waiting for an open slot", (unsigned)snap.waitlist_pos);
+            recomp_overlay_add_line(text, "Waitlist #%u - waiting for an open slot", (unsigned)snap.waitlist_pos);
         }
         if (snap.show_notice) recomp_overlay_add_line(text, "%s", snap.notice);
         if (snap.offer_seconds != 0u) {
@@ -134,7 +134,7 @@ void recomp_live_tv_format_overlay(RecompOverlayText *text)
         RecompLiveFriend f;
         if (recomp_live_tv_highlighted_friend(tv_in.friend_cursor, &f)) {
             char hint[RECOMP_OVERLAY_HINT_SIZE];
-            snprintf(hint, sizeof hint, "%s is Spectating — RB / Black: Watch same lobby", f.gamertag);
+            snprintf(hint, sizeof hint, "%s is Spectating - RB / Black: Watch same lobby", f.gamertag);
             recomp_overlay_set_hint(text, hint);
         }
     } else if (recomp_live_tv_in_session_lobby_idle()) {

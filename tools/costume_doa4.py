@@ -40,6 +40,7 @@ from costume_format import (
     apv_sets,
     check_physics_limits,
     decrypt_doa2u,
+    matmul,
     nearest,
     pack_apv_section,
     parse_xpr,
@@ -238,7 +239,7 @@ class Costume:
                 group = hl if i in hl.values() else hs if i in hs.values() else hh
                 root = hm[group[1]][3, :3]
                 if np.linalg.norm(root) < 1e-5:
-                    m = m @ bm[self.joint[1]]
+                    m = matmul(m, bm[self.joint[1]])
                 elif np.linalg.norm(root - neck) > 1e-5:
                     m[3, :3] += neck - root
                 self.world.append(m)
@@ -285,13 +286,15 @@ class Costume:
             matrix = self.world[i]
             v = m.vertices.copy()
             origin = matrix[3, :3] if i in self.local else self.origins[self.bone[i]]
-            v[:, :3] = v[:, :3] @ matrix[:3, :3] + matrix[3, :3] - origin
+            v[:, :3] = matmul(v[:, :3], matrix[:3, :3]) + matrix[3, :3] - origin
             source = (
                 shadow_normals(m)
                 if i in self.shadow.values() and not v[:, 3:6].any()
                 else v[:, 3:6]
             )
-            normal = source @ np.linalg.inv(matrix[:3, :3]).T
+            # The inverse transpose, up to a scale the division below removes.
+            turn = np.cross(matrix[[1, 2, 0], :3], matrix[[2, 0, 1], :3])
+            normal = matmul(source, turn if (matrix[0, :3] * turn[0]).sum() > 0 else -turn)
             lengths = np.linalg.norm(normal, axis=1, keepdims=True)
             normal[lengths[:, 0] == 0] = (0, 1, 0)
             v[:, 3:6] = normal / np.where(lengths > 0, lengths, 1)
@@ -456,7 +459,7 @@ def _is_back_to_back_sheets(vertices, indices):
     for group in groups.values():
         if len(group) >= 2:
             gn = nrm[group]
-            paired += int((gn @ gn.T < -0.9).any(axis=1).sum())
+            paired += int((matmul(gn, gn.T) < -0.9).any(axis=1).sum())
     return paired >= 0.9 * len(uv)
 
 

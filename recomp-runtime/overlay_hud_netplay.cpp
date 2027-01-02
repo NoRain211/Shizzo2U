@@ -269,3 +269,23 @@ void recomp_overlay_hud_draw_netplay(ImDrawList *dl, const RecompOverlayImgui &s
     dl->AddText(f_small, cap_sz, ImVec2(gx1 - 3.5f * s - psz.x, gy0 + 1.0f * s),
         IM_COL32(160, 174, 192, 155), peak_buf);
 }
+
+void recomp_overlay_hud_draw_desync_banner(ImDrawList *dl, const RecompOverlayImgui &state,
+    RecompDesyncBanner banner, const RecompOverlayHudLayout &layout)
+{
+    if (banner == RECOMP_DESYNC_BANNER_OFF || !layout.hud.valid) return;
+    const char *text = banner == RECOMP_DESYNC_BANNER_VOID
+        ? "DESYNC DETECTED - MATCH WILL NOT COUNT" : "DESYNC DETECTED";
+    const float s = layout.scale;
+    ImVec2 size{};
+    const float font_size = recomp_overlay_hud_fit_font_size(state.font_header, std::max(12.0f, 22.0f * s), 0.4f,
+        layout.hud.width() - 40.0f * s, text, &size);
+    // Below the life bars and round marks, above the fighters' heads.
+    const float cx = (layout.hud.x0 + layout.hud.x1) * 0.5f;
+    const float y0 = layout.hud.y0 + layout.hud.height() * (92.0f / 480.0f);
+    const ImVec2 lo(cx - size.x * 0.5f - 16.0f * s, y0), hi(cx + size.x * 0.5f + 16.0f * s, y0 + size.y + 12.0f * s);
+    dl->AddRectFilled(lo, hi, IM_COL32(120, 16, 20, 232), 3.0f * s);
+    dl->AddRect(lo, hi, IM_COL32(255, 108, 92, 255), 3.0f * s, 0, std::max(1.0f, 1.5f * s));
+    recomp_overlay_hud_draw_shadow_text(dl, state.font_header, font_size,
+        ImVec2(cx - size.x * 0.5f, y0 + 6.0f * s), IM_COL32(255, 255, 255, 255), text, s);
+}

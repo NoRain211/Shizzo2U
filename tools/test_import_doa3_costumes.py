@@ -48,6 +48,46 @@ def _make_afs(entries_with_names, pre_entry_names=False):
     return bytes(out)
 
 
+def _reference_keystream(seed, word_count, new):
+    """DOA2U's cipher written out in full, to check the stdlib-backed one against."""
+    mt = [seed & 0xFFFFFFFF]
+    for i in range(1, 624):
+        prev = mt[-1]
+        mt.append(((1812433253 * (prev ^ (prev >> 30)) + i) if new else 69069 * prev) & 0xFFFFFFFF)
+    out = bytearray()
+    for n in range(word_count):
+        i = n % 624
+        if i == 0:
+            for k in range(624):
+                y = (mt[k] & 0x80000000) | (mt[(k + 1) % 624] & 0x7FFFFFFF)
+                mt[k] = mt[(k + 397) % 624] ^ (y >> 1) ^ (0x9908B0DF if y & 1 else 0)
+        v = mt[i]
+        v ^= v >> 11
+        v ^= (v << 7) & 0x9D2C5680
+        v ^= (v << 15) & 0xEFC60000
+        v ^= v >> 18
+        out += ((v + 0x31415926) & 0xFFFFFFFF).to_bytes(4, "little")
+    return bytes(out)
+
+
+class DecryptionTests(unittest.TestCase):
+    def test_keystream_and_xor_match_the_full_cipher(self):
+        backends = [None] if costume_format.np is None else [costume_format.np, None]
+        for new in (True, False):
+            for seed in (0, 1, 0x12345678, 0xFFFFFFFF):
+                # Byte sizes, then enough words to cross the 624-word twist twice.
+                for size in (0, 1, 3, 4, 7, 2500, 3000, 5003):
+                    plain = bytes(i * 7 & 0xFF for i in range(size))
+                    words = size // 4
+                    stream = _reference_keystream(seed, words, new)
+                    expected = bytes(a ^ b for a, b in zip(plain, stream)) + plain[4 * words:]
+                    for backend in backends:
+                        with self.subTest(new=new, seed=seed, size=size, numpy=backend is not None), \
+                                mock.patch.object(costume_format, "np", backend):
+                            self.assertEqual(costume_format._mt_keystream_bytes(seed, words, new), stream)
+                            self.assertEqual(costume_format.doa2u_xor(plain, seed, new), expected)
+
+
 class CostumeFormatTests(unittest.TestCase):
     def test_afs_reader_standard_and_pre_entry_name_table(self):
         items = [("kas00.xpr", b"XPR0hello"), ("kas00.cat", b"CATdata1234")]
@@ -1297,6 +1337,48 @@ class BoosterLayoutTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<3f", out, 64), (-2.0, 1.0, 3.0))
         self.assertEqual(struct.unpack_from("<3f", out, 96), (-5.0, 4.0, 6.0))
 
+    def test_weightless_parts_get_land_gravity(self):
+        def strand(bone, gravity, scale, axis=0.0):
+            return struct.pack("<4B16f", 7, bone, 0, 1, 0.016, gravity, 0.4, 0.8, 1.0, 2.0, 3.0, 0,
+                               0, axis, 0, 0, scale, 0.1, 0.7, 0.04)
+
+        def item(throw, gravity):
+            return struct.pack("<4B6f", 1, 3, 0, 40, 1.0, throw, gravity, 0.35, 0.075, 0.035) + bytes(24)
+
+        def cat(*records):
+            table, body = b"", b""
+            for kind, record in records:
+                table += struct.pack("<2I", kind, 8 * len(records) + 8 + len(body))
+                body += record
+            return struct.pack("<5I", 0x20, 0, 20, 0, 0) + table + struct.pack("<2I", 0xFF, 0) + body
+
+        hair, land = strand(1, 0.007, 0.4, axis=-0.03), costume_doa3_physics.ITEM_GRAVITY
+        tie = bytearray(strand(2, 0.0, 0.0))
+        tie[8:0x14], tie[0x34:0x44] = costume_doa3_physics.TIE_FORCES, costume_doa3_physics.TIE_LIMITS
+        blade, empty = strand(3, 0.0, 0.7), item(0.0, 0.0)
+        out = costume_doa3_physics.add_land_gravity(
+            cat((1, strand(1, 0.0, 0.0)), (1, strand(2, 0.0, 0.0)), (1, blade), (0, empty), (0, item(0.3, 0.0))),
+            cat((1, hair)))
+        self.assertEqual(out, cat((1, hair), (1, bytes(tie)), (1, blade), (0, empty), (0, item(0.3, land))))
+        self.assertEqual(costume_doa3_physics.add_land_gravity(out, cat((1, blade))), out)
+
+    def test_strand_that_bends_a_knock_off_item_is_dropped(self):
+        def cat(*table):
+            strands = b"".join(struct.pack("<4B2f", 3, 3, 0, 3, 0.096, 0.01) + bytes(0x40) + struct.pack("<I2h", at + 0x50, -2, obj)
+                               for at, obj in ((0x40, 14), (0x94, 15)))
+            item = struct.pack("<4B6f", 1, 3, 0, 40, 1.0, 0.3, 0.0023, 0.35, 0.075, 0.035) + bytes(22) + struct.pack("<H", 14)
+            physics = struct.pack("<8I", *table).ljust(0x40, b"\0") + strands + item
+            return struct.pack("<5I", 0x20, 0, 20, 0, 0) + physics
+
+        blade, other, item, end = (1, 0x40), (1, 0x94), (0, 0xE8), (0xFF, 0)
+        for table, kept in (
+            ((*blade, *other, *item, *end), (*other, *item, *end, *end)),
+            # Alternates of the row before them: a dropped one, and one whose first row is dropped.
+            ((*other, 0xFE, 0x40, *item, *end), (*other, *item, *end, *end)),
+            ((*blade, 0xFE, 0x94, *item, *end), (*other, *item, *end, *end)),
+        ):
+            self.assertEqual(costume_doa3_physics.add_land_gravity(cat(*table), cat(*end * 4)), cat(*kept))
+
     def test_folder_pairs_match_mixed_case_within_one_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)
@@ -1590,7 +1672,9 @@ class BoosterLayoutTests(unittest.TestCase):
             "kas00", "kas01", "kas02", "kas03", "kas04", "kas05",
             "kas06", "kas07", "kas08", "kas10",
             "kas11", "kas12", "kas13", "kas14", "kas15", "kas16",
-            "kor00", "kor02", "kor04", "kor05", "kor09",
+            "gen00", "gen01", "hik00", "hik03", "jan00", "jan01", "jan02", "jan03", "jan04",
+            "kor00", "kor02", "kor04", "kor05", "kor07", "kor09",
+            "ryu00", "ryu01", "ryu02", "ryu03", "sam00", "sam01", "zac00", "zac01",
             "kte00", "kte01", "kte02",
             "nin00", "nin01", "nin02", "nin03",
             "tin00", "tin01", "tin02", "tin03",
@@ -1608,6 +1692,28 @@ class BoosterLayoutTests(unittest.TestCase):
             "aya00": ("aya", "costumes/13/s01_0"),
             "aya01": ("aya", "costumes/13/s01_1"),
             "kte00": ("ein", "costumes/03/00"),
+            "nin00": ("ein", "costumes/03/01"),
+            "nin01": ("ein", "costumes/03/02"),
+            "nin02": ("ein", "costumes/03/03"),
+            "nin03": ("ein", "costumes/03/04"),
+            "bas00": ("bas", "costumes/09/00"),
+            "bas01": ("bas", "costumes/09/01"),
+            "bas02": ("bas", "costumes/09/02"),
+            "bay01": ("leo", "costumes/08/00"),
+            "bay02": ("leo", "costumes/08/01"),
+            "bay03": ("leo", "costumes/08/02"),
+            "gen01": ("gen", "costumes/06/00"),
+            "hik03": ("hel", "costumes/07/00"),
+            "jan00": ("jan", "costumes/02/00"),
+            "jan02": ("jan", "costumes/02/00_1"),
+            "jan01": ("jan", "costumes/02/01"),
+            "jan03": ("jan", "costumes/02/01_1"),
+            "kor07": ("kor", "costumes/21/00"),
+            "ryu00": ("ryu", "costumes/04/00"),
+            "ryu01": ("ryu", "costumes/04/01"),
+            "ryu02": ("ryu", "costumes/04/01_1"),
+            "sam01": ("bay", "costumes/24/00"),
+            "zac01": ("zac", "costumes/00/00"),
         })
         # Dependency order: parents precede variants and hairstyles in ascending hair index.
         order = [stem for stem, _h, _r in planned]
@@ -1615,9 +1721,11 @@ class BoosterLayoutTests(unittest.TestCase):
         self.assertLess(order.index("kas08"), order.index("kas07"))
         self.assertLess(order.index("kas07"), order.index("kas06"))
 
-        # USA 3.0 disc (no kas11..kas16, no Booster dupes) yields the exact same default catalog.
-        usa_stems = [s for s in jp_stems if s not in ("aya03", "aya04", "tin03", "kas11", "kas12", "kas13", "kas14", "kas15", "kas16")]
-        self.assertEqual(import_doa3_costumes.plan_doa3_disc_layout(usa_stems), planned)
+        # USA 3.0 disc (no kas11..kas16, no Booster dupes) yields the same catalog but for hik03 and nin03.
+        usa_stems = [s for s in jp_stems if s not in ("aya03", "aya04", "tin03", "hik03", "nin03",
+                                                      "kas11", "kas12", "kas13", "kas14", "kas15", "kas16")]
+        self.assertEqual(import_doa3_costumes.plan_doa3_disc_layout(usa_stems),
+                         [p for p in planned if p[0] not in ("hik03", "nin03")])
 
     def test_disc_layout_include_duplicates_handles_usa_vs_jp_and_shares_stock_rows(self):
         usa_stems = [
@@ -1938,11 +2046,14 @@ class BoosterLayoutTests(unittest.TestCase):
             with mock.patch.object(import_doa3_costumes, "require_numpy"), \
                  mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value={"kas": (b"tx", b"tc")}), \
                  mock.patch.object(import_doa3_costumes, "_load_stock_offsets", return_value={"kas": sentinel_offsets}), \
+                 mock.patch.object(import_doa3_costumes, "add_land_gravity", return_value=b"LAND_C") as add_land_gravity, \
                  mock.patch.object(import_doa3_costumes, "convert_doa3_pair", side_effect=fake_convert):
                 rc = import_doa3_costumes.import_doa3_disc(doa3_dir, tmp, mods, jobs=1)
             self.assertEqual(rc, 0)
             self.assertEqual(seen_offsets, [(True, sentinel_offsets)])
             self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.xpr").read_bytes(), b"OUT_X")
+            self.assertEqual((mods / "doa3-disc" / "costumes" / "05" / "00.cat").read_bytes(), b"LAND_C")
+            add_land_gravity.assert_called_once_with(b"OUT_C", b"tc")
             import json
             receipt = json.loads((mods / import_doa3_costumes.DOA3_DISC_RECEIPT).read_text(encoding="utf-8"))
             self.assertEqual(receipt["layout"], import_doa3_costumes.DOA3_DISC_LAYOUT)
@@ -1967,7 +2078,7 @@ class BoosterLayoutTests(unittest.TestCase):
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
             self.assertEqual(receipt, {"layout": import_doa3_costumes.DOA3_DISC_LAYOUT, "include_duplicates": True})
 
-            # A partial --only refresh on a current layout-5 --include-duplicates install keeps the receipt.
+            # A partial --only refresh on a current-layout --include-duplicates install keeps the receipt.
             with mock.patch.object(import_doa3_costumes, "require_numpy"), \
                  mock.patch.object(import_doa3_costumes, "load_stock_templates", return_value=tmpls), \
                  mock.patch.object(import_doa3_costumes, "run_parallel", side_effect=self._fake_disc_convert([])):

@@ -278,6 +278,67 @@ static uint32_t draw_threshold(unsigned side, const RecompHitVoiceTuning *tuning
 
 static uint32_t le32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 
+enum { SILENCE_THRESHOLD = 256 };
+static const double PEAK_CEILING = 29204.0;     /* -1 dBFS */
+static const double TARGET_RMS = 0.251188643150958; /* -12 dBFS */
+static const double MOST_GAIN = 4.0;            /* 12 dB */
+
+/* Active RMS of x's pre-gain active samples, each times its level[], as full
+   scale 1. Gating on x[i] matches step 2 so rising gain never pulls quiet
+   tails into the active set. */
+static double active_rms(const double *x, const double *level, uint32_t n)
+{
+    double sum_sq = 0.0;
+    uint32_t active = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        if (fabs(x[i]) < (double)SILENCE_THRESHOLD) continue;
+        const double y = x[i] * level[i];
+        sum_sq += y * y;
+        ++active;
+    }
+    return active > 0u ? sqrt(sum_sq / (double)active) / 32768.0 : 0.0;
+}
+
+/* level[]: `gain`, dipping where x would pass the ceiling and ramping back
+   over at most LIMIT_RAMP samples to either side. */
+static void limit_peaks(const double *x, double *level, uint32_t n, double gain)
+{
+    enum { LIMIT_RAMP = 960u }; /* 20 ms */
+    const double step = 1.0 / (double)LIMIT_RAMP;
+    double dip = 1.0;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const double a = fabs(x[i]) * gain;
+        dip = fmin(dip + step, a > PEAK_CEILING ? PEAK_CEILING / a : 1.0);
+        level[i] = dip;
+    }
+    dip = 1.0;
+    for (uint32_t i = n; i-- > 0u;) {
+        dip = fmin(dip + step, level[i]);
+        level[i] = dip * gain;
+    }
+}
+
+/* For a clip whose peak allows less than `gain`: limits its peaks instead of
+   scaling all of it down to the ceiling. Limiting takes some loudness off, so
+   the gain is re-aimed, by up to 6 dB. Leaves x levelled and returns true, or
+   untouched and false on allocation failure. */
+static bool level_around_peaks(double *x, uint32_t n, double gain)
+{
+    double *level = malloc((size_t)n * sizeof *level);
+    if (level == NULL) return false;
+    const double most = fmin(gain * 2.0, MOST_GAIN);
+    limit_peaks(x, level, n, gain);
+    double rms = active_rms(x, level, n);
+    for (unsigned pass = 0u; pass < 3u && rms > 0.0 && rms < TARGET_RMS && gain < most; ++pass) {
+        gain = fmin(gain * TARGET_RMS / rms, most);
+        limit_peaks(x, level, n, gain);
+        rms = active_rms(x, level, n);
+    }
+    for (uint32_t i = 0u; i < n; ++i) x[i] *= level[i];
+    free(level);
+    return true;
+}
+
 void recomp_hit_voice_process_clip(int16_t *pcm, uint32_t *frames)
 {
     if (pcm == NULL || frames == NULL || *frames == 0u) return;
@@ -285,7 +346,7 @@ void recomp_hit_voice_process_clip(int16_t *pcm, uint32_t *frames)
     /* 1. Trim leading codec/capture silence (~-42 dBFS), keeping 2 ms lead-in
        and a 1 ms fade-in so trimmed clips never click. Pure silence is kept
        intact (e.g. synthetic test clips). */
-    enum { SILENCE_THRESHOLD = 256, LEAD_IN = 96u, FADE_IN = 48u };
+    enum { LEAD_IN = 96u, FADE_IN = 48u };
     uint32_t onset = 0u;
     while (onset < n) {
         const int v = pcm[onset];
@@ -334,16 +395,18 @@ void recomp_hit_voice_process_clip(int16_t *pcm, uint32_t *frames)
 
     /* 3. Active-RMS loudness normalization to -12 dBFS (matching DOA2U's
        native combat voice level with headroom), gain clamped to +/-12 dB and
-       peak-limited to -1 dBFS (29204). */
+       peaks limited to -1 dBFS. */
     double gain = 1.0;
     if (active > 0u && max_abs > 0.0) {
         const double rms = sqrt(sum_sq / (double)active) / 32768.0;
         if (rms > 1e-6) {
-            gain = 0.251188643150958 / rms;
+            gain = TARGET_RMS / rms;
             if (gain < 0.25) gain = 0.25;
-            if (gain > 4.0) gain = 4.0;
+            if (gain > MOST_GAIN) gain = MOST_GAIN;
         }
-        if (max_abs * gain > 29204.0) gain = 29204.0 / max_abs;
+        if (max_abs * gain > PEAK_CEILING) {
+            gain = level_around_peaks(filtered, n, gain) ? 1.0 : PEAK_CEILING / max_abs;
+        }
     }
     for (uint32_t i = 0u; i < n; ++i) {
         const double s = filtered[i] * gain;

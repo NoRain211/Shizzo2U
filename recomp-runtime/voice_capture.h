@@ -36,9 +36,7 @@ void recomp_voice_capture_trim(void);
 /* The host's Opus voice (live_voice.c) captures 48 kHz mono 16-bit PCM on a
    second stream from the same device, beside the guest's XVoice mic. Read
    copies exactly `samples` samples when that many are buffered and returns
-   samples, else 0 (also while muted or closed). RECOMP_VOICE_MIC picks the
-   device for both streams by name (exact, else a substring, ignoring case);
-   unset or unmatched uses the default recording device. */
+   samples, else 0 (also while muted or closed). */
 enum { RECOMP_VOICE_CAPTURE_HOST_RATE = 48000 };
 bool recomp_voice_capture_host_open(void);
 void recomp_voice_capture_host_close(void);
@@ -46,6 +44,12 @@ uint32_t recomp_voice_capture_host_read(int16_t *out, uint32_t samples);
 /* Mutes both streams (F7): muting closes the recording device and unmuting
    reopens it, staying muted if it cannot open. */
 void recomp_voice_capture_set_muted(bool muted);
+/* PC SETTINGS' Microphone: the device for both streams by name (exact, else a
+   substring, ignoring case); "" or no match uses the default recording device.
+   RECOMP_VOICE_MIC outranks it. An open microphone moves to it at once. */
+void recomp_voice_capture_set_device(const char *name);
+/* Calls each with the name of every recording device; opens none of them. */
+void recomp_voice_capture_devices(void (*each)(const char *name, void *context), void *context);
 /* True while a stream holds the recording device. */
 bool recomp_voice_capture_device_open(void);
 bool recomp_voice_capture_muted(void);

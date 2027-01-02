@@ -49,9 +49,9 @@ void recomp_d3d8_set_save_waits_for_visibility(bool waits);
    and presents it. Call from recomp_d3d_present_hook, between guest frames. */
 void recomp_d3d8_present_card(const uint32_t *pixels, uint32_t width, uint32_t height,
     float display_aspect, uint8_t level);
-/* Presents the last shown frame again with draw's shapes over it, for a
-   wait between guest frames; shapes drawn opaque look the same each time. */
-void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target));
+/* Presents the last shown frame again, with the runtime's overlay as it is
+   now, for a wait between guest frames. */
+void recomp_d3d8_present_again(void);
 /* Swaps presented so far (the guest's frame counter). */
 uint32_t recomp_d3d8_swap_counter(void);
 /* Optional host hook run once per Swap, after the frame counter updates. */
@@ -67,6 +67,9 @@ extern void (*recomp_d3d_overlay_hooks[RECOMP_D3D_OVERLAY_HOOKS])(const RecompD3
 /* Optional host hook at the frame boundary: guest state is final and the
    frame-locked clock has already advanced. SyncTest snapshots here. */
 extern void (*recomp_d3d_frame_boundary_hook)(uint32_t swap_counter);
+/* Optional hook before a clear, a Swap, a CopyRects and every draw the draw intercept
+   (d3d8_draw_adapter.h) is not shown, so it can finish what it held back. */
+extern void (*recomp_d3d8_intercept_flush_hook)(void);
 /* Host device and frame models that the guest's D3D8 object mirrors. */
 size_t recomp_d3d8_state_size(void);
 /* Guest return address of the last Present. */

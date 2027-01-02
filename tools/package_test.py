@@ -30,14 +30,15 @@ DEV_FILES = {"AGENTS.md", "CONTEXT.md", "README.md", ".gitattributes", ".gitigno
              "private/README.md", "tools/package_test.py", "tools/public_export.py",
              "tools/doa2u/function_status.json", "tools/build_linux_launcher.sh", "tools/matchmaker.py",
              "tools/matchmaker_store.py", "tools/matchmaker_tv.py", "tools/ed25519.py", "tools/matchmaker.service",
-             "tools/decomp_audit.py", "tools/desync_diff.py", SUBMODULE}
+             "tools/decomp_audit.py", "tools/run_acceptance.py", "CONTRIBUTING.md", "SECURITY.md", SUBMODULE}
 DEV_PREFIXES = (".github/", "docs/", "tools/test_", "tools/doa2u/ghidra/")
 # Files one platform family alone builds, runs or redistributes; recomp-runtime/CMakeLists.txt picks backends by WIN32.
 WINDOWS_ONLY = {"tools/launcher.cs", "tools/voice_editor.cs", "tools/jukebox_editor.cs", "tools/launcher-background.jpg", *(f"recomp-runtime/{name}" for name in (
     "audio_output_xaudio2.cpp", "audio_output_xaudio2_test.cpp", "audio_output_xaudio2_host_test.cpp",
     "audio_xtalk_xapo.cpp", "audio_xtalk_xapo.h", "audio_capture_xapo.cpp", "audio_capture_xapo.h",
     "audio_capture_xapo_test.cpp", "xaudio2_reverb.h", "xaudio2_reverb_test.cpp",
-    "d3d_presenter_d3d11.cpp", "d3d_presenter_thread.cpp", "overlay_d3d11.cpp", "overlay_d3d11.h"))}
+    "d3d_presenter_d3d11.cpp", "d3d_presenter_thread.cpp", "d3d_draw_cache_d3d11.h",
+    "d3d_screenshot_d3d11.h", "d3d_presenter_window_test.cpp", "overlay_d3d11.cpp", "overlay_d3d11.h"))}
 # The SDL_GPU presenter ships everywhere: Windows builds it as its Vulkan renderer.
 POSIX_ONLY = {"build_game.sh", "launcher.sh", "run_game.sh", "docs/building.md", *(f"recomp-runtime/{name}" for name in (
     "audio_output_sdl.cpp", "audio_output_sdl_test.cpp", "audio_matrix_ramp.h", "audio_reverb.cpp", "audio_reverb.h",

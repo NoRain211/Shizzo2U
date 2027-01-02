@@ -35,7 +35,9 @@ bool fresh(const RecompD3dPresenter *presenter, const ResolvedDraw &r, bool per_
 }
 
 /* Takes the record d3d_backend_replay_draw named for this draw and finds what
-   it may reuse. A draw outside LastDraw's state becomes its new state. */
+   it may reuse. A draw outside LastDraw's state becomes its new state, unless
+   an earlier pass saw the draw after it in another state: copying the state
+   would then serve no one, so LastDraw holds none. */
 DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDrawCommand &draw)
 {
     DrawLookup lookup;
@@ -62,9 +64,16 @@ DrawLookup lookupDraw(RecompD3dPresenter *presenter, const RecompD3dPresenterDra
     LastDraw &last = presenter->last_draw;
     lookup.same_state = last.valid && last.per_pixel_lighting == per_pixel_lighting &&
         recompD3dSameDrawState(draw, last.draw);
+    if (last.valid && last.index < presenter->replay_draws.size()) {
+        ReplayDraw &previous = presenter->replay_draws[last.index];
+        previous.next_serial = presenter->replay_serial;
+        previous.next_same_state = lookup.same_state;
+    }
+    last.index = index;
     if (!lookup.same_state) {
-        recompD3dCopyDrawCommandForSubmit(last.draw, draw);
-        last.valid = true;
+        last.valid = lookup.slot == nullptr || lookup.slot->next_serial != presenter->replay_serial ||
+            lookup.slot->next_same_state;
+        if (last.valid) recompD3dCopyDrawCommandForSubmit(last.draw, draw);
         last.per_pixel_lighting = per_pixel_lighting;
         last.resolved.serial = 0u;
         last.constants_valid = false;
@@ -189,18 +198,22 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         bump = material->specular;
     }
     out.drawn = shaders;
+    ShaderKey drawn_key = key;
     if (presenter->segment.depth_copy != nullptr) {
         const uint8_t copy_output = presenter->ao_copy_reversed ? kOutputDepthCopyR16 : kOutputDepthCopy;
-        out.drawn = lookupShaders(presenter, shader_key, withOutput(key, copy_output));
+        drawn_key = withOutput(key, copy_output);
+        out.drawn = lookupShaders(presenter, shader_key, drawn_key);
         if (out.drawn.vertex == nullptr) {
             dropAoDepthSink(presenter, bound.color, bound.depth, AoDepthSink::Copy);
             out.drawn = shaders;
+            drawn_key = key;
         }
     }
 
     PipelineState state{};
     state.draw = &draw;
     state.shaders = out.drawn;
+    state.shader_key = drawn_key;
     state.depth_copy = presenter->segment.depth_copy != nullptr;
     state.fvf = shader_fvf;
     state.stride = geometry_line ? static_cast<uint32_t>(sizeof(WideVertex)) : draw.vertex_stride;
@@ -219,7 +232,8 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     if (presenter->segment.replay_depth != nullptr && draw.depth.depth_test_enable &&
         draw.depth.depth_write_enable && !stencil_tested) {
         PipelineState replay_state = state;
-        replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), depthOnlyKey(key));
+        replay_state.shader_key = depthOnlyKey(key);
+        replay_state.shaders = lookupShaders(presenter, depthOnlyKey(shader_key), replay_state.shader_key);
         replay_state.depth_only = true;
         replay_state.color_format = SDL_GPU_TEXTUREFORMAT_INVALID;
         replay_state.depth_format = presenter->ao_replay_format;
@@ -295,9 +309,11 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
         (draw.depth.depth_write_enable || (draw.depth.stencil_enable && draw.depth.stencil_write_mask != 0u));
     // An open visibility test counts the draw in its count segment, in the same state.
     if (presenter->visibility_open) {
-        const ShaderPair counting = lookupShaders(presenter, shader_key, withOutput(key, kOutputOne));
+        const ShaderKey count_key = withOutput(key, kOutputOne);
+        const ShaderPair counting = lookupShaders(presenter, shader_key, count_key);
         PipelineState count_state = state;
         count_state.shaders = counting;
+        count_state.shader_key = count_key;
         count_state.color_format = kCountFormat;
         count_state.count_pass = true;
         count_state.depth_copy = false;
@@ -340,16 +356,16 @@ void keepResolved(RecompD3dPresenter *presenter, const DrawLookup &lookup, const
         slot.vertex_count = draw.vertex_count;
         slot.vertex_stride = draw.vertex_stride;
     }
-    if (lookup.consecutive && presenter->resource_generation == generation_before)
+    if (lookup.consecutive && presenter->last_draw.valid && presenter->resource_generation == generation_before)
         presenter->last_draw.resolved = resolved;
 }
 
 /* Binds draw's target and takes lookup.cached if it still holds there, or
-   resolves draw; either way keeps the result for later draws. hit says it
-   took a cached resolution. */
+   resolves draw into local; either way keeps the result for later draws, and
+   resolved names it. hit says it took a cached resolution. */
 RecompD3dPresenterError takeResolvedDraw(RecompD3dPresenter *presenter, const DrawLookup &lookup,
     const RecompD3dPresenterDrawCommand &draw, const RecompD3dVertexLayout &layout, BoundTarget &bound,
-    ResolvedDraw &resolved, bool &hit)
+    ResolvedDraw &local, const ResolvedDraw *&resolved, bool &hit)
 {
     uint64_t *const counts = presenter->perf.counts;
     const uint64_t generation = presenter->resource_generation;
@@ -359,17 +375,18 @@ RecompD3dPresenterError takeResolvedDraw(RecompD3dPresenter *presenter, const Dr
         useTarget(presenter, bound.color, bound.depth);
         if (stillValid(presenter, *lookup.cached, bound)) {
             hit = true;
-            resolved = *lookup.cached;
+            resolved = lookup.cached;
             const bool replayed = lookup.slot != nullptr && lookup.cached == &lookup.slot->resolved;
             ++counts[replayed ? kReplayHits : kConsecutiveHits];
-            if (!replayed && lookup.slot != nullptr) keepResolved(presenter, lookup, draw, resolved, generation);
+            if (!replayed && lookup.slot != nullptr) keepResolved(presenter, lookup, draw, *resolved, generation);
             return RECOMP_D3D_PRESENTER_OK;
         }
     }
     ++counts[kResolves];
-    const RecompD3dPresenterError error = resolveDraw(presenter, draw, layout, lookup.cacheable, bound, resolved);
+    resolved = &local;
+    const RecompD3dPresenterError error = resolveDraw(presenter, draw, layout, lookup.cacheable, bound, local);
     if (error != RECOMP_D3D_PRESENTER_OK) return error;
-    keepResolved(presenter, lookup, draw, resolved, generation);
+    keepResolved(presenter, lookup, draw, local, generation);
     return RECOMP_D3D_PRESENTER_OK;
 }
 
@@ -401,7 +418,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
     }
     if (lookup.consecutive) {
         last.constants_valid = false;
-        recompD3dCopyDrawMatrices(last.draw, draw);
+        if (last.valid) recompD3dCopyDrawMatrices(last.draw, draw);
     }
     RecompD3dDrawConstants &constants = *out.values;
     if (!recomp_d3d_draw_constants(draw, resolved.layout, target_state, resolved.has_texture, resolved.scaled_bias,
@@ -414,7 +431,7 @@ bool resolveConstants(RecompD3dPresenter *presenter, const DrawLookup &lookup, c
         std::fill(constants.core, constants.core + 16, 0.0f);
         constants.core[0] = constants.core[5] = constants.core[10] = constants.core[15] = 1.0f;
     }
-    if (lookup.consecutive) {
+    if (lookup.consecutive && last.valid) {
         last.constants_valid = true;
         last.target_state = target_state;
         last.constants_texture = resolved.has_texture;

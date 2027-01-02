@@ -1,5 +1,9 @@
 #include "costume_teams.h"
 
+const char *const recomp_costume_girl_names[RECOMP_COSTUME_GIRLS] = {
+    "christie", "hitomi", "tina", "kasumi", "helena", "leifang", "ayane"
+};
+
 /* Presents a girl may be off her team (a tag swap, a hovered fighter) before she starts over. */
 enum { FORGET_PRESENTS = 60 };
 

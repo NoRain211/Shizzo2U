@@ -772,7 +772,7 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[C])), A_AT, 1.0), [])
         self.server.accounts[C].digest = OTHER_BUILD
         self.put(sender=C_AT, now=2.0)
-        self.assertEqual(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[C])), A_AT, 1.0), [])
+        self.assertEqual(self.send(live(mm.CONNECT, connect_body(1, ina[C])), A_AT, 1.0)[0][0][5], mm.NOTICE)
         self.server.accounts[C].digest = BUILD
         self.assertEqual(len(self.send(live(mm.CONNECT, connect_body(self.next_request(), ina[C])), A_AT, 2.0)), 2)
         self.assertEqual(self.server.connects, 3)

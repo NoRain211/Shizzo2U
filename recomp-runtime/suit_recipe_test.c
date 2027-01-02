@@ -277,6 +277,17 @@ int main(void)
     build_and_check(dir, &r);
     check_rejected(dir);
     check_two_threads(dir, &r);
+    const unsigned accessory = 2, later = 3; /* an accessory's recipe builds alike; an unknown version does not */
+    memcpy(r.p + 4, &accessory, 4);
+    build_and_check(dir, &r);
+    memcpy(r.p + 4, &later, 4);
+    RecompSuitDisc *disc = recomp_suit_disc_open(dir);
+    CHECK(disc != NULL);
+    unsigned char *none_built = NULL; size_t none_size = 0;
+    CHECK(!recomp_suit_recipe_build(r.p, r.n, disc, &none_built, &none_size));
+    recomp_suit_disc_close(disc);
+    const unsigned suit_version = 1;
+    memcpy(r.p + 4, &suit_version, 4);
     check_soft_capture_residual(dir);
 
     /* The same archives in a minimal XDVDFS image: root directory at sector 33. */
@@ -329,8 +340,111 @@ int main(void)
         CHECK(recomp_suit_pack_recipe(pack, 0, &got, &n) && n == r.n && memcmp(got, r.p, n) == 0);
         free(got);
         CHECK(!recomp_suit_pack_recipe(pack, 1, &got, &n));
+        CHECK(!recomp_suit_pack_refit_sources(pack, 0, NULL, NULL));
         recomp_suit_pack_close(pack);
     }
+
+    /* Multi-girl pack expands girl-exclusive suits across every other girl in suit-ID order. */
+    Buf pk2 = {0};
+    put(&pk2, "DXP1", 4); u32(&pk2, 1); u32(&pk2, 2); u32(&pk2, 4); u32(&pk2, 1); u32(&pk2, 4);
+    char g0[16] = "kasumi", g1[16] = "christie";
+    put(&pk2, g0, 16); f32(&pk2, 6.75f); f32(&pk2, 1.75f);
+    put(&pk2, g1, 16); f32(&pk2, 7.0f);  f32(&pk2, 2.0f);
+    char s40[48] = "Tulip", s47[48] = "Gentian", s299[48] = "Diamond";
+    u32(&pk2, 0); u32(&pk2, 40);  put(&pk2, s40, 48);  u32(&pk2, 0); u32(&pk2, 1);
+    u32(&pk2, 0); u32(&pk2, 47);  put(&pk2, s47, 48);  u32(&pk2, 1); u32(&pk2, 1);
+    u32(&pk2, 1); u32(&pk2, 40);  put(&pk2, s40, 48);  u32(&pk2, 2); u32(&pk2, 1);
+    u32(&pk2, 1); u32(&pk2, 299); put(&pk2, s299, 48); u32(&pk2, 3); u32(&pk2, 1);
+    u32(&pk2, 0); u32(&pk2, 0); u32(&pk2, 0); u32(&pk2, 0);
+    u32(&pk2, 0); u32(&pk2, (unsigned)r.n);
+    put(&pk2, r.p, r.n);
+    write_file("suit_recipe_test_excl.pack", &pk2);
+    RecompSuitPack *pack2 = recomp_suit_pack_open("suit_recipe_test_excl.pack");
+    CHECK(pack2 && recomp_suit_pack_suit_count(pack2) == 6u);
+    if (pack2 && recomp_suit_pack_suit_count(pack2) == 6u) {
+        /* Kasumi: 40 (native), 47 (native), 299 (refit from Christie);
+           Christie: 40 (native), 47 (refit from Kasumi), 299 (native). */
+        CHECK(recomp_suit_pack_suit(pack2, 0)->girl == 0u && recomp_suit_pack_suit(pack2, 0)->suit == 40u);
+        CHECK(recomp_suit_pack_suit(pack2, 1)->girl == 0u && recomp_suit_pack_suit(pack2, 1)->suit == 47u);
+        CHECK(recomp_suit_pack_suit(pack2, 2)->girl == 0u && recomp_suit_pack_suit(pack2, 2)->suit == 299u);
+        CHECK(recomp_suit_pack_suit(pack2, 3)->girl == 1u && recomp_suit_pack_suit(pack2, 3)->suit == 40u);
+        CHECK(recomp_suit_pack_suit(pack2, 4)->girl == 1u && recomp_suit_pack_suit(pack2, 4)->suit == 47u);
+        CHECK(recomp_suit_pack_suit(pack2, 5)->girl == 1u && recomp_suit_pack_suit(pack2, 5)->suit == 299u);
+        uint32_t bsrc = 99u, ssrc = 99u;
+        CHECK(!recomp_suit_pack_refit_sources(pack2, 0u, &bsrc, &ssrc));
+        CHECK(!recomp_suit_pack_refit_sources(pack2, 1u, &bsrc, &ssrc));
+        CHECK(recomp_suit_pack_refit_sources(pack2, 2u, &bsrc, &ssrc) && bsrc == 0u && ssrc == 5u);
+        CHECK(recomp_suit_pack_refit_sources(pack2, 4u, &bsrc, &ssrc) && bsrc == 3u && ssrc == 1u);
+        unsigned char *got = NULL; size_t n = 0;
+        CHECK(!recomp_suit_pack_recipe(pack2, 2u, &got, &n));
+        CHECK(recomp_suit_pack_recipe(pack2, 5u, &got, &n) && n == r.n);
+        free(got);
+        recomp_suit_pack_close(pack2);
+    }
+    free(pk2.p);
+
+    /* A version 2 pack (DOAX2) holds finished images: appended, its suits and girls
+       follow the first pack's, and both single-girl and shared-shape partial exclusives
+       expand to every native girl with properly offset refit sources across pack->more. */
+    {
+        Buf pk3 = {0};
+        char g0[16] = "kasumi", g1[16] = "ayane", g2[16] = "tina";
+        char s1000[48] = "DOAX2 Common", s1001[48] = "DOAX2 Shape0 Excl", s1002[48] = "DOAX2 Tina Excl";
+        /* 3 girls, 6 raw suits:
+           kasumi (0): 1000 (native), 1001 (native shape-0 excl)
+           ayane  (1): 1000 (native), 1001 (native shape-0 excl)
+           tina   (2): 1000 (native), 1002 (native shape-3 excl)
+           After synthesis: 9 suits (3 per girl):
+           0: g0 1000 native, 1: g0 1001 native, 2: g0 1002 refit(body=0, suit=8)
+           3: g1 1000 native, 4: g1 1001 native, 5: g1 1002 refit(body=3, suit=8)
+           6: g2 1000 native, 7: g2 1001 refit(body=6, suit=1), 8: g2 1002 native */
+        put(&pk3, "DXP1", 4); u32(&pk3, 2); u32(&pk3, 3); u32(&pk3, 6); u32(&pk3, 2); u32(&pk3, 12);
+        put(&pk3, g0, 16); f32(&pk3, 6.75f); f32(&pk3, 1.75f);
+        put(&pk3, g1, 16); f32(&pk3, 6.75f); f32(&pk3, 1.75f);
+        put(&pk3, g2, 16); f32(&pk3, 7.5f);  f32(&pk3, 1.5f);
+        u32(&pk3, 0); u32(&pk3, 1000); put(&pk3, s1000, 48); u32(&pk3, 0);  u32(&pk3, 2);
+        u32(&pk3, 0); u32(&pk3, 1001); put(&pk3, s1001, 48); u32(&pk3, 2);  u32(&pk3, 2);
+        u32(&pk3, 1); u32(&pk3, 1000); put(&pk3, s1000, 48); u32(&pk3, 4);  u32(&pk3, 2);
+        u32(&pk3, 1); u32(&pk3, 1001); put(&pk3, s1001, 48); u32(&pk3, 6);  u32(&pk3, 2);
+        u32(&pk3, 2); u32(&pk3, 1000); put(&pk3, s1000, 48); u32(&pk3, 8);  u32(&pk3, 2);
+        u32(&pk3, 2); u32(&pk3, 1002); put(&pk3, s1002, 48); u32(&pk3, 10); u32(&pk3, 2);
+        for (int i = 0; i < 6; ++i) { u32(&pk3, 1); u32(&pk3, 0); }
+        u32(&pk3, 0); u32(&pk3, 4); u32(&pk3, 4); u32(&pk3, 4);
+        put(&pk3, "TAILDXC1", 8);
+        write_file("suit_recipe_test3.pack", &pk3);
+        free(pk3.p);
+
+        RecompSuitPack *first = recomp_suit_pack_open("suit_recipe_test.pack");
+        CHECK(first && !recomp_suit_pack_append(first, "suit_recipe_test_missing.pack"));
+        const uint32_t suits = recomp_suit_pack_suit_count(first), girls = recomp_suit_pack_girl_count(first);
+        CHECK(recomp_suit_pack_append(first, "suit_recipe_test3.pack"));
+        CHECK(!recomp_suit_pack_append(first, "suit_recipe_test3.pack"));
+        CHECK(recomp_suit_pack_suit_count(first) == suits + 9u && recomp_suit_pack_girl_count(first) == girls + 3u);
+        const RecompSuitPackSuit *added = recomp_suit_pack_suit(first, suits);
+        CHECK(added && added->suit == 1000u && strcmp(added->name, "DOAX2 Common") == 0);
+        CHECK(added && strcmp(recomp_suit_pack_girl(first, added->girl)->name, "kasumi") == 0);
+        CHECK(!recomp_suit_pack_suit(first, suits + 9u) && !recomp_suit_pack_girl(first, girls + 3u));
+        uint8_t *image = NULL; size_t image_size = 0;
+        CHECK(recomp_suit_pack_recipe(first, suits, &image, &image_size) && image_size == 8u &&
+            memcmp(image, "DXC1TAIL", 8) == 0);
+        free(image);
+        CHECK(!recomp_suit_pack_recipe(first, suits + 9u, &image, &image_size));
+        CHECK(!recomp_suit_pack_refit_sources(first, suits, NULL, NULL));
+        /* Kasumi gets Tina's 1002 via refit; Tina gets shape-0's 1001 via refit. */
+        uint32_t bsrc = 0u, ssrc = 0u;
+        CHECK(recomp_suit_pack_suit(first, suits + 2u)->suit == 1002u);
+        CHECK(recomp_suit_pack_refit_sources(first, suits + 2u, &bsrc, &ssrc) &&
+            bsrc == suits + 0u && ssrc == suits + 8u);
+        CHECK(!recomp_suit_pack_recipe(first, suits + 2u, &image, &image_size));
+        CHECK(recomp_suit_pack_suit(first, suits + 7u)->suit == 1001u);
+        CHECK(strcmp(recomp_suit_pack_girl(first, recomp_suit_pack_suit(first, suits + 7u)->girl)->name, "tina") == 0);
+        CHECK(recomp_suit_pack_refit_sources(first, suits + 7u, &bsrc, &ssrc) &&
+            bsrc == suits + 6u && ssrc == suits + 1u);
+        recomp_suit_pack_close(first);
+    }
+    CHECK(recomp_suit_origin(999u) == -1 && recomp_suit_origin(1000u) == RECOMP_SUIT_ORIGIN_DOAX2);
+    CHECK(recomp_suit_origin(1999u) == RECOMP_SUIT_ORIGIN_DOAX2 && recomp_suit_origin(2000u) == -1);
+    CHECK(strcmp(recomp_suit_origin_name(RECOMP_SUIT_ORIGIN_DOAX2), "DOAX2") == 0);
 
     /* DOAXBV suit ID -> original character boundaries (never guessed outside 1..328). */
     CHECK(recomp_suit_origin(0u) == -1 && recomp_suit_origin(329u) == -1);

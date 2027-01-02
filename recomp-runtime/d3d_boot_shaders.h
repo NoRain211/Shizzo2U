@@ -12,12 +12,12 @@
    with the variants the settings select, then the guest vertex programs the
    D3D8 adapter copied out of the executable. The boot precompile thread and
    the build's precompile-only pass both walk this, so their keys match and the
-   cache one fills the other hits. build returns false to stop early. */
+   cache one fills the other hits. build returns false to stop early. per_pixel
+   adds the per-pixel lighting variants, by default when the setting is on. */
 template <typename Build>
 bool recomp_d3d_for_each_boot_shader(const RecompD3dPresenterConfig *config, bool scaled,
-    uint32_t samples, Build &&build)
+    uint32_t samples, Build &&build, bool per_pixel = recomp_d3d_draw_per_pixel_lighting())
 {
-    const bool per_pixel = recomp_d3d_draw_per_pixel_lighting();
     // Material maps only exist when a mod ships them; their shaders boot only then.
     const bool materials = recomp_texture_pack_materials();
     for (const RecompD3dBootDrawShader &boot : kRecompD3dBootDrawShaders) {

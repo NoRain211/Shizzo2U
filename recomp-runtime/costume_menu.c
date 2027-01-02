@@ -2,9 +2,11 @@
 /* DOAXBV suit catalog, favorites persistence, pad/keyboard menu, and overlay. */
 #include "costume_menu.h"
 
+#include "costume_accessory.h"
 #include "costume_inject.h"
 #include "costume_teams.h"
 #include "free_camera_adapter.h"
+#include "game_state.h"
 #include "input_host_win32.h"
 #include "input_pulse_source.h"
 #include "overlay_text.h"
@@ -20,18 +22,21 @@
 
 enum { PADS = 4, GIRLS = 7 };
 
-/* Pack girl names; indices match costume_teams and favorites file names. */
-static const char *const girls[GIRLS] = {
-    "christie", "hitomi", "tina", "kasumi", "helena", "leifang", "ayane"
-};
+typedef struct PreservedFavorite {
+    char girl[32];
+    uint32_t suit;
+} PreservedFavorite;
 
 static struct {
     bool configured, enabled, keep_head;
     RecompSuitPack *pack;
+    RecompSuitDisc *disc; /* NULL without a DOAXBV disc: pack then has only DOAX2 suits */
     uint32_t count;
     int8_t *girl;
     bool *fav;
     bool *failed;
+    PreservedFavorite *preserved_favs;
+    uint32_t preserved_fav_count;
     RecompCostumeCache cache;
     RecompCostumeAsset *worn[RECOMP_COSTUME_FIGHTERS];
     int choice[RECOMP_COSTUME_FIGHTERS];
@@ -46,45 +51,29 @@ static struct {
     int opacity[RECOMP_COSTUME_TEAMS];
     bool modifier_held;
     bool picker_active[RECOMP_COSTUME_TEAMS];
-} menu;
+    int editable;
+    bool fighting[RECOMP_COSTUME_FIGHTERS]; /* the bank's last draw was in a fight */
+    int row; /* what the L3 menu changes: 0 the suit, else an accessory kind + 1 */
+} menu = {.editable = -1};
 
 static RecompCostumeTeams teams;
-static struct { bool lb, rb, lt, rt, x, y, b, l3, r3, open, connected; } pad_state[PADS];
-
-static RecompSuitPack *open_pack(void)
-{
-    const char *path = getenv("RECOMP_COSTUME_PACK");
-    return path && *path ? recomp_suit_pack_open(path) : NULL;
-}
-
-static RecompSuitDisc *open_disc(void)
-{
-    const char *dir = getenv("RECOMP_DOAXBV_DISC");
-    return dir && *dir ? recomp_suit_disc_open(dir) : NULL;
-}
+static struct { bool lb, rb, lt, rt, x, y, b, l3, r3, up, down, open, connected; } pad_state[PADS];
 
 bool recomp_costume_menu_open_source(RecompSuitPack **pack, RecompSuitDisc **disc)
 {
-    *pack = open_pack();
-    *disc = *pack ? open_disc() : NULL;
-    if (*disc) return true;
-    recomp_suit_pack_close(*pack);
-    *pack = NULL;
-    return false;
-}
-
-static RecompSuitDisc *doaxbv_disc(void)
-{
-    static RecompSuitDisc *disc;
-    static bool tried;
-    if (!tried) {
-        tried = true;
-        const char *dir = getenv("RECOMP_DOAXBV_DISC");
-        disc = open_disc();
-        fprintf(stderr, "recomp costume inject: DOAXBV disc %s%s\n",
-            dir ? dir : "(RECOMP_DOAXBV_DISC unset)", disc ? "" : " not usable");
+    const char *recipes = getenv("RECOMP_COSTUME_PACK"), *dir = getenv("RECOMP_DOAXBV_DISC");
+    const char *doax2 = getenv("RECOMP_DOAX2_PACK");
+    *disc = dir && *dir ? recomp_suit_disc_open(dir) : NULL;
+    *pack = *disc && recipes && *recipes ? recomp_suit_pack_open(recipes) : NULL;
+    if (!*pack) {
+        recomp_suit_disc_close(*disc);
+        *disc = NULL;
     }
-    return disc;
+    if (doax2 && *doax2) {
+        if (!*pack) *pack = recomp_suit_pack_open(doax2);
+        else recomp_suit_pack_append(*pack, doax2);
+    }
+    return *pack != NULL;
 }
 
 static const char *suit_label(int index)
@@ -116,15 +105,193 @@ const char *recomp_costume_menu_item(unsigned index, int *girl, bool *favorite)
     return suit_label((int)index);
 }
 
+bool recomp_costume_menu_item_id(unsigned index, char girl_name[16], uint32_t *suit_id)
+{
+    if (!menu.pack || index >= menu.count || !girl_name || !suit_id) return false;
+    const RecompSuitPackSuit *su = recomp_suit_pack_suit(menu.pack, index);
+    const RecompSuitPackGirl *gi = su ? recomp_suit_pack_girl(menu.pack, su->girl) : NULL;
+    if (!gi || !gi->name[0]) return false;
+    snprintf(girl_name, 16u, "%s", gi->name);
+    *suit_id = su->suit;
+    return true;
+}
+
 int recomp_costume_menu_item_origin(unsigned index)
 {
     if (!menu.pack || index >= menu.count) return -1;
     return recomp_suit_origin(recomp_suit_pack_suit(menu.pack, index)->suit);
 }
 
-static RecompCostumeAsset *pool_get(int index)
+static bool pack_entry_matches(const RecompSuitPack *pack, uint32_t index,
+    const char *girl_name, uint32_t suit_id)
 {
-    return recomp_costume_cache_get(&menu.cache, menu.pack, doaxbv_disc(), index,
+    const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, index);
+    if (!su || su->suit != suit_id) return false;
+    const RecompSuitPackGirl *gi = recomp_suit_pack_girl(pack, su->girl);
+    return gi != NULL && strcmp(gi->name, girl_name) == 0;
+}
+
+static bool resolve_pack_index(const RecompSuitPack *pack, uint32_t hint,
+    const char *girl_name, uint32_t suit_id, uint32_t *out)
+{
+    if (!pack || !girl_name || !girl_name[0]) return false;
+    const uint32_t count = recomp_suit_pack_suit_count(pack);
+    if (hint < count && pack_entry_matches(pack, hint, girl_name, suit_id)) {
+        *out = hint;
+        return true;
+    }
+    for (uint32_t i = 0u; i < count; ++i)
+        if (pack_entry_matches(pack, i, girl_name, suit_id)) {
+            *out = i;
+            return true;
+        }
+    return false;
+}
+
+/* A suit takes tens to hundreds of ms to build, so one thread builds them with
+   its own pack and disc handles. The game thread alone touches the cache. */
+static struct {
+    SDL_Thread *thread;
+    SDL_Mutex *lock;
+    SDL_Condition *wake;
+    bool quit;
+    int building;                        /* -1 none */
+    int want[RECOMP_COSTUME_FIGHTERS];   /* each bank's latest request, -1 none */
+    char want_girl[RECOMP_COSTUME_FIGHTERS][16];
+    uint32_t want_suit[RECOMP_COSTUME_FIGHTERS];
+    int done[RECOMP_COSTUME_FIGHTERS];   /* built for that bank, not yet cached; -1 none */
+    RecompCostumeAsset *built[RECOMP_COSTUME_FIGHTERS]; /* NULL: it failed */
+} loader;
+
+static int loader_run(void *unused)
+{
+    (void)unused;
+    RecompSuitPack *pack = NULL;
+    RecompSuitDisc *disc = NULL;
+    recomp_costume_menu_open_source(&pack, &disc);
+    SDL_LockMutex(loader.lock);
+    while (!loader.quit) {
+        int bank = 0;
+        while (bank < RECOMP_COSTUME_FIGHTERS && loader.want[bank] < 0) ++bank;
+        if (bank == RECOMP_COSTUME_FIGHTERS) {
+            SDL_WaitCondition(loader.wake, loader.lock);
+            continue;
+        }
+        const int index = loader.building = loader.want[bank];
+        char girl_name[16];
+        memcpy(girl_name, loader.want_girl[bank], sizeof girl_name);
+        const uint32_t suit_id = loader.want_suit[bank];
+        for (int b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b)
+            if (loader.want[b] == index) loader.want[b] = -1;
+        SDL_UnlockMutex(loader.lock);
+        uint32_t worker_index = 0u;
+        RecompCostumeAsset *a =
+            resolve_pack_index(pack, (uint32_t)index, girl_name, suit_id, &worker_index)
+            ? calloc(1, sizeof *a) : NULL;
+        if (a && !recomp_costume_asset_load(pack, worker_index, 0u, disc, a)) {
+            recomp_costume_asset_free(a);
+            a = NULL;
+        }
+        SDL_LockMutex(loader.lock);
+        recomp_costume_asset_free(loader.built[bank]); /* superseded before anyone collected it */
+        loader.built[bank] = a;
+        loader.done[bank] = index;
+        loader.building = -1;
+    }
+    SDL_UnlockMutex(loader.lock);
+    recomp_suit_pack_close(pack);
+    recomp_suit_disc_close(disc);
+    return 0;
+}
+
+static void loader_stop(void)
+{
+    if (!loader.thread) return;
+    SDL_LockMutex(loader.lock);
+    loader.quit = true;
+    SDL_SignalCondition(loader.wake);
+    SDL_UnlockMutex(loader.lock);
+    SDL_WaitThread(loader.thread, NULL);
+    loader.thread = NULL;
+    for (int b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b) {
+        recomp_costume_asset_free(loader.built[b]);
+        loader.built[b] = NULL;
+    }
+}
+
+static bool loader_start(void)
+{
+    if (loader.thread) return true;
+    if (!loader.lock) loader.lock = SDL_CreateMutex();
+    if (!loader.wake) loader.wake = SDL_CreateCondition();
+    if (!loader.lock || !loader.wake) return false;
+    loader.quit = false;
+    loader.building = -1;
+    for (int b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b) loader.want[b] = loader.done[b] = -1;
+    loader.thread = SDL_CreateThread(loader_run, "suit loader", NULL);
+    if (loader.thread) atexit(loader_stop);
+    return loader.thread != NULL;
+}
+
+/* Replaces what bank asked for before (-1 asks for nothing), so scrolling
+   builds only the suit it stops on. */
+static void loader_want(unsigned bank, int index)
+{
+    if (!loader.thread) return;
+    char girl_name[16] = "";
+    uint32_t suit_id = 0u;
+    if (index >= 0 && !recomp_costume_menu_item_id((unsigned)index, girl_name, &suit_id)) index = -1;
+    SDL_LockMutex(loader.lock);
+    for (int b = 0; b < RECOMP_COSTUME_FIGHTERS && index >= 0; ++b)
+        if (loader.done[b] == index) index = -1;
+    loader.want[bank] = index == loader.building ? -1 : index;
+    if (loader.want[bank] >= 0) {
+        memcpy(loader.want_girl[bank], girl_name, sizeof loader.want_girl[bank]);
+        loader.want_suit[bank] = suit_id;
+    }
+    SDL_SignalCondition(loader.wake);
+    SDL_UnlockMutex(loader.lock);
+}
+
+/* Moves finished builds into the cache. */
+static void loader_collect(void)
+{
+    if (!loader.thread) return;
+    for (int b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b) {
+        SDL_LockMutex(loader.lock);
+        const int index = loader.done[b];
+        RecompCostumeAsset *a = loader.built[b];
+        loader.done[b] = -1;
+        loader.built[b] = NULL;
+        SDL_UnlockMutex(loader.lock);
+        if (index < 0) continue;
+        /* pool_get may have built it here meanwhile. Either build is enough. */
+        const bool built = recomp_costume_cache_find(&menu.cache, menu.pack, menu.disc, index) != NULL;
+        menu.failed[index] = !a && !built;
+        if (built) {
+            recomp_costume_asset_free(a);
+        } else if (!a) {
+            fprintf(stderr, "recomp costume inject: failed to load %s\n", suit_label(index));
+        } else {
+            recomp_costume_cache_put(&menu.cache, menu.pack, menu.disc, index, a,
+                menu.worn, RECOMP_COSTUME_FIGHTERS);
+        }
+    }
+}
+
+/* The suit if it is built; NULL while it builds in the background, or once it
+   has failed (menu.failed). `block` builds it here and now instead. */
+static RecompCostumeAsset *pool_get(unsigned bank, int index, bool block)
+{
+    loader_collect();
+    if (menu.failed[index]) return NULL;
+    RecompCostumeAsset *a = recomp_costume_cache_find(&menu.cache, menu.pack, menu.disc, index);
+    if (a) return a;
+    if (!block && loader_start()) {
+        loader_want(bank, index);
+        return NULL;
+    }
+    return recomp_costume_cache_get(&menu.cache, menu.pack, menu.disc, index,
         menu.failed, menu.worn, RECOMP_COSTUME_FIGHTERS);
 }
 
@@ -144,12 +311,20 @@ static unsigned active_bank(unsigned team)
     return team;
 }
 
-static void choose_bank(unsigned bank, int index)
+/* The team a team's keys edit; RECOMP_COSTUME_TEAMS for none. */
+static unsigned edited(unsigned team)
+{
+    return menu.editable < 0 ? team : (unsigned)menu.editable;
+}
+
+static void choose_bank(unsigned bank, int index, bool block)
 {
     const unsigned team = bank % RECOMP_COSTUME_TEAMS;
     const int g = bank_girl(bank);
-    RecompCostumeAsset *a = index >= 0 ? pool_get(index) : NULL;
+    RecompCostumeAsset *a = index >= 0 ? pool_get(bank, index, block) : NULL;
+    if (index < 0) loader_want(bank, -1);
     if (index >= 0 && !a) {
+        if (!menu.failed[index]) return; /* still building: the poll asks again */
         /* Preserve the previously worn suit when a non-stock suit fails to load. */
         menu.pending[bank] = menu.choice[bank];
         fprintf(stderr, "recomp costume inject: P%u%s kept %s (%s failed to load)\n",
@@ -199,6 +374,14 @@ static void scroll_bank(unsigned bank, int steps, uint64_t now)
     menu.overlay_until = now + 2000u;
 }
 
+static void scroll_team(unsigned team, int steps, uint64_t now)
+{
+    const unsigned t = edited(team);
+    if (t >= RECOMP_COSTUME_TEAMS || menu.picker_active[t]) return;
+    if (menu.row > 0) recomp_accessory_step(t, teams.team_girl[t], menu.row - 1, steps);
+    else scroll_bank(active_bank(t), steps, now);
+}
+
 static bool favorites_save(void)
 {
     if (!menu.favorites_path[0]) return false;
@@ -209,7 +392,9 @@ static bool favorites_save(void)
     bool ok = true;
     for (uint32_t i = 0; i < menu.count && ok; ++i)
         if (menu.fav[i] && menu.girl[i] >= 0)
-            ok = fprintf(f, "%s %u\n", girls[menu.girl[i]], recomp_suit_pack_suit(menu.pack, i)->suit) > 0;
+            ok = fprintf(f, "%s %u\n", recomp_costume_girl_names[menu.girl[i]], recomp_suit_pack_suit(menu.pack, i)->suit) > 0;
+    for (uint32_t i = 0; i < menu.preserved_fav_count && ok; ++i)
+        ok = fprintf(f, "%s %u\n", menu.preserved_favs[i].girl, menu.preserved_favs[i].suit) > 0;
     if (ferror(f)) ok = false;
     if (fclose(f) != 0) ok = false;
     if (!ok) {
@@ -233,6 +418,7 @@ static bool favorites_save(void)
 static void favorites_load(void)
 {
     const char *named = getenv("RECOMP_COSTUME_FAVORITES"), *pack = getenv("RECOMP_COSTUME_PACK");
+    if (!pack || !*pack) pack = getenv("RECOMP_DOAX2_PACK");
     if (named && *named) {
         snprintf(menu.favorites_path, sizeof menu.favorites_path, "%s", named);
     } else if (pack && *pack) {
@@ -245,11 +431,37 @@ static void favorites_load(void)
     if (!f) return;
     char name[32];
     int id;
-    while (fscanf(f, "%31s %d", name, &id) == 2)
+    while (fscanf(f, "%31s %d", name, &id) == 2) {
+        bool matched = false;
         for (uint32_t i = 0; i < menu.count; ++i)
             if (menu.girl[i] >= 0 && (int)recomp_suit_pack_suit(menu.pack, i)->suit == id &&
-                strcmp(girls[menu.girl[i]], name) == 0)
+                strcmp(recomp_costume_girl_names[menu.girl[i]], name) == 0) {
                 menu.fav[i] = true;
+                matched = true;
+            }
+        /* Keep favorites belonging to a pack that is temporarily absent (e.g. DOAXBV
+           or DOAX2 disconnected) so saving favorites in the other catalog does not drop them. */
+        if (!matched && id >= 0) {
+            bool seen = false;
+            for (uint32_t p = 0; p < menu.preserved_fav_count; ++p)
+                if (menu.preserved_favs[p].suit == (uint32_t)id &&
+                    strcmp(menu.preserved_favs[p].girl, name) == 0) {
+                    seen = true;
+                    break;
+                }
+            if (!seen) {
+                PreservedFavorite *grown = realloc(menu.preserved_favs,
+                    ((size_t)menu.preserved_fav_count + 1u) * sizeof *grown);
+                if (grown) {
+                    menu.preserved_favs = grown;
+                    snprintf(menu.preserved_favs[menu.preserved_fav_count].girl,
+                        sizeof menu.preserved_favs[0].girl, "%s", name);
+                    menu.preserved_favs[menu.preserved_fav_count].suit = (uint32_t)id;
+                    ++menu.preserved_fav_count;
+                }
+            }
+        }
+    }
     fclose(f);
 }
 
@@ -276,6 +488,7 @@ bool recomp_costume_menu_star_session(int index)
 
 static void toggle_favorite(unsigned team, uint64_t now)
 {
+    if (team >= RECOMP_COSTUME_TEAMS) return;
     const int i = menu.choice[active_bank(team)];
     menu.overlay_until = now + 2000u;
     if (i < 0 || menu.girl[i] < 0) return;
@@ -288,6 +501,7 @@ static void toggle_favorite(unsigned team, uint64_t now)
 
 static void toggle_favorites_only(uint64_t now)
 {
+    if (menu.editable == RECOMP_COSTUME_TEAMS) return;
     menu.fav_only[0] = menu.fav_only[1] = !menu.fav_only[0];
     menu.overlay_until = now + 2000u;
 }
@@ -326,6 +540,18 @@ static int held_steps(Hold *h, bool down, uint64_t now)
     return held > 3500u ? 10 : held > 1500u ? 3 : 1;
 }
 
+/* Active fighters in an online match must not have an accidental L3 stick
+   click open the swimsuit menu and swallow gameplay inputs. */
+static bool online_player_fighting(void)
+{
+    return menu.editable >= 0 && menu.editable < RECOMP_COSTUME_TEAMS && recomp_game_in_fight();
+}
+
+static void close_pad_menus(void)
+{
+    for (unsigned port = 0; port < PADS; ++port) pad_state[port].open = false;
+}
+
 static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
 {
     if (port >= PADS) return false;
@@ -346,9 +572,14 @@ static bool pad_hook(uint32_t port, const RecompInputGamepad *g)
     pad_state[port].x = g->analog_buttons[RECOMP_INPUT_ANALOG_X] != 0u;
     pad_state[port].y = g->analog_buttons[RECOMP_INPUT_ANALOG_Y] != 0u;
     pad_state[port].b = g->analog_buttons[RECOMP_INPUT_ANALOG_B] != 0u;
+    pad_state[port].up = (g->buttons & 0x0001u) != 0;
+    pad_state[port].down = (g->buttons & 0x0002u) != 0;
     const bool l3 = (g->buttons & 0x0040u) != 0;
-    if (l3 && !pad_state[port].l3 && (pad_state[port].open || !recomp_free_camera_active()))
+    if (online_player_fighting()) {
+        pad_state[port].open = false;
+    } else if (l3 && !pad_state[port].l3 && (pad_state[port].open || !recomp_free_camera_active())) {
         pad_state[port].open = !pad_state[port].open;
+    }
     pad_state[port].l3 = l3;
     pad_state[port].r3 = (g->buttons & 0x0080u) != 0;
     return pad_state[port].open;
@@ -364,15 +595,16 @@ static void suit_line_bank(unsigned bank, char *line, size_t size)
     const unsigned team = bank % RECOMP_COSTUME_TEAMS;
     const int i = menu.pending[bank], g = bank_girl(bank);
     const bool is_pending = menu.pending[bank] != menu.choice[bank];
+    const bool fav_only = menu.fav_only[team] && edited(team) == team;
     const char *tag = bank >= RECOMP_COSTUME_TEAMS && teams.bank_girl[bank] >= 0 &&
         teams.bank_girl[bank] != teams.team_girl[team] ? "b" : "";
     int pos = 0, total = 0;
     for (uint32_t k = 0; k < menu.count; ++k)
-        if (g >= 0 && menu.girl[k] == g && (!menu.fav_only[team] || menu.fav[k])) {
+        if (g >= 0 && menu.girl[k] == g && (!fav_only || menu.fav[k])) {
             ++total;
             if ((int)k == i) pos = total;
         }
-    const char *mode = menu.fav_only[team] ? " fav" : "";
+    const char *mode = fav_only ? " fav" : "";
     const char *pend = is_pending ? " ..." : "";
     if (g < 0) snprintf(line, size, "P%u%s  no suits for this fighter", team + 1u, tag);
     else if (!total) snprintf(line, size, "P%u%s%s  no favorites yet (X / B in the L3 menu)", team + 1u, tag, mode);
@@ -387,7 +619,11 @@ bool recomp_costume_menu_enabled(void)
         menu.configured = true;
         const char *suit = getenv("RECOMP_COSTUME_SUIT");
         menu.keep_head = !(suit && *suit == '0');
-        if ((menu.pack = open_pack()) != NULL) {
+        const bool opened = recomp_costume_menu_open_source(&menu.pack, &menu.disc);
+        const char *dir = getenv("RECOMP_DOAXBV_DISC");
+        fprintf(stderr, "recomp costume inject: DOAXBV disc %s%s\n",
+            dir ? dir : "(RECOMP_DOAXBV_DISC unset)", menu.disc ? "" : " not usable");
+        if (opened) {
             menu.count = recomp_suit_pack_suit_count(menu.pack);
             menu.girl = malloc(menu.count ? menu.count : 1u);
             menu.fav = calloc(menu.count ? menu.count : 1u, sizeof *menu.fav);
@@ -400,10 +636,8 @@ bool recomp_costume_menu_enabled(void)
                     const RecompSuitPackGirl *gi = recomp_suit_pack_girl(menu.pack, su->girl);
                     menu.girl[i] = -1;
                     for (int g = 0; g < GIRLS; ++g)
-                        if (strcmp(girls[g], gi->name) == 0) { menu.girl[i] = (int8_t)g; break; }
+                        if (strcmp(recomp_costume_girl_names[g], gi->name) == 0) { menu.girl[i] = (int8_t)g; break; }
                 }
-                fprintf(stderr, "recomp costume inject: %u suits in %s\n", menu.count,
-                    getenv("RECOMP_COSTUME_PACK"));
             }
         }
         recomp_costume_teams_init(&teams);
@@ -416,7 +650,7 @@ bool recomp_costume_menu_enabled(void)
             opacity ? (atoi(opacity) < 0 ? 0 : atoi(opacity) > 100 ? 100 : atoi(opacity) / 25 * 25) : 100;
         const char *fav_only = getenv("RECOMP_COSTUME_FAVORITES_ONLY");
         if (fav_only && *fav_only == '1') menu.fav_only[0] = menu.fav_only[1] = true;
-        menu.enabled = menu.count > 0u && doaxbv_disc() != NULL;
+        menu.enabled = menu.count > 0u;
         if (menu.enabled) {
             recomp_input_host_set_combo_hook(pad_hook);
             fprintf(stderr, "recomp costume inject: %u suits available; 1 / 2 (Shift back), L3 menu\n",
@@ -432,6 +666,7 @@ bool recomp_costume_inject_enabled(void) { return recomp_costume_menu_enabled();
 
 bool recomp_costume_inject_menu_open(void)
 {
+    if (online_player_fighting()) return false;
     for (unsigned port = 0; port < PADS; ++port)
         if (pad_state[port].open) return true;
     return false;
@@ -461,6 +696,8 @@ void recomp_costume_menu_poll(uint32_t present)
 {
     if (menu.key_present == present) return;
     menu.key_present = present;
+    loader_collect();
+    if (!recomp_costume_inject_menu_open()) menu.row = 0; /* the keyboard's 1 and 2 change suits */
     const uint64_t now = SDL_GetTicks();
     static const char *cycle_at, *fav_at;
     static bool hooks_read;
@@ -474,10 +711,10 @@ void recomp_costume_menu_poll(uint32_t present)
         char *end;
         const unsigned long at = strtoul(c, &end, 10);
         if (end == c) break;
-        if (at == present) {
-            const unsigned b = active_bank(0);
+        if (at == present && edited(0) < RECOMP_COSTUME_TEAMS) {
+            const unsigned b = active_bank(edited(0));
             scroll_bank(b, 1, now);
-            choose_bank(b, menu.pending[b]);
+            choose_bank(b, menu.pending[b], false);
         }
         c = *end == ',' ? end + 1 : end;
     }
@@ -488,7 +725,7 @@ void recomp_costume_menu_poll(uint32_t present)
         if (end == c) break;
         if (at <= present && !(fav_fired & (1u << fav_n))) {
             fav_fired |= 1u << fav_n;
-            toggle_favorite(0, now);
+            toggle_favorite(edited(0), now);
         }
         c = *end == ',' ? end + 1 : end;
     }
@@ -499,16 +736,17 @@ void recomp_costume_menu_poll(uint32_t present)
     const bool cycle[RECOMP_COSTUME_TEAMS] = {KEY(1) || KEY(F5), KEY(2) || KEY(F6)};
     for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
         const int steps = (shift ? -1 : 1) * held_steps(&keys_hold[t], cycle[t], now);
-        if (!menu.picker_active[t]) scroll_bank(active_bank(t), steps, now);
+        scroll_team(t, steps, now);
     }
     const bool f_key = KEY(F), g_key = KEY(G);
-    if (f_key && !f_down) toggle_favorite(shift ? 1u : 0u, now);
+    if (f_key && !f_down) toggle_favorite(edited(shift ? 1u : 0u), now);
     if (g_key && !g_down) toggle_favorites_only(now);
     f_down = f_key;
     g_down = g_key;
 #undef KEY
     static Hold suit_hold[PADS][4], opacity_hold[PADS][2];
-    static bool star_down[PADS][RECOMP_COSTUME_TEAMS], y_down[PADS];
+    static bool star_down[PADS][RECOMP_COSTUME_TEAMS], y_down[PADS], row_down[PADS];
+    if (online_player_fighting()) close_pad_menus();
     menu.modifier_held = false;
     for (unsigned port = 0; port < PADS; ++port) {
         const bool held = pad_state[port].open, both = held && pad_state[port].r3;
@@ -517,25 +755,29 @@ void recomp_costume_menu_poll(uint32_t present)
         adjust_opacity(0, held_steps(&opacity_hold[port][0], all_held && pad_state[port].lb, now));
         adjust_opacity(1, held_steps(&opacity_hold[port][1], all_held && pad_state[port].rb, now));
         const bool on = held && !both;
+        const int row = on && recomp_accessory_enabled() ? (int)pad_state[port].down - (int)pad_state[port].up : 0;
+        if (row != 0 && !row_down[port])
+            menu.row = (menu.row + row + RECOMP_ACCESSORY_KINDS + 1) % (RECOMP_ACCESSORY_KINDS + 1);
+        row_down[port] = row != 0;
         const int p0 = held_steps(&suit_hold[port][0], on && pad_state[port].lb, now) -
             held_steps(&suit_hold[port][1], on && pad_state[port].lt, now);
         const int p1 = held_steps(&suit_hold[port][2], on && pad_state[port].rb, now) -
             held_steps(&suit_hold[port][3], on && pad_state[port].rt, now);
-        if (!menu.picker_active[0]) scroll_bank(active_bank(0), p0, now);
-        if (!menu.picker_active[1]) scroll_bank(active_bank(1), p1, now);
+        scroll_team(0, p0, now);
+        scroll_team(1, p1, now);
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
-            const bool press = on && (t == 0u ? pad_state[port].x : pad_state[port].b);
-            if (press && !star_down[port][t]) toggle_favorite(t, now);
+            const bool press = on && menu.row == 0 && (t == 0u ? pad_state[port].x : pad_state[port].b);
+            if (press && !star_down[port][t]) toggle_favorite(edited(t), now);
             star_down[port][t] = press;
         }
-        const bool y = on && pad_state[port].y;
+        const bool y = on && menu.row == 0 && pad_state[port].y;
         if (y && !y_down[port]) toggle_favorites_only(now);
         y_down[port] = y;
     }
     for (unsigned b = 0; b < RECOMP_COSTUME_FIGHTERS; ++b)
         if (!menu.picker_active[b % RECOMP_COSTUME_TEAMS] &&
             menu.pending[b] != menu.choice[b] && now - menu.pending_ms[b] >= 150u)
-            choose_bank(b, menu.pending[b]);
+            choose_bank(b, menu.pending[b], false);
     static bool shown;
     if (recomp_free_camera_active() && !menu.modifier_held) { shown = false; return; }
     const bool want_overlay = now < menu.overlay_until || menu.modifier_held;
@@ -543,16 +785,32 @@ void recomp_costume_menu_poll(uint32_t present)
     RecompOverlayText text;
     recomp_overlay_clear(&text);
     if (want_overlay) {
-        recomp_overlay_set_title(&text, menu.modifier_held ? "Swimsuits (L3 closes)" : "Swimsuit");
+        const bool accessories = menu.modifier_held && recomp_accessory_enabled();
+        if (menu.row > 0) {
+            char title[RECOMP_OVERLAY_LINE_SIZE];
+            snprintf(title, sizeof title, "%s (L3 closes)", recomp_accessory_kind_name(menu.row - 1));
+            recomp_overlay_set_title(&text, title);
+        } else {
+            recomp_overlay_set_title(&text, menu.modifier_held ? "Swimsuits (L3 closes)" : "Swimsuit");
+        }
         for (unsigned t = 0; t < RECOMP_COSTUME_TEAMS; ++t) {
             char line[RECOMP_OVERLAY_LINE_SIZE];
-            suit_line_bank(active_bank(t), line, sizeof line);
+            if (menu.row > 0) recomp_accessory_describe(t, teams.team_girl[t], menu.row - 1, line, sizeof line);
+            else suit_line_bank(active_bank(t), line, sizeof line);
             recomp_overlay_add_line(&text, "%s", line);
         }
+        if (accessories) recomp_overlay_add_line(&text, "D-Pad up / down:  swimsuits, headwear, glasses, wrists, feet");
         if (now < menu.favorite_save_failed_until)
             recomp_overlay_add_line(&text, "Could not save favorites");
-        if (menu.modifier_held)
-            recomp_overlay_set_hint(&text,
+        if (menu.row > 0 && menu.editable != RECOMP_COSTUME_TEAMS)
+            recomp_overlay_set_hint(&text, menu.editable >= 0 ? "LB / LT:  next / previous" :
+                "P1:  LB / LT next / previous\nP2:  RB / RT next / previous");
+        else if (menu.modifier_held)
+            recomp_overlay_set_hint(&text, menu.editable == RECOMP_COSTUME_TEAMS ? "Only the fighters pick their swimsuits" :
+                menu.editable >= 0 ?
+                "LB / LT suit    X favorite\n"
+                "Y:  favorites only / all suits\n"
+                "Keys:  1 suit (Shift back)   F favorite   G favorites only" :
                 "P1:  LB / LT suit    X favorite\n"
                 "P2:  RB / RT suit    B favorite\n"
                 "Y:  favorites only / all suits\n"
@@ -566,21 +824,63 @@ void recomp_costume_menu_poll(uint32_t present)
 }
 
 /* A selection can precede the model load by many frames. Keep it across
-   bank changes and invalidate an already drawn preview, even for stock. */
-bool recomp_costume_menu_select(unsigned team, int girl, int index)
+   bank changes; recomp_costume_menu_fighter_asset swaps it in once built.
+   RECOMP_COSTUME_UNSET starts the fighter over. */
+static void set_choice(unsigned team, int girl, int index)
 {
-    if (team >= RECOMP_COSTUME_TEAMS || girl < 0 || girl >= GIRLS || index < RECOMP_COSTUME_UNSET)
-        return false;
-    if (index >= 0 && ((uint32_t)index >= menu.count || menu.girl[index] != girl || !pool_get(index)))
-        return false;
+    const bool changed = teams.choice[team][girl] != index;
     menu.selected[team][girl] = teams.choice[team][girl] = index;
     for (unsigned f = team; f < RECOMP_COSTUME_FIGHTERS; f += RECOMP_COSTUME_TEAMS) {
         if (teams.bank_girl[f] != girl) continue;
+        if (changed || index == RECOMP_COSTUME_UNSET) {
+            loader_want(f, -1);
+            menu.pending[f] = menu.choice[f]; /* over a shortcut's pick still building */
+        }
+        if (index != RECOMP_COSTUME_UNSET) continue;
         teams.bank_girl[f] = -1;
         menu.worn[f] = NULL;
         menu.choice[f] = menu.pending[f] = -1;
     }
+}
+
+bool recomp_costume_menu_failed(int index)
+{
+    return index >= 0 && (uint32_t)index < menu.count && menu.failed[index];
+}
+
+bool recomp_costume_menu_select(unsigned team, int girl, int index)
+{
+    if (team >= RECOMP_COSTUME_TEAMS || girl < 0 || girl >= GIRLS || index < RECOMP_COSTUME_UNSET)
+        return false;
+    if (index >= 0 && ((uint32_t)index >= menu.count || menu.girl[index] != girl || menu.failed[index]))
+        return false;
+    set_choice(team, girl, index);
     return true;
+}
+
+void recomp_costume_menu_set_editable(int team)
+{
+    menu.editable = team;
+    if (online_player_fighting()) close_pad_menus();
+    memcpy(menu.pending, menu.choice, sizeof menu.pending); /* the fighter there may now be another player's */
+}
+
+void recomp_costume_menu_get_suits(unsigned team, int16_t suits[RECOMP_COSTUME_GIRLS])
+{
+    for (int g = 0; g < GIRLS; ++g) {
+        const int at = teams.choice[team][g] != RECOMP_COSTUME_UNSET ? teams.choice[team][g] : menu.selected[team][g];
+        suits[g] = (int16_t)(at < 0 ? at : (int)recomp_suit_pack_suit(menu.pack, (uint32_t)at)->suit);
+    }
+}
+
+void recomp_costume_menu_wear_suits(unsigned team, const int16_t suits[RECOMP_COSTUME_GIRLS])
+{
+    for (int g = 0; g < GIRLS; ++g) {
+        int index = suits[g] == RECOMP_COSTUME_UNSET ? RECOMP_COSTUME_UNSET : -1;
+        for (uint32_t i = 0; suits[g] > 0 && index < 0 && i < menu.count; ++i)
+            if (menu.girl[i] == g && recomp_suit_pack_suit(menu.pack, i)->suit == (uint32_t)suits[g]) index = (int)i;
+        if (menu.selected[team][g] != index) set_choice(team, g, index);
+    }
 }
 
 void recomp_costume_menu_set_picker_active(unsigned team, bool active)
@@ -614,17 +914,32 @@ RecompCostumeAsset *recomp_costume_menu_fighter_asset(unsigned f, unsigned slot,
             if (pick < 0 && start_fav) pick = first_favorite(girl);
             teams.choice[team][girl] = pick;
         }
-        int pick = teams.choice[team][girl];
-        RecompCostumeAsset *a = pick >= 0 ? pool_get(pick) : NULL;
-        if (pick >= 0 && !a) pick = teams.choice[team][girl] = -1;
-        menu.worn[f] = a;
-        menu.choice[f] = menu.pending[f] = pick;
+        menu.worn[f] = NULL; /* what the bank wore fits another girl */
+        menu.choice[f] = menu.pending[f] = -1;
+        menu.fighting[f] = false;
+        loader_want(f, -1);
         fprintf(stderr, "recomp costume inject: P%u%s (slot %u char 0x%02x) is %s in %s\n",
-            team + 1u, f < RECOMP_COSTUME_TEAMS ? "" : " partner", slot, ch, girls[girl],
-            suit_label(pick));
+            team + 1u, f < RECOMP_COSTUME_TEAMS ? "" : " partner", slot, ch, recomp_costume_girl_names[girl],
+            suit_label(teams.choice[team][girl]));
     }
-    if (girl >= 0 && teams.choice[team][girl] != RECOMP_COSTUME_UNSET &&
-        menu.choice[f] != teams.choice[team][girl])
-        menu.choice[f] = menu.pending[f] = teams.choice[team][girl];
+    const bool fighting = recomp_game_in_fight();
+    /* A fight does not open on a stand-in: its first draw builds here, a
+       shortcut's pick that is still loading included. */
+    const bool opening = fighting && !menu.fighting[f];
+    if (opening && girl >= 0 && !menu.picker_active[team] && menu.pending[f] != menu.choice[f])
+        choose_bank(f, menu.pending[f], true);
+    const int want = girl >= 0 ? teams.choice[team][girl] : RECOMP_COSTUME_UNSET;
+    if (want != RECOMP_COSTUME_UNSET && menu.choice[f] != want) {
+        /* Outside that draw the fighter keeps her suit until the new one is built. */
+        RecompCostumeAsset *a = want >= 0 ? pool_get(f, want, opening) : NULL;
+        if (want < 0 || a) {
+            menu.worn[f] = a;
+            menu.choice[f] = menu.pending[f] = want;
+        } else if (menu.failed[want]) {
+            if (menu.selected[team][girl] == want) menu.selected[team][girl] = menu.choice[f];
+            teams.choice[team][girl] = menu.choice[f];
+        }
+    }
+    menu.fighting[f] = fighting;
     return menu.worn[f];
 }

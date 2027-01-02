@@ -9,6 +9,7 @@
 #endif
 
 #include "guest_snapshot.h"
+#include "xbox_memory_layout.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,7 @@ enum {
 typedef struct RamSlot {
     uint8_t *base;
     size_t size;
+    size_t reserved;               /* what free unmaps: size, or the whole host window */
     int uffd;                      /* >= 0 for Linux userfaultfd async WP, else -1 */
     bool mprotect_capable;
     size_t host_page;
@@ -362,11 +364,17 @@ static int open_tracking(uint8_t *ram, size_t size)
 #endif
 
 
-uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
+/* `size` bytes anywhere, or at `window` with `reserved` bytes of address space. */
+static uint8_t *allocate(void *window, size_t reserved, size_t size, bool *write_watch)
 {
 #ifdef _WIN32
     *write_watch = true;
-    return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+    void *block = VirtualAlloc(window, reserved, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE);
+    if (block != NULL && VirtualAlloc(block, size, MEM_COMMIT, PAGE_READWRITE) == NULL) {
+        VirtualFree(block, 0u, MEM_RELEASE);
+        block = NULL;
+    }
+    return block;
 #else
     *write_watch = false;
     if (size == 0u) return NULL;
@@ -376,7 +384,14 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         if (ram_slots[i].base == NULL) slot = i;
     }
     if (slot >= 0) {
-        void *block = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        /* Without MAP_FIXED the address is a hint, so nothing in use is replaced. */
+        void *block = mmap(window, reserved, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (block != MAP_FAILED && ((window != NULL && block != window) ||
+                mmap(block, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) ==
+                    MAP_FAILED)) {
+            munmap(block, reserved);
+            block = MAP_FAILED;
+        }
         if (block == MAP_FAILED) {
             unlock_slots();
             return NULL;
@@ -399,6 +414,7 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         }
         ram_slots[slot].base = block;
         ram_slots[slot].size = size;
+        ram_slots[slot].reserved = reserved;
         ram_slots[slot].uffd = uffd;
         ram_slots[slot].mprotect_capable = mprotect_ok;
         ram_slots[slot].host_page = host_page;
@@ -411,8 +427,18 @@ uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
         return block;
     }
     unlock_slots();
-    return calloc(size, 1u);
+    return window == NULL ? calloc(size, 1u) : NULL;
 #endif
+}
+
+uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch)
+{
+    return allocate(NULL, size, size, write_watch);
+}
+
+uint8_t *recomp_guest_window_allocate(size_t size, bool *write_watch)
+{
+    return allocate((void *)(uintptr_t)XBOX_RAM_HOST_BASE, XBOX_RAM_HOST_WINDOW, size, write_watch);
 }
 
 void recomp_guest_ram_free(uint8_t *ram)
@@ -429,7 +455,7 @@ void recomp_guest_ram_free(uint8_t *ram)
         free(ram_slots[slot].page_state);
         free(ram_slots[slot].dirty_pages);
         if (ram_slots[slot].uffd >= 0) close(ram_slots[slot].uffd);
-        const size_t size = ram_slots[slot].size;
+        const size_t reserved = ram_slots[slot].reserved;
         /* Leave slot_base, active_base (already 0) and in_handler untouched: a fault on
            another slot can still finish its slot_base recheck and balance in_handler. */
         ram_slots[slot].base = NULL;
@@ -445,7 +471,7 @@ void recomp_guest_ram_free(uint8_t *ram)
         atomic_store_explicit(&ram_slots[slot].dirty_count, 0u, memory_order_relaxed);
         atomic_store_explicit(&ram_slots[slot].overflow, 0, memory_order_relaxed);
         unlock_slots();
-        munmap(ram, size);
+        munmap(ram, reserved);
         return;
     }
     unlock_slots();
@@ -453,10 +479,30 @@ void recomp_guest_ram_free(uint8_t *ram)
 #endif
 }
 
+static size_t (*ram_end)(void);
+
+void recomp_guest_ram_set_end(size_t (*end)(void)) { ram_end = end; }
+
+size_t recomp_snapshots_used(const RecompGuestSnapshots *s)
+{
+    const size_t end = ram_end != NULL ? ram_end() : s->size;
+    return end < s->size ? end : s->size;
+}
+
+#ifdef _WIN32
+/* The snapshots that last restarted write watch, NULL before the first restart.
+   The list belongs to the RAM block, so another's restart may have dropped
+   writes these never saw. */
+static const RecompGuestSnapshots *watch_owner;
+#endif
+
 static void reset_tracking(RecompGuestSnapshots *s)
 {
 #ifdef _WIN32
-    if (s->write_watch) ResetWriteWatch(s->ram, s->size);
+    if (s->write_watch) {
+        ResetWriteWatch(s->ram, recomp_snapshots_used(s));
+        watch_owner = s;
+    }
 #else
     if (!s->write_watch) return;
     if (s->mprotect_watch) {
@@ -491,11 +537,12 @@ static void reset_tracking(RecompGuestSnapshots *s)
 static size_t candidates(RecompGuestSnapshots *s, bool *watched)
 {
     *watched = false; /* only write watch fills watch_addresses */
+    const size_t used = recomp_snapshots_used(s);
 #ifdef _WIN32
     if (s->write_watch) {
-        ULONG_PTR found = s->size / PAGE;
+        ULONG_PTR found = used / PAGE;
         DWORD granularity = 0u;
-        if (GetWriteWatch(0u, s->ram, s->size, s->watch_addresses, &found, &granularity) != 0u ||
+        if (GetWriteWatch(0u, s->ram, used, s->watch_addresses, &found, &granularity) != 0u ||
             granularity != PAGE) {
             return SIZE_MAX;
         }
@@ -504,7 +551,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
     }
 #else
     if (s->write_watch && s->mprotect_watch) {
-        if (!s->mprotect_armed) return s->size / PAGE;
+        if (!s->mprotect_armed) return used / PAGE;
         const int slot_idx = ram_slot(s->ram);
         if (slot_idx < 0) return SIZE_MAX;
         RamSlot *slot = &ram_slots[slot_idx];
@@ -515,10 +562,10 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
         if (atomic_load_explicit(&slot->in_handler, memory_order_acquire) != 0u ||
             atomic_load_explicit(&slot->overflow, memory_order_acquire) != 0 ||
             dirty > slot->host_page_count) {
-            return s->size / PAGE;
+            return used / PAGE;
         }
         const size_t sub_pages = slot->host_page / PAGE;
-        const size_t total_pages = s->size / PAGE;
+        const size_t total_pages = used / PAGE;
         size_t found = 0u;
         for (size_t i = 0u; i < dirty; ++i) {
             const size_t base_page = (size_t)slot->dirty_pages[i] * sub_pages;
@@ -532,7 +579,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
 #ifdef RECOMP_LINUX_WRITE_WATCH
     if (s->write_watch) {
         struct page_region vec[256];
-        const uintptr_t end = (uintptr_t)s->ram + s->size;
+        const uintptr_t end = (uintptr_t)s->ram + used;
         uintptr_t start = (uintptr_t)s->ram;
         size_t found = 0u;
         while (start < end) {
@@ -540,7 +587,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
             const long regions = scan_written(s->pagemap_fd, start, end, vec, sizeof vec / sizeof *vec, &walk_end);
             if (regions < 0 || walk_end <= start || walk_end > end) return SIZE_MAX;
             for (long i = 0; i < regions; ++i) {
-                for (uint64_t page = vec[i].start; page < vec[i].end && found < s->size / PAGE; page += PAGE) {
+                for (uint64_t page = vec[i].start; page < vec[i].end && found < used / PAGE; page += PAGE) {
                     s->watch_addresses[found++] = (void *)(uintptr_t)page;
                 }
             }
@@ -551,7 +598,7 @@ static size_t candidates(RecompGuestSnapshots *s, bool *watched)
     }
 #endif
 #endif
-    return s->size / PAGE;
+    return used / PAGE;
 }
 
 static size_t candidate_page(const RecompGuestSnapshots *s, bool watched, size_t i)
@@ -591,6 +638,27 @@ static void hash_stale(RecompGuestSnapshots *s, size_t page)
     if (s->hash_stale != NULL) s->hash_stale[page / 8u] |= (uint8_t)(1u << (page % 8u));
 }
 
+/* Makes the shadow equal RAM and starts tracking. When `owner` was the last to
+   restart write watch, only the pages it lists can differ: from the shadow a
+   finished session left, or, with NULL, from the zeroes a RAM block starts as.
+   Elsewhere tracking may have paused, so all RAM in use is copied. */
+static void take_shadow(RecompGuestSnapshots *s, const RecompGuestSnapshots *owner)
+{
+    bool watched = false;
+    size_t written = 0u;
+#ifdef _WIN32
+    if (watch_owner == owner) written = candidates(s, &watched);
+#endif
+    /* Reset before copying: a write in between is only reported, never lost.
+       An init that armed mprotect has just reset. */
+    if (owner != NULL || !s->mprotect_armed) reset_tracking(s);
+    if (!watched) memcpy(s->shadow, s->ram, recomp_snapshots_used(s));
+    for (size_t i = 0u; watched && i < written; ++i) {
+        const size_t offset = candidate_page(s, watched, i) * PAGE;
+        memcpy(s->shadow + offset, s->ram + offset, PAGE);
+    }
+}
+
 bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
     bool write_watch, size_t slot_count)
 {
@@ -625,7 +693,7 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
 #endif
     s->slot_count = slot_count;
     s->newest = slot_count - 1u;
-    s->shadow = malloc(size);
+    s->shadow = calloc(1u, size); /* zero, as RAM is where it was never written */
     s->records = calloc(slot_count, sizeof *s->records);
     s->restored = malloc((page_count + 7u) / 8u);
 #ifndef _WIN32
@@ -671,9 +739,7 @@ bool recomp_snapshots_init(RecompGuestSnapshots *s, uint8_t *ram, size_t size,
         unlock_slots();
     }
 #endif
-    /* Reset before copying: a write in between is only reported, never lost. */
-    if (!s->mprotect_armed) reset_tracking(s);
-    memcpy(s->shadow, ram, size);
+    take_shadow(s, NULL);
     return true;
 }
 
@@ -916,9 +982,7 @@ void recomp_snapshots_reset(RecompGuestSnapshots *s)
     for (size_t i = 0u; i < s->slot_count; ++i) s->records[i].count = 0u;
     s->newest = s->slot_count - 1u;
     s->depth = 0u;
-    /* Reset before copying: a write in between is only reported, never lost. */
-    reset_tracking(s);
-    memcpy(s->shadow, s->ram, s->size);
+    take_shadow(s, s);
     /* The page hashes belong to the old shadow. */
     free(s->page_hashes);
     free(s->hash_stale);

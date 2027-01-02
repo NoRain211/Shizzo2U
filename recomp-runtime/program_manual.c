@@ -13,8 +13,10 @@
 #include "hit_voice.h"
 #include "ko_replay.h"
 #include "big_xpr.h"
+#include "costume_unlocks.h"
 #include "cpu_costume.h"
 #include "extra_costumes.h"
+#include "fighter_props.h"
 #include "multi_cloth.h"
 #include "dsound_api_adapter.h"
 #include "fiber_adapter.h"
@@ -215,6 +217,7 @@ static void movie_scene_tick(void)
 
 extern void sub_002A6BD0(void);
 extern void sub_000C8240(void);
+extern void sub_000DC640(void);
 extern void sub_000C89D0(void);
 extern void sub_000F8F30(void);
 
@@ -390,6 +393,24 @@ static void launch_new_image(void)
     recomp_stop(2, "xapi:launch-new-image:%s", name);
 }
 
+/* CRI's middleware thread runs this once per vblank, and each run asks the disc
+   for at most one block, so a load took a frame per block however fast the disc.
+   Offline, run it again while blocks arrive. The thread sleeps in each read, so
+   the other guest threads, audio refills included, run as before. On the frame
+   clock the count would follow host timing, so netplay keeps one per frame. */
+static void stream_middleware_tick(void)
+{
+    enum { MAX_TICKS = 32 }; /* leaves the thread for the vblank even with a cached disc */
+    extern void sub_002FD990(void);
+    const uint32_t entry = recomp_runtime.registers.esp;
+    for (unsigned i = 0u; i < MAX_TICKS; ++i) {
+        const unsigned reads = recomp_kernel_file_reads();
+        recomp_runtime.registers.esp = entry;
+        sub_002FD990();
+        if (recomp_xapi_frame_clock_enabled() || recomp_kernel_file_reads() == reads) break;
+    }
+}
+
 static void file_queue_start_read(void)
 {
     recomp_extra_costumes_start_read_with_fallback(recomp_christie_lookup_manual(0x000d6f60u));
@@ -402,12 +423,24 @@ static void unlocked_costume_groups(void)
     recomp_extra_costumes_unlocked_groups_with_base(recomp_christie_lookup_manual(0x0011e410u));
 }
 
+static void fighter_physics_init_dispatch(void)
+{
+    /* Chain fighter_props (appends missing cutscene/victory props before 0x587f0)
+       into multi_cloth (loads any companion .mcl after 0x587f0). */
+    recomp_multi_cloth_physics_init_with_base(recomp_fighter_props_lookup_manual(0x000587f0u));
+}
+
+static void award_costume_unlocks(void)
+{
+    /* christie.c skips the award while the player is Christie. */
+    const RecompFunction christie = recomp_christie_lookup_manual(0x000dc640u);
+    recomp_costume_unlocks_award(christie != NULL ? christie : sub_000DC640);
+}
+
 static void fighter_render_task_dispatch(void)
 {
     /* Always chain live_fight's 0x8000 hidden-frame skip-draw wrapper into
-       multi_cloth so hidden rollback reruns skip GPU draw while still stepping
-       deterministic cloth physics identically to visible frames. */
-    recomp_multi_cloth_set_hidden_frame(recomp_live_skip_hidden_draw());
+       multi_cloth, which steps the host-side cloth on the frames that draw it. */
     recomp_multi_cloth_render_task_with_base(recomp_live_fight_lookup(0x0005a740u));
 }
 
@@ -425,9 +458,11 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         /* Return one cache-stable dispatcher for 0x5a740 so recomp_program_lookup's
            permanent cache never freezes an offline or hidden-frame target across transitions. */
         if (guest_address == 0x0005a740u) return fighter_render_task_dispatch;
-        /* The item hook runs the body RECOMP_DECOMP selects. */
+        /* These hooks run the body RECOMP_DECOMP selects. */
         if (guest_address == 0x00053680u)
             recomp_live_set_accessory_item_body(recomp_game_decomp_lookup_manual(guest_address));
+        if (guest_address == 0x00286790u)
+            recomp_live_set_view_test_body(recomp_game_decomp_lookup_manual(guest_address));
         return live_fight;
     }
     RecompFunction live_tv = recomp_live_tv_lookup(guest_address);
@@ -449,6 +484,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (recomp_skip_intro && guest_address == 0x000d9300u) return skip_startup_logo;
     if (recomp_skip_intro && guest_address == 0x00069180u) return movie_scene_tick;
     if (guest_address == 0x002bab9du) return launch_new_image;
+    if (guest_address == 0x002fd990u) return stream_middleware_tick;
     if (guest_address == 0x002a6bd0u) return voice_is_talking;
     if (guest_address == 0x002a8760u) return lobby_voice_icon;
     if (guest_address == 0x002d6250u) return voice_codec_cpu_check;
@@ -491,6 +527,7 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
         recomp_extra_costumes_lookup_manual(guest_address) != NULL &&
         recomp_christie_lookup_manual(guest_address) != NULL)
         return unlocked_costume_groups;
+    if (function == NULL && guest_address == 0x000dc640u) return award_costume_unlocks;
     /* Both select_memory.cpp (DOAXBV virtual slot) and extra_costumes.c (color
        variants) hook select_state_choose_costume (0x123e90). select_memory runs
        first and chains to extra_costumes when the DOAXBV picker is inactive. */
@@ -500,8 +537,15 @@ RecompFunction recomp_lookup_manual(uint32_t guest_address)
     if (function == NULL) function = recomp_extra_costumes_lookup_manual(guest_address);
     /* A mod's fighter model over the 2 MiB load slot (big_xpr.c). */
     if (function == NULL) function = recomp_big_xpr_lookup_manual(guest_address);
+    /* Both multi_cloth.c and fighter_props.c hook fighter_physics_table_load (0x587f0). */
+    if (function == NULL && guest_address == 0x000587f0u &&
+        recomp_multi_cloth_lookup_manual(guest_address) != NULL &&
+        recomp_fighter_props_lookup_manual(guest_address) != NULL)
+        return fighter_physics_init_dispatch;
     /* Native DOA4 MULTI_CLOTH solver for offline add-on costumes (multi_cloth.c). */
     if (function == NULL) function = recomp_multi_cloth_lookup_manual(guest_address);
+    /* Fallback stock cutscene/victory props missing from add-on costumes (fighter_props.c). */
+    if (function == NULL) function = recomp_fighter_props_lookup_manual(guest_address);
     /* Offline Character Select wraps the stock list for DOAXBV and remembers picks. */
     if (function == NULL) function = recomp_select_memory_lookup_manual(guest_address);
     /* Options -> Language persists across restarts (.recomp-storage/language.json). */

@@ -260,12 +260,13 @@ int main(void)
     {
         static RecompRollbackSession src, dst;
         static RecompNetplay src_net, dst_net;
-        const uint32_t id1 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u);
-        const uint32_t id2 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 1u);
+        const uint32_t id1 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u, 5u);
+        const uint32_t id2 = recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 1u, 5u);
         check("session id deterministic and distinct per match",
-            id1 == recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u) && id1 != id2 &&
-            id1 != recomp_netplay_session_id(0x11111112u, 0x22222222u, 0x33333333u, 0u) &&
-            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333334u, 0u));
+            id1 == recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u, 5u) && id1 != id2 &&
+            id1 != recomp_netplay_session_id(0x11111112u, 0x22222222u, 0x33333333u, 0u, 5u) &&
+            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333334u, 0u, 5u) &&
+            id1 != recomp_netplay_session_id(0x11111111u, 0x22222222u, 0x33333333u, 0u, 6u));
 
         recomp_rollback_init(&src, 0u);
         recomp_rollback_init(&dst, 0u);
@@ -519,15 +520,19 @@ int main(void)
         recomp_netplay_input_delay_for(33u, 0u, 2u) == 0u);
     check("delay by round trip", recomp_netplay_input_delay_for(34u, 0u, 2u) == 1u &&
         recomp_netplay_input_delay_for(100u, 0u, 2u) == 2u && recomp_netplay_input_delay_for(101u, 0u, 2u) == 3u);
-    check("delay capped", recomp_netplay_input_delay_for(500u, 0u, 2u) == 4u &&
-        recomp_netplay_input_delay_for(UINT32_MAX, 0u, 2u) == 4u);
+    check("far peer delay", recomp_netplay_input_delay_for(166u, 0u, 2u) == 4u &&
+        recomp_netplay_input_delay_for(167u, 0u, 2u) == 5u && recomp_netplay_input_delay_for(305u, 0u, 4u) == 7u);
+    check("delay capped", recomp_netplay_input_delay_for(500u, 0u, 2u) == RECOMP_ROLLBACK_WINDOW &&
+        recomp_netplay_input_delay_for(UINT32_MAX, 0u, 2u) == RECOMP_ROLLBACK_WINDOW);
     check("jitter raises the delay", recomp_netplay_input_delay_for(20u, 15u, 2u) == 1u &&
         recomp_netplay_input_delay_for(20u, 0u, 2u) == 0u);
+    check("jitter adds at most two frames", recomp_netplay_input_delay_for(100u, 75u, 2u) == 4u &&
+        recomp_netplay_input_delay_for(0u, 500u, 2u) == 1u && recomp_netplay_input_delay_for(200u, 34u, 2u) == 7u);
     check("hidden budget scales the delay", recomp_netplay_input_delay_for(50u, 0u, 1u) == 2u &&
         recomp_netplay_input_delay_for(50u, 0u, 2u) == 1u && recomp_netplay_input_delay_for(50u, 0u, 3u) == 0u &&
         recomp_netplay_input_delay_for(50u, 0u, 0u) == 3u);
-    check("delay for saturates without overflow", recomp_netplay_input_delay_for(UINT32_MAX, UINT32_MAX, 2u) == 4u &&
-        recomp_netplay_input_delay_for(900u, 100u, 2u) == 4u && recomp_netplay_input_delay_for(0u, 0u, UINT32_MAX) == 0u);
+    check("delay for saturates without overflow", recomp_netplay_input_delay_for(UINT32_MAX, UINT32_MAX, 2u) == RECOMP_ROLLBACK_WINDOW &&
+        recomp_netplay_input_delay_for(900u, 100u, 2u) == RECOMP_ROLLBACK_WINDOW && recomp_netplay_input_delay_for(0u, 0u, UINT32_MAX) == 0u);
     // Lockstep: every pad is sent ahead by half the round trip plus a frame.
     check("lockstep delay", recomp_netplay_lockstep_delay(0u) == 1u && recomp_netplay_lockstep_delay(15u) == 2u &&
         recomp_netplay_lockstep_delay(33u) == 2u && recomp_netplay_lockstep_delay(34u) == 3u &&

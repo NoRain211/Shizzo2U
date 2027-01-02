@@ -72,6 +72,7 @@ typedef struct RecompCostumePart {
     RecompCostumeFollowVertex *follow_list;
     uint32_t wrap_count;
     RecompCostumeWrapVertex *wrap_list;
+    bool one_sided; /* a skirt's outside or lining, which lie on each other: only its front shows */
 } RecompCostumePart;
 
 typedef struct RecompCostumeAssetSkirt {
@@ -84,7 +85,16 @@ typedef struct RecompCostumeAssetChain {
     RecompSuitChainShape shape;
     uint32_t ref_count;
     RecompSuitChainVertex *ref;
+    bool tied; /* at its other end too, by `rope` */
+    RecompSuitRope rope;
 } RecompCostumeAssetChain;
+
+/* A vertex skirts and cloth stay outside of: where it is posed, and the next one in its grid cell. */
+typedef struct RecompCostumeBodyVertex { float at[3]; int32_t next; uint32_t part, vertex; } RecompCostumeBodyVertex;
+
+/* A vertex of a skirt or cloth and how near the body it may come, in metres. Those of one `point`
+   follow each other and move together, such as a skirt's and its lining's. */
+typedef struct RecompCostumeClothVertex { uint32_t point, part, vertex; float clearance; } RecompCostumeClothVertex;
 
 typedef struct RecompCostumeAsset {
     uint32_t relative_count;
@@ -107,6 +117,11 @@ typedef struct RecompCostumeAsset {
     RecompCostumeAssetSkirt *skirts;
     uint32_t chain_count;
     RecompCostumeAssetChain *chains;
+    bool body_bound;
+    uint32_t body_count, draped_count;
+    RecompCostumeBodyVertex *body;
+    RecompCostumeClothVertex *draped;
+    struct McSlot *cloth; /* multi_cloth_internal.h: its writes name parts; NULL for none */
 } RecompCostumeAsset;
 
 #ifdef __cplusplus
@@ -133,7 +148,19 @@ typedef struct RecompCostumeCache {
     } slots[RECOMP_COSTUME_CACHE_SLOTS];
     uint64_t clock;
     uint32_t serial;
+    unsigned first_slot; /* its first texture address range; caches must not share one */
 } RecompCostumeCache;
+
+/* The cached asset for pack[index], or NULL; never builds. */
+RecompCostumeAsset *recomp_costume_cache_find(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index);
+
+/* Takes ownership of a built pack[index] asset, possibly one built on another
+   thread, evicting as recomp_costume_cache_get does. Frees it and returns NULL
+   when every slot is worn. */
+RecompCostumeAsset *recomp_costume_cache_put(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index, RecompCostumeAsset *asset,
+    RecompCostumeAsset *const *worn, unsigned worn_count);
 
 /* Returns a cached or freshly built asset for pack[index], evicting the least
    recently used slot not currently worn by any fighter in worn[worn_count]. */

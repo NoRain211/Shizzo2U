@@ -25,6 +25,14 @@ class UpdateTest(unittest.TestCase):
         self.assertGreater(update.number("v0.1.10"), update.number("0.1.9-Alpha"))
         self.assertEqual(update.number("0.1.10"), update.number("0.1.10-Alpha"))
 
+    def test_newer_compares_with_the_latest_release_and_passes_its_timeout_on(self):
+        for tag, found in (("v0.9.10", True), ("v0.9.2", False), ("v0.8.0", False)):
+            release = {"tag_name": tag, "assets": []}
+            with mock.patch.object(update.urllib.request, "urlopen",
+                                   return_value=io.BytesIO(json.dumps(release).encode())) as urlopen:
+                self.assertEqual(update.newer("0.9.2", timeout=5), release if found else None)
+            self.assertEqual(urlopen.call_args.kwargs["timeout"], 5)
+
     def test_asset_matches_the_platform(self):
         assets = [{"name": "DOA2U-1-Alpha-Linux.zip"}, {"name": "DOA2U-1-Alpha-macOS.zip"}, {"name": "DOA2U-1-Alpha.zip"}]
         for suffix, expected in (("", "DOA2U-1-Alpha.zip"), ("-macOS", "DOA2U-1-Alpha-macOS.zip"), ("-Linux", "DOA2U-1-Alpha-Linux.zip")):

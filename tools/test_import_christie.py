@@ -612,7 +612,7 @@ class BankTests(unittest.TestCase):
                 *mvs[:6], 0,
             )
 
-        # Page 0: crouching 0x36 -> 0x31 with P! -> 強P, running 0x31 -> 0x00, and dropped 2P+KPP.
+        # Page 0: crouching 0x36 -> 0x31 with P! -> 強P, running 0x31 -> 0x39, and dropped 2P+KPP.
         p0_rows = b"".join([
             make_entry("Dokuja-Bunsho", "毒蛇分掌", 0x36, "46P", "P!", [(0x14e,)]),
             make_entry("Jakei-Sototsu", "蛇形歩双突", 0x00, "2P+KPP", "2P!PP", [(0x149,)]),
@@ -633,6 +633,21 @@ class BankTests(unittest.TestCase):
             make_entry("Appeal", "アピール", 0x00, "464F+P+K", None, [(0xec,)]),
         ])
 
+        running_labels = ["テスト走行", "Run EN", "café", "über", "città", "¡sí!"]
+        lang_tbls = []
+        for lang, label in enumerate(running_labels):
+            str_va = put_cstr(label, "cp932" if lang == 0 else "cp1252")
+            while len(img) % 4:
+                img.append(0)
+            lang_tbls.append(len(img))
+            slots = [0] * 7
+            slots[tables.COMMAND_SIT_RUNNING_SLOT] = str_va
+            img.extend(struct.pack("<7I", *slots))
+        while len(img) % 4:
+            img.append(0)
+        sit_tables = len(img)
+        img.extend(struct.pack("<6I", *lang_tbls))
+
         while len(img) % 4:
             img.append(0)
         page_addrs = [0] * 8
@@ -644,11 +659,18 @@ class BankTests(unittest.TestCase):
         counts_ptr = len(img)
         img.extend(struct.pack("<8I", 3, 0, 0, 0, 0, 2, 1, 4))
 
-        out = tables.command_list(bytes(img), pages_ptr, counts_ptr)
+        with self.assertRaisesRegex(ValueError, "sit_tables"):
+            tables.command_list(bytes(img), pages_ptr, counts_ptr)
+
+        out = tables.command_list(bytes(img), pages_ptr, counts_ptr, sit_tables=sit_tables)
         counts = list(out[:7])
+        flags = out[7]
         page_offs = struct.unpack_from("<7I", out, 8)
         title_off = struct.unpack_from("<I", out, 36)[0]
+        running_offs = struct.unpack_from("<6I", out, 40)
         self.assertEqual(counts, [2, 0, 0, 0, 2, 1, 2])
+        self.assertEqual(flags, 1)
+        self.assertEqual(page_offs[0], tables.COMMAND_LIST_HEADER_RUNNING)
         self.assertEqual(page_offs[1:4], (0, 0, 0))
 
         def rd_wstr(off):
@@ -663,14 +685,15 @@ class BankTests(unittest.TestCase):
                 pos += 2
 
         self.assertEqual(rd_wstr(title_off), "CHRISTIE")
+        self.assertEqual([rd_wstr(o) for o in running_offs], running_labels)
         # Page 0[0]: Dokuja-Bunsho sit 0x36->0x31, alt P!->強P, move 0x14e->0x141.
         e0 = struct.unpack_from("<11IB", out, page_offs[0])
         self.assertEqual((rd_wstr(e0[0]), rd_wstr(e0[1]), e0[2], rd_wstr(e0[3]), rd_wstr(e0[4])),
                          ("Dokuja-Bunsho", "毒蛇分掌", 0x31, "46P", "強P"))
         self.assertEqual(struct.unpack_from("<2H", out, e0[5] - 2), (0xffff, bank.move(0x14e)))
-        # Page 0[1]: Kacchi-Shu sit 0x31->0x00 (2P+KPP was dropped).
+        # Page 0[1]: Kacchi-Shu sit 0x31->0x39 (2P+KPP was dropped).
         e1 = struct.unpack_from("<11IB", out, page_offs[0] + 48)
-        self.assertEqual((rd_wstr(e1[0]), e1[2], rd_wstr(e1[3])), ("Kacchi-Shu", 0x00, "2_K"))
+        self.assertEqual((rd_wstr(e1[0]), e1[2], rd_wstr(e1[3])), ("Kacchi-Shu", tables.COMMAND_SIT_RUNNING, "2_K"))
         # Page 4 (DOA3 page 5): both kick holds rewritten 4F -> 6F.
         h0 = struct.unpack_from("<11IB", out, page_offs[4])
         h1 = struct.unpack_from("<11IB", out, page_offs[4] + 48)
@@ -684,6 +707,13 @@ class BankTests(unittest.TestCase):
         s1 = struct.unpack_from("<11IB", out, page_offs[6] + 48)
         self.assertEqual((rd_wstr(s0[0]), rd_wstr(s0[4])), ("Zenten-Shin", "3強P"))
         self.assertEqual(rd_wstr(s1[0]), "Appeal")
+
+        # Without running entries or sit_tables, legacy 40-byte header (flags = 0) still works.
+        no_run_counts = len(img)
+        img.extend(struct.pack("<8I", 2, 0, 0, 0, 0, 0, 0, 0))
+        legacy = tables.command_list(bytes(img), pages_ptr, no_run_counts)
+        self.assertEqual((legacy[0], legacy[7], struct.unpack_from("<I", legacy, 8)[0]),
+                         (1, 0, tables.COMMAND_LIST_HEADER))
 
 
 class ModelTests(unittest.TestCase):
@@ -841,6 +871,44 @@ class ImporterTests(unittest.TestCase):
                 if newer:
                     self.assertEqual(output.getvalue().count("\n"), 1)
                     self.assertIn("changed while", output.getvalue())
+
+    def test_a_refresh_without_the_doa4_disc_keeps_only_current_slope_throws(self):
+        import game_process
+        import optional_discs
+
+        lock = game_process.christie_install_lock
+        throws = {"christie.bin": b"throws", "christie.mot": b"throws", "edges.bin": b"throws"}
+        base = {"christie.bin": b"base", "christie.mot": b"base", "command_list.bin": b"new"}
+        current = {name: hashlib.sha256(data).hexdigest() for name, data in throws.items()}
+        for case, results, half_done, expected in (
+                ("current", current, {}, {**throws, "command_list.bin": b"new"}),
+                ("outdated", {**current, "christie.mot": "0" * 64}, {}, base),
+                ("broken by another import first", current, {"christie.mot": b"half"}, base)):
+            with self.subTest(case), tempfile.TemporaryDirectory() as root, mock.patch.object(importer, "ROOT", root):
+                out = os.path.join(root, "private", "christie")
+                os.makedirs(os.path.join(root, "tools"))
+                for name in (os.path.join("tools", "import_christie.py"), "DOA2.xbe"):
+                    open(os.path.join(root, name), "wb").close()
+                importer.write_outputs(out, {**throws, "command_list.bin": b"old"})
+
+                @contextlib.contextmanager
+                def lock_after_another_import(folder):
+                    with lock(folder):
+                        importer.write_outputs(out, half_done)
+                        yield
+
+                with mock.patch.object(importer, "convert", return_value=(base, {})), \
+                        mock.patch.object(importer, "RESULTS_DOA4", results), \
+                        mock.patch.object(optional_discs, "_christie_disc_dir", return_value=root), \
+                        mock.patch.object(game_process, "christie_install_lock", lock_after_another_import), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    code = optional_discs._import_christie(root, root, lambda command: importer.main(command[2:]))
+                self.assertEqual(code, 0)
+                installed = {}
+                for name in os.listdir(out):
+                    with open(os.path.join(out, name), "rb") as file:
+                        installed[name] = file.read()
+                self.assertEqual(installed, expected)
 
     def test_archive_entries_are_found_by_name_and_by_content(self):
         with tempfile.TemporaryDirectory() as disc:

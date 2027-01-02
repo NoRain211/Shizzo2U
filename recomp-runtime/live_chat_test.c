@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "live_chat.h"
 #include "input_keyboard_win32.h"
+#include "live_mute.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,102 @@ static bool chat_typing(void)
     RecompLiveChatSnapshot snap;
     (void)recomp_live_chat_snapshot(&snap, 0u);
     return snap.typing;
+}
+
+static const char mute_file[] = "muted-players.txt"; /* in the storage folder ".", the test's own */
+
+static void write_mutes(const char *text)
+{
+    FILE *file = fopen(mute_file, "wb");
+    if (file == NULL) return;
+    fputs(text, file);
+    fclose(file);
+}
+
+static bool mutes_are(const char *text)
+{
+    char saved[256] = "";
+    FILE *file = fopen(mute_file, "rb");
+    if (file == NULL) return false;
+    saved[fread(saved, 1, sizeof saved - 1u, file)] = '\0';
+    fclose(file);
+    return strcmp(saved, text) == 0;
+}
+
+static bool roster(const char *name, uint64_t *xuid)
+{
+    if (!recomp_live_mute_same_name(name, "leifang")) return false;
+    *xuid = 0x51u;
+    return true;
+}
+
+/* The newest line shown, a notice or a message. */
+static bool last_line_is(const char *text, uint64_t now_ms)
+{
+    RecompLiveChatSnapshot snap;
+    return recomp_live_chat_snapshot(&snap, now_ms) && strcmp(snap.messages[snap.count - 1u].text, text) == 0;
+}
+
+/* /mute and /unmute stay on this PC, silence by XUID and outlive a restart. */
+static void check_mutes(const uint8_t kid[8])
+{
+    const uint64_t now = 50000u;
+    const unsigned sent = sent_count;
+    remove(mute_file);
+    recomp_live_mute_load(".");
+    recomp_live_chat_reset();
+    recomp_live_chat_set_roster(roster);
+    recomp_live_chat_set_session(kid, false);
+    recomp_live_chat_receive(kid, 0x9000000000050ull, "Bass", "hi", now);
+    check("a bare /mute explains itself",
+        recomp_live_chat_submit_ex("/mute", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL &&
+        last_line_is("Type /mute NAME to hide a player's chat and voice, /unmute NAME to undo it.", now));
+    check("a chatter is muted by name and reported handled locally",
+        recomp_live_chat_submit_ex("/MUTE  bass", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL &&
+        recomp_live_mute_has(0x9000000000050ull) &&
+        last_line_is("Muted chat and voice from bass.", now) && mutes_are("0009000000000050 bass\n"));
+    recomp_live_chat_receive(kid, 0x9000000000050ull, "NewName", "still here", now);
+    recomp_live_chat_receive(kid, 0x52u, "Bass", "someone else", now);
+    check("the muted player's text is dropped under any name, not another's", last_line_is("someone else", now));
+    check("a silent player is muted from the session's list",
+        recomp_live_chat_submit_ex("/mute LeiFang", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL &&
+        recomp_live_mute_has(0x51u));
+    check("an unknown name mutes nobody",
+        recomp_live_chat_submit_ex("/mute nobody", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL &&
+        last_line_is("No player named nobody here.", now) &&
+        mutes_are("0009000000000050 bass\n0000000000000051 LeiFang\n"));
+    check("a bare /mute lists who is muted",
+        recomp_live_chat_submit_ex("/mute", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL &&
+        last_line_is("Muted: bass, LeiFang", now));
+
+    recomp_live_mute_load(NULL);
+    check("no storage, nobody muted", !recomp_live_mute_has(0x51u));
+    recomp_live_mute_load(".");
+    check("the list outlives a restart", recomp_live_mute_has(0x51u) && recomp_live_mute_has(0x9000000000050ull));
+    check("unmuting reports handled locally",
+        recomp_live_chat_submit_ex("/unmute BASS", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL);
+    recomp_live_chat_receive(kid, 0x9000000000050ull, "Bass", "back", now);
+    check("unmuting brings the text back", last_line_is("back", now) && mutes_are("0000000000000051 LeiFang\n"));
+    check("unmuting twice says so",
+        recomp_live_chat_submit_ex("/unmute bass", now) == RECOMP_LIVE_CHAT_HANDLED_LOCAL &&
+        last_line_is("bass is not muted.", now));
+    check("no mute command was sent", sent_count == sent);
+    check("other slash lines are still chat",
+        recomp_live_chat_submit_ex("/muted lol", now) == RECOMP_LIVE_CHAT_SENT && sent_count == sent + 1u);
+    check("empty submit is not sent", recomp_live_chat_submit_ex("   ", now) == RECOMP_LIVE_CHAT_NOT_SENT);
+
+    write_mutes("junk\r\n00000000000000aa Ayane\r\nzzzzzzzzzzzzzzzz Bad\n0000000000000000 Zero\n");
+    recomp_live_mute_load(".");
+    uint64_t xuid = 0u;
+    check("damaged lines are skipped", recomp_live_mute_find("ayane", &xuid) && xuid == 0xaau &&
+        !recomp_live_mute_find("Bad", &xuid) && !recomp_live_mute_has(0u));
+    recomp_live_mute_load("no-such-folder");
+    recomp_live_chat_receive(kid, 0x53u, "Zack", "yo", now);
+    (void)recomp_live_chat_submit("/mute Zack", now);
+    check("a mute that cannot be saved still works and says so", recomp_live_mute_has(0x53u) &&
+        last_line_is("Muted chat and voice from Zack until the game closes; the list could not be saved.", now));
+    remove(mute_file);
+    recomp_live_mute_load(NULL);
 }
 
 int main(void)
@@ -203,8 +300,9 @@ int main(void)
     recomp_live_chat_set_placement(99u);
     check("unknown placement is left", recomp_live_chat_snapshot(&snap, 30040u) &&
         snap.placement == RECOMP_LIVE_CHAT_LEFT);
+    check_mutes(kid_a);
 
     if (failures != 0) return 1;
-    puts("PASS live chat handles typing, hotkeys, filtering, fading, and session transitions");
+    puts("PASS live chat handles typing, hotkeys, filtering, fading, session transitions, and mutes");
     return 0;
 }

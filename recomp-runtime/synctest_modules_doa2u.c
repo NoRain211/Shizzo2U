@@ -34,15 +34,15 @@ void recomp_synctest_install_default_modules(void)
             recomp_hit_voice_state_save, recomp_hit_voice_state_restore, NULL, NULL, true},
         {"hold_feedback", recomp_hold_feedback_state_size(),
             recomp_hold_feedback_state_save, recomp_hold_feedback_state_restore, NULL, NULL, true},
-        /* Frames share immutable payloads until the last reference is dropped. */
+        /* Only the table of blocks; the blocks themselves rewind with guest RAM. */
         {"big_xpr", recomp_big_xpr_state_size(),
-            recomp_big_xpr_state_save, recomp_big_xpr_state_restore, recomp_big_xpr_state_equal,
-            recomp_big_xpr_state_restorable, false, recomp_big_xpr_state_release},
+            recomp_big_xpr_state_save, recomp_big_xpr_state_restore},
         /* Host-side Verlet/PBD cloth buffers for DOA4 multi-cloth add-on costumes. */
         {"multi_cloth", recomp_multi_cloth_state_size(),
             recomp_multi_cloth_state_save, recomp_multi_cloth_state_restore,
             recomp_multi_cloth_state_equal, recomp_multi_cloth_state_restorable, false,
             recomp_multi_cloth_state_release},
     };
+    recomp_guest_ram_set_end(recomp_big_xpr_ram_end);
     recomp_synctest_install_core_modules(modules, sizeof modules / sizeof *modules);
 }

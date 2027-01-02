@@ -160,6 +160,8 @@ bool recomp_christie_install(const char *files)
 
 bool recomp_christie_enabled(void) { return christie.enabled; }
 
+uint32_t recomp_christie_ko_replay_list(void) { return christie.enabled ? christie.assets.ko_replay_list : 0u; }
+
 bool recomp_christie_tag_costume(uint8_t character, uint8_t *costume)
 {
     if (!christie.enabled || character != CHRISTIE) return false;
@@ -417,11 +419,11 @@ static uint32_t utf16_end(const uint8_t *blob, size_t size, uint32_t off, uint32
     return 0u;
 }
 
-static bool valid_move_seq_off(const uint8_t *blob, size_t size, uint32_t off)
+static bool valid_move_seq_off(const uint8_t *blob, size_t size, uint32_t off, uint32_t header)
 {
-    if (off < CMD_LIST_HEADER + 2u || off > size - 2u || (off & 1u) != 0u) return false;
+    if (off < header + 2u || off > size - 2u || (off & 1u) != 0u) return false;
     if (christie_buf_u16(blob, off) == 0xffffu) return false;
-    for (uint32_t pos = off; pos >= CMD_LIST_HEADER + 2u; pos -= 2u)
+    for (uint32_t pos = off; pos >= header + 2u; pos -= 2u)
         if (christie_buf_u16(blob, pos - 2u) == 0xffffu) return true;
     return false;
 }
@@ -438,10 +440,22 @@ static void install_command_list(void)
     if (file != NULL) fclose(file);
     if (size < CMD_LIST_HEADER || size > CMD_LIST_MAX || (size & 3u) != 0u) { free(blob); return; }
 
+    const uint8_t flags = blob[7];
+    if (flags > 1u) { free(blob); return; }
+    const uint32_t header = flags != 0u ? CMD_LIST_HEADER_RUNNING : CMD_LIST_HEADER;
+    if (size < header) { free(blob); return; }
+
     uint32_t page_offs[7], title_off;
     memcpy(page_offs, blob + 8u, sizeof page_offs);
     memcpy(&title_off, blob + 36u, 4u);
-    if (!utf16_end(blob, size, title_off, CMD_LIST_HEADER)) { free(blob); return; }
+    if (!utf16_end(blob, size, title_off, header)) { free(blob); return; }
+
+    uint32_t running_offs[CONTINUE_LANGS];
+    if (flags != 0u) {
+        memcpy(running_offs, blob + CMD_LIST_HEADER, sizeof running_offs);
+        for (uint32_t lang = 0u; lang < CONTINUE_LANGS; ++lang)
+            if (!utf16_end(blob, size, running_offs[lang], header)) { free(blob); return; }
+    }
 
     for (uint32_t p = 0u; p < 7u; ++p) {
         const uint32_t count = blob[p];
@@ -449,7 +463,7 @@ static void install_command_list(void)
             if (page_offs[p] != 0u) { free(blob); return; }
             continue;
         }
-        if (page_offs[p] < CMD_LIST_HEADER || (page_offs[p] & 3u) != 0u ||
+        if (page_offs[p] < header || (page_offs[p] & 3u) != 0u ||
             page_offs[p] > size || count * CMD_LIST_ENTRY > size - page_offs[p]) {
             free(blob);
             return;
@@ -469,12 +483,12 @@ static void install_command_list(void)
             for (uint32_t f = 0u; f < 4u; ++f) {
                 uint32_t off;
                 memcpy(&off, blob + entry + str_fields[f], 4u);
-                if (off != 0u && !utf16_end(blob, size, off, CMD_LIST_HEADER)) { free(blob); return; }
+                if (off != 0u && !utf16_end(blob, size, off, header)) { free(blob); return; }
             }
             for (uint32_t m = 0u; m < 6u; ++m) {
                 uint32_t off;
                 memcpy(&off, blob + entry + 20u + m * 4u, 4u);
-                if (off != 0u && !valid_move_seq_off(blob, size, off)) { free(blob); return; }
+                if (off != 0u && !valid_move_seq_off(blob, size, off, header)) { free(blob); return; }
             }
         }
     }
@@ -482,6 +496,11 @@ static void install_command_list(void)
     const uint32_t base = recomp_runner_alloc((uint32_t)size, 4u);
     if (base == 0u) { free(blob); return; }
     memcpy(recomp_memory(base, size), blob, size);
+    if (flags != 0u) {
+        for (uint32_t lang = 0u; lang < CONTINUE_LANGS; ++lang)
+            *recomp_memory_u32(base + CMD_LIST_HEADER + lang * 4u) = base + running_offs[lang];
+        christie.assets.cmd_list_running_sit = base + CMD_LIST_HEADER;
+    }
     for (uint32_t p = 0u; p < 7u; ++p) {
         const uint32_t count = blob[p];
         if (count == 0u) continue;
@@ -703,6 +722,7 @@ void recomp_christie_install_assets(void)
     ChristieAssets *const a = &christie.assets;
     christie_records_init();
     a->collision_list = install_collisions();
+    a->ko_replay_list = recomp_runner_alloc(4u, 4u);
     static const uint32_t req_ch[3] = {0x2bcu, 0x2bdu, 0x2beu};
     static const uint32_t req_hc[3] = {0x2cbu, 0x2ccu, 0x2cdu};
     a->tag_patch_ch = install_tag_patch("tag_ch.mot", req_ch);
@@ -735,6 +755,11 @@ void recomp_christie_install_assets(void)
     install_pose_subtitles();
     install_command_list();
     a->panel_rects = install_panel_rects();
+    /* The textures of her Character Select icons, one per video mode. */
+    recomp_runner_sprite_cell(RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON, 0x40001u, 0, TEAM_ICON_TOP,
+        TEAM_ICON_WIDTH, TEAM_ICON_TOP + TEAM_ICON_HEIGHT);
+    recomp_runner_sprite_cell(RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON_ALT, 0x40004u, 0, TEAM_ICON_TOP,
+        TEAM_ICON_WIDTH, TEAM_ICON_TOP + TEAM_ICON_HEIGHT);
     uint32_t *argb = (uint32_t *)malloc(2u * FACE_SIZE * FACE_SIZE * sizeof(uint32_t));
     if (argb == NULL) return;
     bool ok = true;

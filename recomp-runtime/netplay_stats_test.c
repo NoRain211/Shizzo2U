@@ -3,6 +3,7 @@
 #include "overlay_hud.h"
 
 #include <stdio.h>
+#include <string.h>
 
 /* netplay_stats.c's overlay hook samples this stub and publishes structured
    telemetry snapshots via overlay_hud.c. */
@@ -352,6 +353,62 @@ int main(void)
     snap = take_netplay();
     expect("non-desync fallback publishes visible snapshot", snap.visible &&
         snap.fallback == RECOMP_NETPLAY_STATS_FALLBACK && snap.window == 0u);
+
+    /* The local player's controller, with the readout off: a notice from the
+       disconnect of the one in use until one is back or the match ends. */
+    recomp_netplay_stats_set_enabled(false);
+    sample = (RecompNetplayStatsSample){0};
+#define NOTICE() (recomp_netplay_stats_overlay(NULL), recomp_overlay_hud_take_all(&hud), hud.hud_notice.visible)
+    RecompOverlayHudSnapshot hud;
+    expect("no notice offline", !NOTICE());
+    sample.active = true;
+    expect("a keyboard player is not told", !NOTICE());
+    sample.pad_connected = sample.pad_in_use = true;
+    expect("no notice with the pad", !NOTICE());
+    sample.pad_connected = sample.pad_in_use = false;
+    expect("notice on disconnect", NOTICE() && !hud.netplay.visible && strcmp(hud.hud_notice.text,
+        "Controller disconnected \xe2\x80\x94 reconnect pad or use keyboard") == 0);
+    expect("notice stays", NOTICE());
+    sample.pad_connected = true;
+    expect("notice clears on reconnect", !NOTICE());
+    sample.pad_connected = false;
+    expect("an idle pad beside the keyboard is not missed", !NOTICE());
+    sample.pad_connected = sample.pad_in_use = true;
+    (void)NOTICE();
+    sample.pad_connected = false;
+    sample.active = false;
+    sample.fallback = RECOMP_NETPLAY_STATS_FALLBACK;
+    expect("notice in a lockstep fallback", NOTICE());
+    sample.fallback = RECOMP_NETPLAY_STATS_NONE;
+    expect("notice clears with the match", !NOTICE());
+    sample.active = true;
+    expect("the next match starts without it", !NOTICE());
+    sample.loopback = sample.pad_connected = sample.pad_in_use = true;
+    (void)NOTICE();
+    sample.pad_connected = false;
+    expect("loopback has no player to tell", !NOTICE());
+#undef NOTICE
+
+    /* A desynced match's banner shows with the row off, and goes with the next match. */
+    recomp_netplay_stats_set_enabled(false);
+    sample = (RecompNetplayStatsSample){0};
+    sample.fallback = RECOMP_NETPLAY_STATS_NONE;
+    sample.banner = RECOMP_DESYNC_BANNER_VOID;
+    for (int active = 0; active < 2; ++active) {
+        sample.active = active != 0;
+        recomp_netplay_stats_overlay(NULL);
+        snap = take_netplay();
+        expect("the banner shows without the card", !snap.visible && snap.banner == RECOMP_DESYNC_BANNER_VOID);
+    }
+    recomp_netplay_stats_set_enabled(true);
+    recomp_netplay_stats_overlay(NULL);
+    snap = take_netplay();
+    expect("the banner shows with the card", snap.visible && snap.banner == RECOMP_DESYNC_BANNER_VOID);
+    recomp_netplay_stats_set_enabled(false);
+    sample.banner = RECOMP_DESYNC_BANNER_OFF;
+    recomp_netplay_stats_overlay(NULL);
+    snap = take_netplay();
+    expect("the banner clears", !snap.visible && snap.banner == RECOMP_DESYNC_BANNER_OFF);
 
     /* The end of a session clears the readout for the next one. */
     s.active = false;

@@ -15,6 +15,7 @@ from costume_format import (
     parse_xpr,
     read_joints,
     require_numpy,
+    u16,
     u32,
 )
 
@@ -254,6 +255,74 @@ def convert_physics(cat, W, *, no_physics=False):
 
 
 # ---- Head-bone & eye alignment ----------------------------------------------
+
+# Gravity of every knocked-off item on DOA3's other costumes.
+ITEM_GRAVITY = 0.0023
+# Stock Hitomi's bikini side ties (kor09): gravity, pull, carry; then rest scale, follow, wind, longest step.
+TIE_FORCES = struct.pack("<3f", 0.015, 0.8, 0.2)
+TIE_LIMITS = struct.pack("<4f", 0.8, 0.0, 0.4, 0.035)
+
+
+def add_land_gravity(cat, stock_cat):
+    """Give weight to a costume DOA3 made for underwater (Hitomi's kor07): its hair, ties and items have none.
+
+    Hair takes the forces of the stock strand with the same links, bone, length and root. A strand that bends an
+    item (a flipper's blade) goes: it follows the foot even after the item is knocked off."""
+    def section(data):
+        base = u32(data, 8)
+        physics = data[base:cat_section_end(data, base)]
+        return base, physics, parse_physics_dir(physics)[0]
+
+    def strands(data):
+        base, physics, entries = section(data)
+        for _kind, ek, off in entries:
+            if ek in (0, 1) and off + (0x44 if ek else 0x34) <= len(physics):
+                yield ek, base + off
+
+    def key(data, at):
+        length, *root = (struct.unpack_from("<f", data, at + field)[0] for field in (4, 0x14, 0x18, 0x1C))
+        return data[at], data[at + 1], *(round(value, 4) for value in (length, *root))
+
+    out = bytearray(cat)
+    stock = {key(stock_cat, at): at for ek, at in strands(stock_cat) if ek == 1}
+    for ek, at in strands(cat):
+        if ek == 0:
+            _offset, throw, gravity = struct.unpack_from("<3f", cat, at + 4)
+            if throw and not gravity:
+                struct.pack_into("<f", out, at + 0xC, ITEM_GRAVITY)
+            continue
+        # A strand with a rest pull but no gravity is stiff on purpose.
+        if struct.unpack_from("<f", cat, at + 8)[0] or struct.unpack_from("<f", cat, at + 0x34)[0]:
+            continue
+        twin = stock.get(key(cat, at))
+        if twin is None:
+            out[at + 8:at + 0x14], out[at + 0x34:at + 0x44] = TIE_FORCES, TIE_LIMITS
+        else:
+            out[at + 8:at + 0x14] = stock_cat[twin + 8:twin + 0x14]
+            out[at + 0x24:at + 0x44] = stock_cat[twin + 0x24:twin + 0x44]
+
+    base, physics, entries = section(cat)
+    items = {u16(physics, off + 0x32) for _kind, ek, off in entries if ek == 0 and off + 0x34 <= len(physics)}
+
+    def bends_item(ek, off):
+        if ek != 1 or off + 0x50 > len(physics):
+            return False
+        draws = u32(physics, off + 0x4C)
+        return (0 < draws <= len(physics) - 4 and u16(physics, draws) == 0xFFFE
+                and u16(physics, draws + 2) in items)
+
+    kept, headless = [], False
+    for kind, ek, off in entries:
+        if bends_item(ek, off):
+            headless |= kind != 0xFE
+            continue
+        # An alternate (0xFE) takes the kind of the row before it, so one that lost its first row needs its own.
+        kept.append((ek if headless else kind, off))
+        headless = False
+    kept += [(0xFF, 0)] * (len(entries) - len(kept))
+    struct.pack_into(f"<{2 * len(kept)}I", out, base, *(value for entry in kept for value in entry))
+    return bytes(out)
+
 
 def _flood_fill(mask, seeds):
     """4-connected flood fill over True cells of `mask`, returning a visited boolean array."""

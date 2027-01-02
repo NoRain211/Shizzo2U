@@ -36,6 +36,10 @@ cmake --build build/recomp-runtime --config Debug
 ctest --test-dir build/recomp-runtime -C Debug --output-on-failure
 ```
 
+Add `-DRECOMP_BUILD_RUNNER_STUB_CHECK=ON` to also compile and link the shipping
+runners (and the Linux launcher) over a stub program, as CI does; they run no
+game. The costume importer tests need `numpy` and `Pillow` and skip without them.
+
 To also test real PCM consumption on this PC's audio endpoint, configure with
 `-DRECOMP_NATIVE_AUDIO_TEST=ON`. Passing tests does not establish game
 compatibility.
@@ -63,6 +67,10 @@ The lift reads the committed function list in `tools/doa2u/functions`;
 `--disassemble` rebuilds that list from the executable (about 25 minutes)
 after a change to `tools/doa2u/seed_functions.json` or the lifter pin.
 
+With a built game, `python tools/run_acceptance.py --all` plays the
+[scripted scenarios](bring-up.md#milestones-and-scripted-acceptance) hidden and
+muted, and exits 0 only if the game reached what each one asks for.
+
 `tools/doa2u/function_status.json` is the decompilation registry. It records
 the Ghidra name for each tracked function and, once it is more than a name,
 its `status` (`named`, `decompiled`, `bound` or `tested`). A bound or tested
@@ -70,7 +78,9 @@ entry also names the host `source` and `symbol`; the runtime replacement stays
 in `recomp-runtime/program_manual.c` or the adapter's own manual lookup. Raw
 decompiler output, generated C and retail bytes stay under `private/`.
 
-The README's progress table is generated from this registry. For whole-binary
+The README's registry table is generated from this registry. Its replaced-code
+table counts `RECOMP_DECOMP` bindings instead; the audit below prints the
+expected table when it is stale. For whole-binary
 progress (functions and x86 bytes across game-owned `.text` vs SDK/middleware)
 and hygiene checks (duplicate bindings, untested `RECOMP_DECOMP` groups, and
 registry/README drift), run `python tools/decomp_audit.py --clusters --check`.
@@ -88,6 +98,11 @@ directories or load it through GhidrAssistMCP. It keeps existing statuses and
 accepts the registry path as its first argument. Names outside
 `tools/doa2u/functions` are skipped and reported; add those addresses to
 `seed_functions.json` and regenerate the list first.
+
+The three launchers take each setting's label, description, choice names and
+default from `tools/launcher_settings_schema.json`, and keep built-in copies for
+when it is missing. Change the schema and the launchers together;
+`tools/test_launcher_schema.py` fails on any difference.
 
 `run_game.py` takes the launcher's settings as switches, and
 `--seconds <n>` runs a bounded probe instead of `--play`:
@@ -144,20 +159,23 @@ off the automatic character and costume unlock, so unlocks come from play.
 With the unlock on, saves and the game's awards still keep to what each
 profile earned, so turning it off gives the profile back with its own
 unlocks. Profiles saved by builds before this change keep the unlocks those
-builds saved.
+builds saved. Offline, with **Unlocks** on Earn and **Earn Added Costumes** on
+(`RECOMP_EARN_ADDED_COSTUMES=1`), the added costumes a profile earned are
+counted in `.recomp-storage/costume-unlocks-v1-<profile hash>` beside the saves,
+in menu order. Christie's progress is in `christie-unlocks-v1-<profile hash>`.
 
 `--random-cpu-costumes`, or **CPU Costumes: Random** on the **GAMEPLAY** page,
 dresses CPU opponents in Story, Time Attack, Survival and Team in random
 unlocked costumes where the game would give their first one. Story's special
-picks, such as a costume about to unlock, stay. It stays off while logged on
-to DOA ONLINE.
+picks, such as a costume about to unlock, stay. **No DOA1** on that page also
+leaves out the DOA1 and DOA1U imports. It stays off while logged on to DOA ONLINE.
 
 To package a release ZIP from a clean checkout:
 
 ```powershell
-python tools/package_test.py 0.8.3
-python tools/package_test.py 0.8.3 --platform macos
-python tools/package_test.py 0.8.3 --platform linux
+python tools/package_test.py 0.9.0
+python tools/package_test.py 0.9.0 --platform macos
+python tools/package_test.py 0.9.0 --platform linux
 ```
 
 It zips the files of committed HEAD that building and playing on that platform

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Discord
+    url: https://discord.gg/56TGGxZnE3
+    about: Setup help, questions and matchmaking chat.
+  - name: Security vulnerability
+    url: https://github.com/NoRain211/Shizzo2U/security/advisories/new
+    about: Report it privately, not as a public issue.

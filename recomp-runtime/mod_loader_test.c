@@ -24,6 +24,8 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <utime.h>
+#include <fcntl.h>
+#include <sys/resource.h>
 #define make_dir(p) mkdir(p, 0777)
 #define MOD_SEP "/"
 #endif
@@ -620,6 +622,55 @@ static void test_keys(void)
     CHECK(!recomp_mod_key("C:\\Game\\disc", "C:\\Game\\disc\\.recomp-storage\\partition1\\save.dat", key, sizeof key));
 }
 
+/* Workers share the costume hashing; each file must still get its own hash,
+   also when there are too few file descriptors for all of them (scarce). */
+static void test_costume_hashes(const char *root, bool scarce)
+{
+    enum { FILES = 60 };
+    char dir[768], disc[768], mods[768], path[768], key[64];
+    snprintf(dir, sizeof dir, "%s/hashes", root);
+    snprintf(disc, sizeof disc, "%s/disc", dir);
+    snprintf(mods, sizeof mods, "%s/mods", dir);
+    make_dir(dir); make_dir(disc); make_dir(mods);
+    uint8_t data[FILES * 700u];
+    memset(data, 0x5a, sizeof data);
+    snprintf(path, sizeof path, "%s/m1", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes", mods); make_dir(path);
+    snprintf(path, sizeof path, "%s/m1/costumes/05", mods); make_dir(path);
+    for (unsigned i = 0u; i < FILES; ++i) {
+        snprintf(path, sizeof path, "%s/m1/costumes/05/%02u.xpr", mods, i);
+        write_file(path, data, i * 700u);
+    }
+#ifndef _WIN32
+    struct rlimit limit, low;
+    CHECK(getrlimit(RLIMIT_NOFILE, &limit) == 0);
+    if (scarce) {
+        const int next = open("/dev/null", O_RDONLY);
+        CHECK(next >= 0);
+        close(next);
+        low = limit;
+        low.rlim_cur = (rlim_t)next + 2u;
+        CHECK(setrlimit(RLIMIT_NOFILE, &low) == 0);
+    }
+#else
+    (void)scarce;
+#endif
+    CHECK(recomp_mod_loader_install(mods, disc));
+#ifndef _WIN32
+    CHECK(setrlimit(RLIMIT_NOFILE, &limit) == 0);
+#endif
+    for (unsigned i = 0u; i < FILES; ++i) {
+        const uint64_t size = i * 700u;
+        uint64_t expect = 0xcbf29ce484222325ull;
+        for (unsigned b = 0u; b < 8u; ++b) expect = (expect ^ (uint8_t)(size >> 8u * b)) * 0x100000001b3ull;
+        for (unsigned b = 0u; b < size; ++b) expect = (expect ^ 0x5au) * 0x100000001b3ull;
+        expect = (expect ^ 1u) * 0x100000001b3ull; /* read whole */
+        snprintf(key, sizeof key, "costumes/05/%02u.xpr", i);
+        CHECK(recomp_mod_replacement_hash(key) == expect);
+    }
+    recomp_mod_loader_shutdown();
+}
+
 static void test_open_writes(void)
 {
     /* A read of the disc may be served by a mod. */
@@ -1057,6 +1108,65 @@ static void test_costume_bones(const char *root)
     recomp_mod_loader_shutdown();
 }
 
+static void set_added_costumes(const char *value)
+{
+#ifdef _WIN32
+    _putenv_s("RECOMP_ADDED_COSTUMES", value);
+#else
+    setenv("RECOMP_ADDED_COSTUMES", value, 1);
+#endif
+}
+
+/* Added Costumes: Off leaves out the costumes an importer's manifest lists, but not its
+   mod's other files or a costume the player added by hand, even in the same folder. */
+static void test_added_costumes_off(const char *root)
+{
+    char disc[512], mods[512], path[600];
+    snprintf(disc, sizeof disc, "%s/off-disc", root); make_dir(disc);
+    snprintf(mods, sizeof mods, "%s/off-mods", root); make_dir(mods);
+    static const char *const FOLDERS[] = {"doa3-disc", "doa3-disc/costumes", "doa3-disc/costumes/05", "doa3-disc/doa2",
+        "doa3-disc/costumes/05/00.backup", "own", "own/costumes", "own/costumes/06"};
+    for (unsigned i = 0u; i < sizeof FOLDERS / sizeof FOLDERS[0]; ++i) {
+        snprintf(path, sizeof path, "%s/%s", mods, FOLDERS[i]); make_dir(path);
+    }
+    static const char *const FILES[] = {"doa3-disc/costumes/._doa3_manifest.json", "doa3-disc/costumes/05/00.cat",
+        "doa3-disc/costumes/05/00.xpr", "doa3-disc/costumes/05/01.cat", "doa3-disc/doa2/movie.sfd", "own/costumes/06/00.cat",
+        "doa3-disc/costumes/05/02.cat", "doa3-disc/costumes/05/0.cat", "doa3-disc/costumes/05/03.cat",
+        "doa3-disc/costumes/05/04.cat", "doa3-disc/costumes/._doa4_manifest.json", "doa3-disc/costumes/._doa1_manifest.json",
+        "doa3-disc/costumes/05/00", "doa3-disc/costumes/05/00.backup/notes"};
+    for (unsigned i = 0u; i < sizeof FILES / sizeof FILES[0]; ++i) {
+        snprintf(path, sizeof path, "%s/%s", mods, FILES[i]); write_file(path, "{}", 2u);
+    }
+    static const char MANIFEST[] = "{\"layout\": 2, \"stems\": {\"kas08\": \"costumes/05/00\", "
+        "\"kas09\": \"costumes/05/0\\u0032\", \"kas10\": \"costumes/05/03\\u00e9\"}}\n";
+    static const char SECOND[] = "{\"stems\": {\"kasumi\": \"Costumes\\\\05\\\\04\"}}\n";
+    static const char BROKEN[] = "{\"stems\": {\"kas01\": \"costumes/05/01\"}";
+    snprintf(path, sizeof path, "%s/%s", mods, FILES[0]); write_file(path, MANIFEST, sizeof MANIFEST - 1u);
+    snprintf(path, sizeof path, "%s/%s", mods, FILES[10]); write_file(path, SECOND, sizeof SECOND - 1u);
+    snprintf(path, sizeof path, "%s/%s", mods, FILES[11]); write_file(path, BROKEN, sizeof BROKEN - 1u);
+    static const char *const VALUES[] = {"1", "0"};
+    uint64_t digests[2];
+    for (unsigned i = 0u; i < 2u; ++i) {
+        set_added_costumes(VALUES[i]);
+        CHECK(recomp_mod_loader_install(mods, disc));
+        CHECK((recomp_mod_replacement("costumes/05/00.cat") != NULL) == (i == 0u));
+        CHECK((recomp_mod_replacement("costumes/05/00.xpr") != NULL) == (i == 0u));
+        CHECK((recomp_mod_replacement("costumes/05/02.cat") != NULL) == (i == 0u)); /* an escaped digit */
+        CHECK((recomp_mod_replacement("costumes/05/04.cat") != NULL) == (i == 0u)); /* a second manifest */
+        CHECK(recomp_mod_replacement("costumes/05/0.cat") != NULL);
+        CHECK(recomp_mod_replacement("costumes/05/00") != NULL); /* neither is a costume file */
+        CHECK(recomp_mod_replacement("costumes/05/00.backup/notes") != NULL);
+        CHECK(recomp_mod_replacement("costumes/05/01.cat") != NULL); /* only a damaged manifest lists it */
+        CHECK(recomp_mod_replacement("costumes/05/03.cat") != NULL);
+        CHECK(recomp_mod_replacement("costumes/06/00.cat") != NULL);
+        CHECK(recomp_mod_replacement("doa2/movie.sfd") != NULL);
+        digests[i] = recomp_mod_loader_digest();
+    }
+    CHECK(digests[0] != 0u && digests[0] == digests[1]); /* both still meet online */
+    set_added_costumes("1");
+    recomp_mod_loader_shutdown();
+}
+
 int main(void)
 {
     char root[512];
@@ -1083,6 +1193,9 @@ int main(void)
     test_atomic_file(root);
     test_cache_recovery(root);
     test_costume_bones(root);
+    test_added_costumes_off(root);
+    test_costume_hashes(root, false);
+    test_costume_hashes(root, true);
     test_big_xpr_data(root);
     test_big_xpr_shared_header(root);
     if (failures == 0) printf("mod loader: ok\n");

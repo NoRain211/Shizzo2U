@@ -59,6 +59,8 @@ void recomp_synctest_set_ram_equal(bool (*equal)(const void *left, const void *r
    RECOMP_SYNCTEST_FRAMES sets the replay length. */
 bool recomp_synctest_enabled(void);
 bool recomp_synctest_loop(void);
+/* True while SyncTest is replaying a rewound window to check determinism. */
+bool recomp_synctest_replaying(void);
 void recomp_synctest_configure(bool enabled, unsigned frames, bool loop);
 /* Call at each Swap after the frame-locked clock advances. */
 RecompSyncTestResult recomp_synctest_frame(uint32_t swap_counter);

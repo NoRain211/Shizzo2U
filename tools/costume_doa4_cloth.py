@@ -397,6 +397,15 @@ def _parse_mcl_colliders(model, buf, base):
         t, bone, nxt, sz = x360.u32s(buf, q, 4)
         fl = x360.u32s(buf, q + 16, 4)
         # fl[1] == 1 is a broad-phase bounding volume, not a push-out collider.
+        if t == 9 and fl[1] == 0 and isinstance(getattr(model, "skeleton", None), dict):  # Christie's is bytes
+            # A capsule from this bone to a point on another. shortcut: both ends ride on this
+            # bone, which fits a thigh and its hip, until a layer joins bones farther apart.
+            p0 = np.array(struct.unpack_from(">3f", buf, q + 0x30))
+            end = np.array(struct.unpack_from(">3f", buf, q + 0x50))
+            other, = x360.u32s(buf, q + 0x60, 1)
+            radius, = struct.unpack_from(">f", buf, q + 0x64)
+            axis = end + model.skeleton[other] - model.skeleton[bone] - p0
+            out.append((1, bone, tuple(map(float, p0)), tuple(map(float, axis)), (0.0, 0.0, 0.0), radius))
         if fl[1] == 0 and bone < 32 and t in (1, 2, 4, 8):
             f30 = struct.unpack_from(">4f", buf, q + 0x30)
             f40 = struct.unpack_from(">4f", buf, q + 0x40)
@@ -452,7 +461,8 @@ def _parse_mcl_writes(model, cl, base, wr, n_nodes):
     return writes
 
 
-def _pack_mcl_layer(model, cl, base, is_head, spare):
+def pack_mcl_layer(model, cl, base, is_head, spare, place=None, slack=2e-4):
+    """One layer of an MCL0 file. `place` renumbers its writes, once each node is within `slack` of its vertex."""
     cw = x360.u32s(cl, 24, 16)
     g, fx, wr, th, col_off, p9 = cw[3], cw[5], cw[6], cw[7], cw[8], cw[9]
     name = cl[p9:p9 + 24].split(b"\0")[0].decode("ascii", "replace")
@@ -495,13 +505,16 @@ def _pack_mcl_layer(model, cl, base, is_head, spare):
             err = float(np.linalg.norm(rest[ni] - model.vertices[obj][(vb_off & 0x7FFFFFFF) // 32, :3]))
             if err > max_err:
                 max_err = err
-    if max_err >= 2e-4:
+    if max_err >= slack:
         raise ValueError(f"MULTI_CLOTH rest mismatch on {model.name}/{name}: {max_err:.6f}")
+    if place:
+        writes = place(writes)
 
+    # Without axis, norm goes through the CPU-dependent library costume_format.matmul avoids.
     edges = [
         (a, b, ek, rlen)
         for (a, b), ek in sorted(edge_map.items())
-        if (rlen := float(np.linalg.norm(rest[b] - rest[a]))) > 1e-6
+        if (rlen := float(np.linalg.norm(rest[b] - rest[a], axis=0))) > 1e-6
     ]
 
     pins = []
@@ -533,7 +546,7 @@ def _pack_mcl_layer(model, cl, base, is_head, spare):
                     raise ValueError(f"unaligned THREAD_DATA point in {name}")
                 nodes.append((pt_off - pt_start) // 48)
             for a, b in zip(nodes[:-1], nodes[1:]):
-                rlen = float(np.linalg.norm(rest[b] - rest[a]))
+                rlen = float(np.linalg.norm(rest[b] - rest[a], axis=0))
                 if rlen > 1e-6:
                     thread_links.append((a, b, rlen))
 
@@ -640,7 +653,7 @@ def make_mcl(model):
             continue
         is_head = cat is model.head_cat
         for off in x360.u32s(cat, mc + tbl, cnt):
-            layer = _pack_mcl_layer(model, cat[mc + off:], base, is_head, spare)
+            layer = pack_mcl_layer(model, cat[mc + off:], base, is_head, spare)
             if layer is not None:
                 layers.append(layer)
 

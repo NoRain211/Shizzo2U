@@ -51,7 +51,8 @@ class CrossTitleTest(unittest.TestCase):
         live_test.assertEqual((found_same[1], found_same[4][0]), (0, doa1u_kid))
         ina_a = struct.unpack(">I", live_test.server.accounts[A].ina)[0]
         ina_b = struct.unpack(">I", live_test.server.accounts[B].ina)[0]
-        live_test.assertEqual(live_test.send(live(mm.CONNECT, connect_body(live_test.next_request(), ina_a)), C_AT, 1.2), [])
+        live_test.assertEqual(live_test.send(live(mm.CONNECT, connect_body(9000, ina_a)), C_AT, 1.2),
+                              [(mm.NOTICE_HEAD + test_matchmaker.nonce(C_AT) + mm.NOTICE_BODY.pack(9000, mm.NOTICE_BUILD_MISMATCH, b""), C_AT)])
         live_test.assertEqual(len(live_test.send(live(mm.CONNECT, connect_body(live_test.next_request(), ina_b)), C_AT, 1.3)), 2)
         probe = bytes((7, 0, 2, 1, 0))
         live_test.assertEqual(live_test.search_qos(C_AT, ina_a, probe, 1.35), [])
@@ -61,7 +62,8 @@ class CrossTitleTest(unittest.TestCase):
         live_test.server.add_friend(A, C)
         live_test.server.add_friend(B, C)
         inv_out = live_test.send(live(mm.FRIEND_OP, friend_op_body(live_test.next_request(), 4, C, kid=doa2u_kid)), A_AT, 1.4)
-        live_test.assertEqual(len(inv_out), 1)  # DONE only; no cross-game PUSH
+        # DONE, and the reason to A; no cross-game PUSH.
+        live_test.assertEqual([(packet[5], to) for packet, to in inv_out], [(mm.DONE, A_AT), (mm.NOTICE, A_AT)])
         rows_c = {row[3]: row for row in live_test.friends(C_AT, now=1.45)}
         live_test.assertEqual(rows_c[A][5], mm.FRIEND_ONLINE)
         live_test.assertEqual(rows_c[A][7], NO_KID)
@@ -107,8 +109,8 @@ class CrossTitleTest(unittest.TestCase):
 
         def invite(xuid, now):
             """How many PUSHes A's invite sends."""
-            return len(live_test.send(live(mm.FRIEND_OP, friend_op_body(live_test.next_request(), 4, xuid, kid=kid)),
-                                      A_AT, now)) - 1
+            sent = live_test.send(live(mm.FRIEND_OP, friend_op_body(live_test.next_request(), 4, xuid, kid=kid)), A_AT, now)
+            return [packet[5] for packet, _ in sent].count(mm.PUSH)
 
         live_test.join(B_AT, B, kid, 1.0)
         live_test.members(kid, (A, B), 1.05)

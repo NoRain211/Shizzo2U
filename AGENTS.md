@@ -16,8 +16,8 @@ XOnline and XNet bind to the Live adapter (`live_xapi.c`) unless
 `RECOMP_LIVE=0`; read `docs/xbox-live.md` before extending it.
 3D voices render through the game's HRTF tables with crosstalk bins folded to
 stereo. Recording sends and additional DSP processing remain guarded.
-Read the audio and graphics limits in `docs/bring-up.md` before extending those
-adapters. Before enabling another adapter,
+Read the audio limits in `docs/bring-up.md` and the graphics limits in
+`docs/bring-up-graphics.md` before extending those adapters. Before enabling another adapter,
 verify the selected DOA2U executable identity, function address, calling
 convention and object layout. DOA3 and DOAXBV bindings are references only.
 

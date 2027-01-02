@@ -7,7 +7,9 @@ discovery, ownership, jump-table recovery and output writers verbatim.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import sys
@@ -77,6 +79,31 @@ def _load_func_db(func_json_path):
     return func_db
 
 
+class _ReplayCs:
+    """Capstone handle that replays instructions already decoded from the image.
+
+    Building Capstone's Python objects costs far more than decoding, and every
+    pass decodes the same bytes again.
+    """
+
+    def __init__(self, cs, decoded):
+        self._cs = cs
+        self._decoded = decoded
+
+    def __getattr__(self, name):
+        return getattr(self._cs, name)
+
+    def disasm(self, code, address):
+        offset = 0
+        while offset < len(code):
+            insn = self._decoded.get(address + offset)
+            if insn is None or offset + insn.size > len(code):
+                yield from self._cs.disasm(code[offset:], address + offset)
+                return
+            yield insn
+            offset += insn.size
+
+
 def _init_worker(xbe_path, func_json_path):
     global _WORKER_FT, _WORKER_FUNCS
     _ensure_lifter_path()
@@ -90,6 +117,8 @@ def _init_worker(xbe_path, func_json_path):
     _WORKER_FT = FunctionTranslator(
         xbe_data, func_db, {}, {}, {}, seh_prolog=0, seh_epilog=0
     )
+    _WORKER_FT.disasm._cs = _ReplayCs(
+        _WORKER_FT.disasm._cs, _WORKER_FT.disasm._decoded)
 
 
 def _scan_slice(addrs):
@@ -104,7 +133,8 @@ def _scan_slice(addrs):
         if not raw_bytes:
             continue
         instructions = ft.disasm.disassemble_function(raw_bytes, caller, end)
-        reachable = (ft._recover_cfg(caller, end, set(), set(), coalescing=True) or [[]])[0]
+        recovered = ft._recover_cfg(caller, end, set(), set(), coalescing=True)
+        reachable, tables = recovered[:2] if recovered else ([], {})
         ranges = ft._find_static_indirect_ranges(instructions)
         imms = []
         seen_imms = set()
@@ -120,13 +150,75 @@ def _scan_slice(addrs):
             if source.type == "imm" and source.imm not in func_db and source.imm not in seen_imms:
                 seen_imms.add(source.imm)
                 imms.append(source.imm)
-        has_indexed_jmp = any(
-            insn.mnemonic == "jmp" and insn.jump_target is None
+        # All that discover_jump_table_entries reads from a body.
+        indexed_jmps = [
+            insn for insn in instructions
+            if insn.mnemonic == "jmp" and insn.jump_target is None
             and insn.operands and insn.operands[0].type == "mem"
             and insn.operands[0].mem_index and not insn.operands[0].mem_base
-            for insn in instructions
+        ]
+        # discover_cfg_ownership needs both an indexed jump and a branch past
+        # the function's end.
+        may_own = (
+            any(insn.is_cond_jump and insn.jump_target is not None
+                and insn.jump_target >= end for insn in instructions)
+            and any(insn.is_jump and insn.jump_target is None
+                    and insn.operands and insn.operands[0].type == "mem"
+                    and insn.operands[0].mem_index for insn in instructions)
         )
-        results[(caller, end)] = (ranges, imms, has_indexed_jmp)
+        results[(caller, end)] = (
+            ranges, imms, indexed_jmps, may_own, bool(tables))
+    return results
+
+
+def _table_slice(items):
+    """Return the (start, upper) recoveries _extend_over_trailing_tables drops."""
+    rejected = set()
+    for start, end, upper in items:
+        recovered = _WORKER_FT._recover_cfg(start, upper, set(), set())
+        if (recovered is None or not recovered[1]
+                or max((i.end_address for i in recovered[0]), default=0) <= end):
+            rejected.add((start, upper))
+    return rejected
+
+
+def _table_candidates(func_db, scan_map, skipped):
+    """(start, end, upper) for bodies with an indexed jump into the gap after them."""
+    bounds = sorted(
+        addr for addr, info in func_db.items()
+        if info.get("detection_method") != "tail_jump_alias")
+    items = []
+    for start, upper in zip(bounds, bounds[1:]):
+        end = func_db[start].get("end", start)
+        entry = scan_map.get((start, end))
+        if (start not in skipped and upper > end and entry is not None
+                and any(start <= j.operands[0].mem_disp < upper for j in entry[2])):
+            items.append((start, end, upper))
+    return items
+
+
+def _flag_slice(payload):
+    """Do the per-function decode and flag walks of _flag_boundaries."""
+    addrs, extra_funcs = payload
+    ft = _WORKER_FT
+    func_db = _WORKER_FUNCS
+    func_db.update(extra_funcs)
+    results = {}
+    for start in addrs:
+        info = func_db[start]
+        end = info.get("end") or start + info.get("size", 0)
+        if end <= start:
+            continue
+        raw_bytes = ft._read_func_bytes(start, end)
+        instructions = (ft.disasm.scan_function(raw_bytes, start, end)
+                        if raw_bytes else [])
+        by_address = {insn.address: insn for insn in instructions}
+        points = [start] + [i.end_address for i in instructions if i.is_call]
+        uses = {at: ft._flag_uses(by_address, at, start, end) for at in points}
+        # _flag_boundaries looks only at calls, branches and the last one.
+        kept = [i for i in instructions
+                if i.is_call or i.is_branch or i is instructions[-1]]
+        results[start] = (kept, uses)
     return results
 
 
@@ -177,6 +269,34 @@ def _chunks_of(items, parts):
     return [items[i::parts] for i in range(parts)]
 
 
+def _flag_plan(ft, scanned):
+    """Run upstream _flag_boundaries over the workers' _flag_slice results."""
+    orig_scan = ft.disasm.scan_function
+    orig_uses = ft._flag_uses
+
+    def scan(raw_bytes, start_va, end_va):
+        return scanned[start_va][0]
+
+    def uses(by_address, address, start, end):
+        if start in ft._recovered_cfg:  # not precomputed
+            return orig_uses(by_address, address, start, end)
+        return scanned[start][1][address]
+
+    ft.disasm.scan_function = scan
+    ft._flag_uses = uses
+    try:
+        return ft._flag_boundaries()
+    finally:
+        ft.disasm.scan_function = orig_scan
+        ft._flag_uses = orig_uses
+
+
+def _fan_out(pools, task, payloads):
+    """Run payloads[i] on pools[i], so each worker keeps the shard it decoded."""
+    futures = [pool.submit(task, payload) for pool, payload in zip(pools, payloads)]
+    return [future.result() for future in futures]
+
+
 def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
          game_name="Dead or Alive 2 Ultimate", workers=None,
          manual_functions=None):
@@ -220,15 +340,24 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
         write_summary(stats, output_dir)
         return stats
 
-    with ProcessPoolExecutor(
-        max_workers=workers,
-        initializer=_init_worker,
-        initargs=(xbe_path, functions_path),
-    ) as pool:
+    shards = _chunks_of(orig_addrs, workers)
+    # Use forkserver/spawn so creating multiple pools never forks a multi-threaded process on POSIX.
+    mp_method = ("spawn" if sys.platform == "win32" else
+                 "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn")
+    mp_ctx = multiprocessing.get_context(mp_method)
+    with ExitStack() as stack:
+        pools = [
+            stack.enter_context(ProcessPoolExecutor(
+                max_workers=1,
+                mp_context=mp_ctx,
+                initializer=_init_worker,
+                initargs=(xbe_path, functions_path),
+            ))
+            for _ in shards
+        ]
         # Phase 1: parallel Capstone decode + pass-1 static-indirect & indexed-jump scan.
-        shards = _chunks_of(orig_addrs, workers)
         scan_map = {}
-        for part in pool.map(_scan_slice, shards):
+        for part in _fan_out(pools, _scan_slice, shards):
             scan_map.update(part)
         t_scan = time.perf_counter()
 
@@ -248,6 +377,7 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
             icall_sites={},
         )
         bt.translator = ft
+        ft.disasm._cs = _ReplayCs(ft.disasm._cs, ft.disasm._decoded)
         ft.protected_function_starts = set(manual_addrs)
         _apply_pinned_names(func_db, pinned_names)
 
@@ -288,10 +418,18 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
             if (pass1_active[0] and coalescing and not bridges and not stops
                     and (start, upper) in scan_map and sentinel_key[0] == (start, upper)):
                 sentinel_key[0] = None
-                _, imms, _ = scan_map[(start, upper)]
+                imms = scan_map[(start, upper)][1]
                 return ([_ImmStub(imm) for imm in imms], {}, set())
             if coalescing and not bridges and not stops:
                 key = (start, upper)
+                entry = scan_map.get(key)
+                # Past the pass-1 scan, only owner-overlap recovery asks for an
+                # existing body, and it rejects an unguessed one with no tables.
+                if (entry is not None and not entry[4]
+                        and start not in ft.recovered_function_starts
+                        and func_db[start].get("detection_method")
+                        != "tail_jump_alias"):
+                    return None
                 if key in recover_cache:
                     return recover_cache[key]
                 result = orig_recover(start, upper, bridges, stops, coalescing=True)
@@ -323,25 +461,72 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
             ft._find_static_indirect_ranges = orig_ranges
             ft._discover_static_indirect_targets = orig_inner
 
-        ft.discover_cfg_ownership()
-
-        # Skip Capstone in discover_jump_table_entries for the 99% of functions with no indexed jmp.
-        def jtbl_disasm(raw_bytes, start_va, end_va, resync=None):
+        # Most functions cannot take part in ownership; skip their decode.
+        def ownership_disasm(raw_bytes, start_va, end_va, resync=None):
             entry = scan_map.get((start_va, end_va))
-            if resync is None and entry is not None and not entry[2]:
+            if resync is None and entry is not None and not entry[3]:
                 return []
             return orig_disasm(raw_bytes, start_va, end_va, resync=resync)
 
+        ft.disasm.disassemble_function = ownership_disasm
+        try:
+            ft.discover_cfg_ownership()
+        finally:
+            ft.disasm.disassemble_function = orig_disasm
+
+        # Run the trailing-table recoveries in the workers; nearly all are dropped.
+        candidates = _table_candidates(
+            func_db, scan_map, ft.owned_function_starts | ft._recovered_cfg.keys())
+        rejected = set()
+        if candidates:
+            for part in _fan_out(pools, _table_slice, _chunks_of(candidates, len(pools))):
+                rejected |= part
+
+        def jtbl_disasm(raw_bytes, start_va, end_va, resync=None):
+            entry = scan_map.get((start_va, end_va))
+            if resync is None and entry is not None:
+                return entry[2]
+            return orig_disasm(raw_bytes, start_va, end_va, resync=resync)
+
+        def jtbl_recover(start, upper, bridges, stops, coalescing=False):
+            if (start, upper) in rejected:
+                return None
+            return orig_recover(start, upper, bridges, stops, coalescing=coalescing)
+
         ft.disasm.disassemble_function = jtbl_disasm
+        ft._recover_cfg = jtbl_recover
         try:
             ft.discover_jump_table_entries()
         finally:
             ft.disasm.disassemble_function = orig_disasm
+            ft._recover_cfg = orig_recover
 
         if not hasattr(ft, "_flag_boundaries"):
             raise RuntimeError("Pinned lifter lacks _flag_boundaries; "
                                "update tools/xboxrecomp to the documented pin")
-        flag_plan = ft._flag_boundaries()
+        orig_set = set(orig_addrs)
+        # Include any newly discovered, extended, or name-pinned function entries for workers.
+        extra_funcs = {
+            addr: info for addr, info in func_db.items()
+            if addr not in orig_set or addr in ft._recovered_cfg or addr in pinned_names
+        }
+        # Keep worker assignment aligned with Phase 1 so each worker hits its warm decode cache.
+        owner_worker = {addr: i % len(shards) for i, addr in enumerate(orig_addrs)}
+        for i, addr in enumerate(a for a in func_db if a not in orig_set):
+            owner_worker[addr] = i % len(shards)
+
+        def buckets(addrs):
+            result = [[] for _ in shards]
+            for addr in addrs:
+                result[owner_worker[addr]].append(addr)
+            return result
+
+        scanned = {}
+        flag_buckets = buckets(a for a in func_db if a not in ft._recovered_cfg)
+        for part in _fan_out(pools, _flag_slice,
+                             [(bucket, extra_funcs) for bucket in flag_buckets]):
+            scanned.update(part)
+        flag_plan = _flag_plan(ft, scanned)
 
         t_disc = time.perf_counter()
         print(f"Discovery complete in {t_disc - t0:.1f}s (scan {t_scan - t0:.1f}s, "
@@ -350,58 +535,44 @@ def lift(xbe_path, functions_path, gen_dir, output_dir, split=250,
         # Phase 2: parallel translate_function across the same warm worker pool.
         funcs = bt.get_functions_by_category()
         func_addrs = [addr for addr, _ in funcs]
-        orig_set = set(orig_addrs)
-        # Include any newly discovered, extended, or name-pinned function entries for workers.
-        extra_funcs = {
-            addr: info for addr, info in func_db.items()
-            if addr not in orig_set or addr in ft._recovered_cfg or addr in pinned_names
-        }
-
-        # Keep worker assignment aligned with Phase 1 so each worker hits its warm decode cache.
-        worker_buckets = [[] for _ in range(workers)]
-        owner_worker = {addr: i % workers for i, addr in enumerate(orig_addrs)}
-        extra_idx = 0
-        for addr in func_addrs:
-            w = owner_worker.get(addr)
-            if w is None:
-                w = extra_idx % workers
-                extra_idx += 1
-            worker_buckets[w].append(addr)
-
         manual_fs = frozenset(manual_addrs)
         shared = (
             extra_funcs, ft.owned_function_starts, ft._recovered_cfg,
             ft.coalesced_function_starts, ft._flag_tag_functions, flag_plan,
             seh_prologs_fs, found_epilog, setjmp_fn, longjmp_fn, manual_fs,
         )
-        payloads = [(bucket, *shared) for bucket in worker_buckets if bucket]
+        payloads = [(bucket, *shared) for bucket in buckets(func_addrs)]
 
         translated = {}
         merged_refs = {}
         merged_unimpl = {}
-        for part_codes, part_refs, part_unimpl in pool.map(_translate_slice, payloads):
+        for part_codes, part_refs, part_unimpl in _fan_out(
+                pools, _translate_slice, payloads):
             translated.update(part_codes)
             # referenced_calls maps {addr: C identifier name}, deterministic per address.
             merged_refs.update(part_refs)
             for mnemonic, addrs_list in part_unimpl.items():
                 merged_unimpl.setdefault(mnemonic, []).extend(addrs_list)
+        # Let all workers exit together, while the output is written.
+        for pool in pools:
+            pool.shutdown(wait=False)
 
         t_trans = time.perf_counter()
         print(f"Translated {len(translated)} functions in {t_trans - t_disc:.1f}s", file=sys.stderr)
 
-    # Hand pre-translated results to BatchTranslator.translate_batch_split so every
-    # output file (header, chunks, stubs, dispatch table) matches upstream byte-for-byte.
-    ft.lifter.referenced_calls = merged_refs
-    ft.lifter.unimplemented = {m: sorted(set(v)) for m, v in merged_unimpl.items()}
-    ft.translate_function = lambda addr, info: translated[addr]
-    stats = bt.translate_batch_split(
-        funcs, output_dir=gen_dir, chunk_size=split, manual=manual_addrs
-    )
-    write_summary(stats, output_dir)
-    print(f"=== Parallel Lift Complete ({time.perf_counter() - t0:.1f}s): "
-          f"{stats['translated']}/{stats['total']} functions, {stats['num_chunks']} chunks ===",
-          file=sys.stderr)
-    return stats
+        # Hand pre-translated results to BatchTranslator.translate_batch_split so every
+        # output file (header, chunks, stubs, dispatch table) matches upstream byte-for-byte.
+        ft.lifter.referenced_calls = merged_refs
+        ft.lifter.unimplemented = {m: sorted(set(v)) for m, v in merged_unimpl.items()}
+        ft.translate_function = lambda addr, info: translated[addr]
+        stats = bt.translate_batch_split(
+            funcs, output_dir=gen_dir, chunk_size=split, manual=manual_addrs
+        )
+        write_summary(stats, output_dir)
+        print(f"=== Parallel Lift Complete ({time.perf_counter() - t0:.1f}s): "
+              f"{stats['translated']}/{stats['total']} functions, {stats['num_chunks']} chunks ===",
+              file=sys.stderr)
+        return stats
 
 
 def main():

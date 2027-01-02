@@ -56,6 +56,11 @@ bool recomp_live_client_session_kid(uint8_t kid[8]);
 /* Sends a chat line to the matchmaker for the named session; false if offline or invalid. */
 bool recomp_live_client_send_chat(const uint8_t kid[8], const char *text);
 
+/* LIVE_NOTICE codes. version is the latest release for that one, else "". */
+enum { RECOMP_LIVE_NOTICE_BUILD_MISMATCH = 1, RECOMP_LIVE_NOTICE_LATEST_VERSION = 2 };
+typedef void (*RecompLiveNoticeHandler)(uint8_t code, const char *version);
+void recomp_live_client_set_notice_handler(RecompLiveNoticeHandler handler);
+
 /* The runner's version (live_bridge.cpp): the identity in
    <storage>/live-identity.bin and its server list beside it, the gamertag from the player's profile, and
    the built-in matchmaker. RECOMP_LIVE_SERVER=host:port overrides it; a bare

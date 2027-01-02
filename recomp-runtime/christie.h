@@ -48,6 +48,9 @@ void recomp_christie_set_grid_hook(RecompSelectGridHook hook);
 /* Her life-bar faces as runner sprites and her knock-back rows in runner
    memory: at each boot, after recomp_runner_assets_reset. */
 void recomp_christie_install_assets(void);
+/* Runner memory for her one-entry multi-angle KO replay list (ko_replay.c),
+   u16 move and 0xffff; 0 while she is off. */
+uint32_t recomp_christie_ko_replay_list(void);
 /* Fired from select_state_choose_character (0x123760) while a local player is
    on the fighter grid in a mode whose stock grid includes Random. */
 typedef void (*RecompSelectRandomHintHook)(bool visible);

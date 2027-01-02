@@ -23,7 +23,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   `.recomp-storage/live-identity.bin`. The account's Ed25519 key pair and
   XUID, and the older HMAC account's XUID, proof and key, all come from it
   ([Accounts](matchmaking.md#accounts)), so copying
-  the file moves the account and losing it loses the account. Anyone who
+  the file moves the account and losing it loses the account. The launchers'
+  **Backup Account** and **Restore Account** rows run `tools/support_tools.py`,
+  which copies it and keeps the replaced one as `live-identity.bin.bak`. Anyone who
   reads the file can log on as the account. `RECOMP_LIVE_IDENTITY=<file>` uses
   another file, which is how two runners on one machine get two accounts.
   Keep the identity file, and any `RECOMP_LIVE_IDENTITY` file, out of shared or synced
@@ -114,7 +116,9 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   back instead of the game's loopback. `RECOMP_VOICE_MIC` picks the
   microphone by name (exact, else a substring, ignoring case; the default
   device otherwise) and `RECOMP_VOICE_VOLUME` sets the voice playback
-  volume in percent (0 to 200, default 100). Voice Chat Off (or
+  volume in percent (0 to 200, default 100). Without them, PC SETTINGS'
+  **Microphone** and **Voice Chat Volume** rows decide (`voiceMic` and
+  `voiceVolume` in `launcher.json`). Voice Chat Off (or
   `RECOMP_VOICE=0`) and VOICE OUTPUT OFF turn all voice off: the runner
   still offers Opus, but it captures, sends and plays nothing and drops the
   frames that arrive.
@@ -125,6 +129,12 @@ or a synctest (`RECOMP_SYNCTEST`) keeps Live off.
   bottom-left, stretched or floating across the bottom, or turns it off. Chat lives in host memory only so it cannot
   desync rollback, and both the matchmaker and client apply a word-aware slur
   filter (`recomp_netplay_chat_banned` / `chat_banned`).
+- **Mutes.** `/mute NAME` and `/unmute NAME` in the chat edit
+  `.recomp-storage/muted-players.txt` (`live_mute.cpp`), one XUID and gamertag
+  a line, so a rename does not undo a mute. `live_chat.c` drops a muted
+  player's text, `live_voice.c` their Opus voice and `live_transport.c` the
+  game's own type 7 voice datagrams. A console two players share is only silent
+  when both are muted. Nothing is written to guest memory or sent to the server.
 
 ## Online and offline
 
@@ -188,6 +198,30 @@ replaces them at the API boundary, like the D3D8 and DirectSound adapters:
   `--relay-only` was forced, upgrading seamlessly to direct P2P once a checked
   punch answer arrives). One-way punch requests neither move a player off
   the relay nor extend the 500 ms grace period before accepting relay fallback.
+  While relayed, a valid token-checked punch request arriving from a different
+  non-zero port on a matchmaker-introduced IP (a symmetric NAT such as mobile
+  carrier CGNAT) learns that alternate port (rate-limited and expiring after
+  30 s without renewal), preserves it across identical `LPEER` refreshes,
+  answers and probes back on it, and upgrades to direct P2P once the peer
+  answers that recent probe (while unsolicited answers from unprobed or stale
+  ports and punches from a different IP stay rejected, with a one-time
+  privacy-safe diagnostic log for multi-IP CGNAT). When the Live socket opens
+  against a non-loopback IPv4 matchmaker, `recomp-runtime/live_portmap.c`
+  asynchronously requests an automatic UDP port mapping on the local router
+  (PCP, then NAT-PMP, then UPnP IGD, preserving any pre-existing UPnP rule
+  for this host and port, renewing finite leases we created, falling back to a
+  lease-0
+  mapping on IGD:1 routers that return SOAP 725, and sending a best-effort
+  removal on exit; mapping runs once per Live socket open and can be disabled
+  with `RECOMP_LIVE_UPNP=0`) so Port-Restricted Cone
+  home routers accept direct punches from symmetric-NAT peers when the router
+  preserves the port observed by the matchmaker. Peers cannot use any other
+  external port, so a PCP or NAT-PMP mapping on a different one is logged,
+  removed and skipped in favor of the next protocol; if a renewal moves the
+  port, the mapping is removed and given up. Players whose router refuses
+  automatic mapping can set `RECOMP_LIVE_PORT=<port>` to bind a fixed UDP port
+  for manual port forwarding (falling back to an ephemeral port if it cannot be
+  bound).
   The relay carries the largest rollback packet (1,185 bytes). A larger game
   datagram on the relay fails with `WSAEMSGSIZE`. When the game or a bound
   rollback session has sent to a player and heard nothing checked back for
@@ -266,7 +300,9 @@ side. It also leaves out what each player's own widescreen and 5.1 choices
 shape inside the fight block (the camera's framing, field of view and
 matrices, which the 16:9 camera sets differently, and the music track), so
 players with different settings can fight each other. A desync is logged, dumped
-and marked on the netplay card, and the match goes on with rollback. A timeout,
+and marked on the netplay card and with a banner, and the match goes on with
+rollback but stays out of the rankings
+([desync checks](rollback-netcode.md#desync-checks)). A timeout,
 a failed rewind or a save on a mispredicted frame ends the session without
 stopping the runner, and the other runner is told so it ends its session too.
 After a timeout, both games are told that a player left; when a runner quits,
@@ -327,7 +363,8 @@ rematch with added latency.
   `doa1u_live_fight.c`) after the game's first-round lockstep handshake in
   `0x00032d20`, handing back to the game's Live code at match end or on a
   timeout. A desync is reported and the match goes on with rollback, as in
-  DOA2U. Start opens the game's online pause menu; the rollback window closes to
+  DOA2U, but its ranking result is still written. Start opens the game's online
+  pause menu; the rollback window closes to
   lockstep while that overlay is open so quit/save actions stay confirmed.
 - Voice chat uses the same native XVoice adapter and 48 kHz Opus voice path as
   DOA2U (`xvoice_adapter.c`, `live_voice.c`), with **F7** to mute and unmute and
@@ -444,7 +481,7 @@ connection errors may include the configured matchmaker hostname or IP address.
 ## Testing
 
 The Live unit tests are the ctest entries `recomp-runtime-live-xapi`,
-`-live-transport`, `-live-identity`, `-live-client`, `-live-fight`, `-live-tv`,
+`-live-transport`, `-live-portmap`, `-live-identity`, `-live-client`, `-live-fight`, `-live-tv`,
 `-netplay-session` and `-game-state`, and
 `tools/test_matchmaker.py`. The client test and the
 Python test share the byte transcript in `tools/live_vectors.json`.

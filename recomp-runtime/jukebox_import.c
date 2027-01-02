@@ -195,7 +195,7 @@ void recomp_extras_import_confirm(void)
         snprintf(extras_status, sizeof extras_status, "Wait for the import to finish.");
     } else {
         pick(true);
-        snprintf(extras_status, sizeof extras_status, "Choose your DOA3 or DOA4 disc image.");
+        snprintf(extras_status, sizeof extras_status, "Choose your DOA3, DOA4 or DOAX2 disc image.");
     }
 }
 

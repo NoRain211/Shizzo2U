@@ -3,6 +3,7 @@
 
 #include "big_xpr.h"
 #include "christie.h"
+#include "costume_accessory.h"
 #include "costume_menu.h"
 #include "costume_pose.h"
 #include "d3d_draw_model.h"
@@ -85,6 +86,8 @@ struct Job {
     std::array<Vec3, kSkeletonBones> skeleton{};
     Source xpr, cat;
     std::vector<uint8_t> materials;
+    char suitGirl[16]{};
+    uint32_t suitId = 0u;
 };
 
 /* ---- Files ---------------------------------------------------------------- */
@@ -772,6 +775,7 @@ bool drawCostume(const Job &job, Canvas &canvas)
 struct Suits {
     RecompSuitPack *pack = nullptr;
     RecompSuitDisc *disc = nullptr;
+    RecompSuitPack *accessories = nullptr;
     bool opened = false;
 
     Suits() = default;
@@ -780,11 +784,22 @@ struct Suits {
     ~Suits()
     {
         recomp_suit_pack_close(pack);
+        recomp_suit_pack_close(accessories);
         recomp_suit_disc_close(disc);
+    }
+
+    void open()
+    {
+        if (opened) return;
+        opened = true;
+        recomp_costume_menu_open_source(&pack, &disc);
+        accessories = recomp_accessory_open_pack(disc);
     }
 };
 
 struct AssetFree { void operator()(RecompCostumeAsset *a) const { recomp_costume_asset_free(a); } };
+
+using Asset = std::unique_ptr<RecompCostumeAsset, AssetFree>;
 
 struct SuitPose : RecompCostumeFighterPose {
     SuitPose() : RecompCostumeFighterPose{} {}
@@ -793,25 +808,33 @@ struct SuitPose : RecompCostumeFighterPose {
     ~SuitPose() { recomp_costume_pose_free(this); }
 };
 
-bool drawSuit(Suits &suits, const Job &job, uint32_t index, Canvas &canvas)
+/* The job's suit or accessory: at the menu's index, or wherever this thread's own handle has it. */
+Asset loadAsset(RecompSuitPack *pack, RecompSuitDisc *disc, const Job &job, uint32_t index)
 {
-    if (!suits.opened) {
-        suits.opened = true;
-        recomp_costume_menu_open_source(&suits.pack, &suits.disc);
+    if (pack == nullptr || job.suitGirl[0] == '\0') return nullptr;
+    const uint32_t count = recomp_suit_pack_suit_count(pack);
+    auto matches = [&](uint32_t i) {
+        if (i >= count) return false;
+        const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, i);
+        if (su == nullptr || su->suit != job.suitId) return false;
+        const RecompSuitPackGirl *gi = recomp_suit_pack_girl(pack, su->girl);
+        return gi != nullptr && std::strcmp(gi->name, job.suitGirl) == 0;
+    };
+    uint32_t workerIndex = UINT32_MAX;
+    if (matches(index)) {
+        workerIndex = index;
+    } else {
+        for (uint32_t i = 0u; i < count; ++i)
+            if (matches(i)) { workerIndex = i; break; }
     }
-    if (suits.disc == nullptr) return false;
-    const std::unique_ptr<RecompCostumeAsset, AssetFree> asset(
-        static_cast<RecompCostumeAsset *>(std::calloc(1u, sizeof(RecompCostumeAsset))));
-    if (!asset || !recomp_costume_asset_load(suits.pack, index, 0u, suits.disc, asset.get())) return false;
+    if (workerIndex == UINT32_MAX) return nullptr;
+    Asset asset(static_cast<RecompCostumeAsset *>(std::calloc(1u, sizeof(RecompCostumeAsset))));
+    if (!asset || !recomp_costume_asset_load(pack, workerIndex, 0u, disc, asset.get())) return nullptr;
+    return asset;
+}
 
-    const Pose pose = standingPose(job.skeleton);
-    const float relaxed[2] = {0.0f, 0.0f};
-    float bones[RECOMP_COSTUME_DOAX_BONES][16];
-    static_assert(sizeof bones == sizeof pose.world);
-    std::memcpy(bones, pose.world.data(), sizeof bones);
-    SuitPose suitPose;
-    recomp_costume_pose_fighter(&suitPose, asset.get(), bones, 1u, false, false, relaxed, relaxed);
-
+bool drawPosed(const RecompCostumeAsset *asset, Canvas &canvas)
+{
     std::vector<Texture> textures(asset->texture_count);
     std::vector<Draw> draws;
     size_t texels = 0u;
@@ -838,8 +861,72 @@ bool drawSuit(Suits &suits, const Job &job, uint32_t index, Canvas &canvas)
         }
         draws.push_back(d);
     }
-    frame(canvas, pose);
     return drawAll(canvas, draws);
+}
+
+bool drawSuit(Suits &suits, const Job &job, uint32_t index, Canvas &canvas)
+{
+    suits.open();
+    const Asset asset = loadAsset(suits.pack, suits.disc, job, index);
+    if (!asset) return false;
+    const Pose pose = standingPose(job.skeleton);
+    const float relaxed[2] = {0.0f, 0.0f};
+    float bones[RECOMP_COSTUME_DOAX_BONES][16];
+    static_assert(sizeof bones == sizeof pose.world);
+    std::memcpy(bones, pose.world.data(), sizeof bones);
+    SuitPose suitPose;
+    recomp_costume_pose_fighter(&suitPose, asset.get(), bones, 1u, false, false, relaxed, relaxed, nullptr);
+    frame(canvas, pose);
+    return drawPosed(asset.get(), canvas);
+}
+
+/* The accessory alone, turned to show its outer side and filling the picture. */
+bool drawAccessory(Suits &suits, const Job &job, uint32_t index, Canvas &canvas)
+{
+    suits.open();
+    const Asset asset = loadAsset(suits.accessories, suits.disc, job, index);
+    if (!asset) return false;
+    for (uint32_t i = 0u; i < asset->part_count; ++i) /* heels without the feet in them */
+        if (recomp_costume_part_is_foot(&asset->parts[i])) asset->parts[i].vertex_count = 0u;
+    float bones[RECOMP_COSTUME_DOAX_BONES][16] = {};
+    for (auto &bone : bones)
+        for (unsigned i = 0u; i < 4u; ++i) bone[i * 5u] = 1.0f;
+    for (const uint32_t foot : {3u, 9u}) bones[foot][12] = foot == 3u ? 0.08f : -0.08f; /* a pair, side by side */
+    recomp_costume_pose_accessory(asset.get(), bones);
+
+    const auto bounds = [&](float low[3], float high[3]) {
+        std::fill_n(low, 3u, INFINITY);
+        std::fill_n(high, 3u, -INFINITY);
+        for (uint32_t i = 0u; i < asset->part_count; ++i)
+            for (size_t v = 0u; v < asset->parts[i].vertex_count; ++v)
+                for (unsigned c = 0u; c < 3u; ++c) {
+                    low[c] = std::min(low[c], asset->parts[i].skinned[v * 8u + c]);
+                    high[c] = std::max(high[c], asset->parts[i].skinned[v * 8u + c]);
+                }
+    };
+    float low[3], high[3];
+    bounds(low, high);
+    /* A hairpin faces the side it is worn on. */
+    const float yaw = low[0] > 0.0f && asset->parts[0].bones[0] == 1u ? -1.4f :
+        high[0] < 0.0f && asset->parts[0].bones[0] == 1u ? 1.4f : 0.6f;
+    const float pitch = 0.35f;
+    const float cy = std::cos(yaw), sy = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
+    const Matrix turn = {cy, sy * sp, -sy * cp, 0, 0, cp, sp, 0, sy, -cy * sp, cy * cp, 0, 0, 0, 0, 1};
+    for (uint32_t i = 0u; i < asset->part_count; ++i)
+        for (size_t v = 0u; v < asset->parts[i].vertex_count; ++v) {
+            float *p = asset->parts[i].skinned + v * 8u;
+            const Vec3 at = transform(turn, {p[0], p[1], p[2]}, 0.0f), normal = transform(turn, {p[3], p[4], p[5]}, 0.0f);
+            const float turned[6] = {at.x, at.y, at.z, normal.x, normal.y, normal.z};
+            std::memcpy(p, turned, sizeof turned);
+        }
+    bounds(low, high);
+    if (!(high[0] > low[0]) || !(high[1] > low[1])) return false;
+    canvas.scale = 0.9f * std::min(kWidth / (high[0] - low[0]), kHeight / (high[1] - low[1]));
+    canvas.top = (low[1] + high[1]) * 0.5f + kHeight * 0.5f / canvas.scale;
+    for (uint32_t i = 0u; i < asset->part_count; ++i)
+        for (size_t v = 0u; v < asset->parts[i].vertex_count; ++v)
+            asset->parts[i].skinned[v * 8u] -= (low[0] + high[0]) * 0.5f;
+    return drawPosed(asset.get(), canvas);
 }
 
 /* ---- Cache and worker --------------------------------------------------------- */
@@ -904,8 +991,17 @@ bool drawPicture(Suits &suits, uint32_t key, const Job &job, std::vector<uint8_t
     try {
         Canvas canvas;
         const bool costume = (key & 0x40000000u) != 0u;
-        if (!(costume ? drawCostume(job, canvas) : drawSuit(suits, job, key & 0xffffu, canvas))) return false;
+        if (!(costume ? drawCostume(job, canvas) : (key & 0x10000u) != 0u ? drawAccessory(suits, job, key & 0xffffu, canvas)
+                : drawSuit(suits, job, key & 0xffffu, canvas))) return false;
         rgba = resolve(canvas);
+        if (!costume && (key & 0x10000u) != 0u) /* black glasses would not show on the dark tile */
+            for (size_t i = 0u; i < rgba.size(); i += 4u) {
+                static constexpr unsigned backdrop[3] = {150u, 160u, 180u};
+                const unsigned alpha = rgba[i + 3u];
+                for (unsigned c = 0u; c < 3u; ++c)
+                    rgba[i + c] = static_cast<uint8_t>((rgba[i + c] * alpha + backdrop[c] * (255u - alpha)) / 255u);
+                rgba[i + 3u] = 255u;
+            }
         return true;
     } catch (const std::exception &) { /* out of memory */
         return false;
@@ -958,7 +1054,19 @@ Job makeJob(uint32_t key)
     const uint32_t skeleton = *recomp_memory_u32(SKELETONS + character * 4u);
     for (uint32_t b = 0u; skeleton != 0u && b < kSkeletonBones; ++b)
         std::memcpy(&job.skeleton[b], recomp_memory(skeleton + b * 16u, sizeof(Vec3)), sizeof(Vec3));
-    if ((key & 0x40000000u) == 0u) return job;
+    if ((key & 0x40000000u) == 0u) {
+        if ((key & 0x10000u) == 0u) {
+            recomp_costume_menu_item_id(key & 0xffffu, job.suitGirl, &job.suitId);
+            return job;
+        }
+        int girl, kind;
+        int16_t accessory;
+        if (recomp_accessory_item(key & 0xffffu, &girl, &kind, &accessory) != nullptr && girl >= 0) {
+            std::snprintf(job.suitGirl, sizeof job.suitGirl, "%s", recomp_costume_girl_names[girl]);
+            job.suitId = static_cast<uint32_t>(accessory);
+        }
+        return job;
+    }
 
     addMaterials(GAME_MATERIALS, job.materials);
     addMaterials(*recomp_memory_u32(FIGHTER_MATERIALS + character * 4u), job.materials);

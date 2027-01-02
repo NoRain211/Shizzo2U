@@ -4,6 +4,7 @@ import io
 import json
 import math
 from pathlib import Path
+import shutil
 import struct
 import tempfile
 from types import SimpleNamespace
@@ -20,6 +21,15 @@ import import_doa4_costumes
 
 
 class Doa4ReaderTests(unittest.TestCase):
+    @unittest.skipIf(costume_format.np is None, "numpy not installed")
+    def test_matmul_rounds_every_step(self):
+        # A fused multiply-add, as some CPUs' matrix kernels use, would keep the 2**-60.
+        np = costume_format.np
+        near = 1 + 2.0**-30
+        self.assertEqual(costume_format.matmul(np.array([[near, -1.0]]), np.array([[near], [1 + 2.0**-29]]))[0, 0], 0)
+        a, b = np.arange(12.0).reshape(3, 4), np.arange(8.0).reshape(4, 2)
+        np.testing.assert_array_equal(costume_format.matmul(a, b), a @ b)
+
     def test_xpr2_from_bytes_parses_header_and_resources(self):
         # Minimal big-endian XPR2 header with 2 resources (TX2D + USER).
         hsize = 16 + 16 * 2 - 12
@@ -690,6 +700,8 @@ class Doa4LayoutTests(unittest.TestCase):
                 d.mkdir(parents=True, exist_ok=True)
                 (d / f"{stem}.xpr").write_bytes(f"OLD_{mod}".encode())
                 (d / f"{stem}.cat").write_bytes(b"OLD_C")
+            (mods / "kas06/costumes" / costume_format.DOA4_MANIFEST).write_text(
+                json.dumps({"stems": {"kas06": "costumes/05/s00_2"}}), encoding="utf-8")
             bodies = {"kas00": (b"t", cat), "kas06": (b"t", cat)}
 
             def fake_parallel(_fn, tasks, _jobs):
@@ -1197,6 +1209,156 @@ class Doa4LayoutTests(unittest.TestCase):
             {name: stem.as_posix() for name, _, stem in planned},
             {"kor02": f"costumes/21/{limit - 3}", "kor05": f"costumes/21/{limit - 3}_1", "kor03": "costumes/21/s00_0"},
         )
+
+    def test_plans_hairstyles_up_to_the_first_that_is_missing(self):
+        cat = b"CAT\0" + bytes(20) + bytes([0x90, 0, 0, 0, 0])  # no bone 1: wears a separate head
+        whole = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])
+        bodies = {"kas00": (b"", cat), "kas02": (b"", whole), "lei01": (b"", cat)}
+        planned = import_doa4_costumes.plan_doa4_layout(bodies)
+        heads = dict.fromkeys(("kasaa", "kasba", "kasca", "kasda", "leiaa", "leiba"), (b"", b""))
+        plan = import_doa4_costumes.plan_doa4_hair
+        self.assertEqual(sorted(plan(planned, bodies, heads, (), {})), [
+            ("kas00", 1, "kasca"), ("kas00", 2, "kasda"), ("kas00", 3, "kasba"), ("lei01", 1, "leiba")])
+        kas00 = next(rel.name for name, _host, rel in planned if name == "kas00")
+        other = {(5, f"{kas00}h2")}
+        self.assertEqual([h[1] for h in plan(planned, bodies, heads, other, {}) if h[0] == "kas00"], [1])
+        ours = {"kas00": {f"costumes/05/{kas00}h2"}}  # installed, with one file replaced by another mod
+        self.assertEqual([h[1] for h in plan(planned, bodies, heads, other, ours) if h[0] == "kas00"], [1, 2, 3])
+        del heads["kasda"]
+        self.assertEqual({h[1] for h in plan(planned, bodies, heads, (), {})}, {1})
+
+    def test_import_doa4_installs_hairstyles_beside_the_costume(self):
+        body = b"CAT\0" + bytes(20) + bytes([0x90, 0, 0, 0, 0])
+        with tempfile.TemporaryDirectory() as tmp:
+            src, mods = Path(tmp) / "src", Path(tmp) / "mods"
+            src.mkdir()
+            for stem in ("kas00", "kasAA", "kasBA", "kasCA", "kasDA"):
+                (src / f"{stem}.tpr").write_bytes(stem.lower().encode())
+                (src / f"{stem}.cat").write_bytes(body)
+
+            def run(fail=()):
+                def convert(name, _body, _cat, head, *_a, **_kw):
+                    if name in fail:
+                        raise ValueError("bad head")
+                    return head, b"cat", b"mcl" if name == "kas00" else b"", []
+                with mock.patch.object(import_doa4_costumes, "require_numpy"), \
+                     mock.patch.object(import_doa4_costumes, "load_stock_host_data", return_value=({"kas": b"tc"}, {"kas": {}})), \
+                     mock.patch.object(import_doa4_costumes, "load_stock_shadow_prisms", return_value={}), \
+                     mock.patch.object(import_doa4_costumes, "load_stock_effect_packs", return_value={}), \
+                     mock.patch.object(import_doa4_costumes, "convert_doa4_costume", side_effect=convert), \
+                     mock.patch.object(import_doa4_costumes, "run_parallel", side_effect=lambda fn, tasks, _j: [fn(t) for t in tasks]), \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(import_doa4_costumes.import_doa4(src, tmp, mods, jobs=1), 0)
+                folder = mods / "kas00" / "costumes"
+                return ({p.name: p.read_bytes() for p in (folder / "05").glob("*.xpr")},
+                        json.loads((folder / "._doa4_manifest.json").read_text(encoding="utf-8"))["stems"])
+
+            # Without a manifest only the files of an import from before it had one go.
+            folder = mods / "kas00/costumes/05"
+            folder.mkdir(parents=True)
+            for name in ("r00.xpr", "r00.cat", "s00_0.xpr", "s00_0.cat"):
+                (folder / name).write_bytes(b"mine")
+            files, _stems = run()
+            self.assertNotIn("r00.xpr", files)
+            self.assertEqual(files["s00_0.xpr"], b"mine")
+            self.assertIn(b"kasaa", files.values())
+            shutil.rmtree(mods / "kas00")
+            files, stems = run()
+            self.assertEqual(files, {"s00_0.xpr": b"kasaa", "s00_0h1.xpr": b"kasca",
+                                     "s00_0h2.xpr": b"kasda", "s00_0h3.xpr": b"kasba"})
+            self.assertEqual(stems, {"kas00": "costumes/05/s00_0", "kas00h1": "costumes/05/s00_0h1",
+                                     "kas00h2": "costumes/05/s00_0h2", "kas00h3": "costumes/05/s00_0h3"})
+            # Neither a costume import nor this one counts them, and the column stays the costume's.
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 1})
+            # One that another mod retextures stays, also where only theirs has the file.
+            (mods / "mine/costumes/05").mkdir(parents=True)
+            (mods / "mine/costumes/05/s00_0h1.xpr").write_bytes(b"mine")
+            self.assertEqual(run(), (files, stems))
+            (mods / "kas00/costumes/05/s00_0h1.xpr").unlink()
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 2})
+            self.assertEqual(run(), (files, stems))
+            # Half of one is not completed: no slot was reserved for it.
+            (mods / "kas00/costumes/05/s00_0h1.cat").unlink()
+            self.assertEqual(sorted(run()[1]), ["kas00"])
+            shutil.rmtree(mods / "mine")
+            self.assertEqual(run(), (files, stems))
+            # A player's own costume in the folder keeps its slot, and the import its column.
+            (mods / "kas00/costumes/05/00.xpr").write_bytes(b"mine")
+            (mods / "kas00/costumes/05/00.cat").write_bytes(b"mine")
+            self.assertEqual(costume_format.find_mod_primary_slots(mods), {})
+            files, again = run()
+            self.assertEqual((files.pop("00.xpr"), len(files), again), (b"mine", 4, stems))
+            (mods / "kas00/costumes/05/00.xpr").unlink()
+            # So does a hairstyle of theirs, which ends the import's.
+            manifest = mods / "kas00/costumes/._doa4_manifest.json"
+            manifest.write_text(json.dumps({"stems": {"kas00": stems["kas00"], "kas00h1": stems["kas00h1"]}}), encoding="utf-8")
+            (mods / "kas00/costumes/05/s00_0h2.xpr").write_bytes(b"mine")
+            files, again = run()
+            self.assertEqual((files["s00_0h2.xpr"], sorted(again)), (b"mine", ["kas00", "kas00h1"]))
+            manifest.write_text(json.dumps({"stems": stems}), encoding="utf-8")
+            # A hairstyle that will not convert leaves out only itself and those after it.
+            files, stems = run(fail={"kas00h2"})
+            self.assertEqual(sorted(files), ["s00_0.xpr", "s00_0h1.xpr"])
+            self.assertEqual(sorted(stems), ["kas00", "kas00h1"])
+            # An import in a renamed folder keeps its column too.
+            (mods / "kas00/costumes").rename(mods / "kas00/Costumes")
+            self.assertEqual(run(fail={"kas00h2"}), (files, stems))
+
+    def test_reimport_keeps_a_players_own_files_in_the_costume_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp)
+            folder = mods / "kas00/costumes/05"
+
+            def publish(stem):
+                import_doa4_costumes._publish_mod_dir(
+                    mods, "kas00", Path("costumes/05") / stem, b"x", b"c", b"", [(b"x", b"c", b"m"), (b"x", b"c", b"")])
+
+            publish("s00_0")
+            for name in ("09h1", "s00_1h1"):
+                (folder / f"{name}.xpr").write_bytes(b"mine")
+                (folder / f"{name}.cat").write_bytes(b"mine")
+            publish("s00_1")  # its own hairstyles stop at the player's
+            self.assertEqual(sorted(p.name for p in folder.glob("*.xpr")), ["09h1.xpr", "s00_1.xpr", "s00_1h1.xpr"])
+            self.assertEqual((folder / "s00_1h1.xpr").read_bytes(), b"mine")
+            self.assertEqual(list(folder.glob("*.mcl")), [])
+            # The costume's slot is the import's, though the player's is lower.
+            publish("08")
+            for ext in ("xpr", "cat"):
+                (folder / f"00.{ext}").write_bytes(b"mine")
+            self.assertEqual(costume_format.find_mod_primary_slots(mods), {"kas00": (5, 8)})
+            for ext in ("xpr", "cat"):
+                (folder / f"00.{ext}").unlink()
+            # Nor is one replaced by the costume itself.
+            with self.assertRaises(OSError):
+                publish("09h1")
+            import_doa4_costumes._remove_stale_costumes(mods, "kas00")
+            import_doa4_costumes._remove_stale_costumes(mods, "kas00")  # a second time too
+            self.assertEqual(sorted(p.stem for p in folder.iterdir()), ["09h1", "09h1", "s00_1h1", "s00_1h1"])
+            self.assertEqual(costume_format.doa4_listed_stems(mods / "kas00/costumes"), set())
+            # Also when the import's own files were already deleted.
+            publish("s00_2")
+            for path in folder.glob("s00_2*"):
+                path.unlink()
+            import_doa4_costumes._remove_stale_costumes(mods, "kas00")
+            self.assertEqual(costume_format.doa4_listed_stems(mods / "kas00/costumes"), set())
+
+    def test_pair_counts_leave_out_only_hairstyles_the_import_owns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp)
+            import_doa4_costumes._publish_mod_dir(
+                mods, "kas00", Path("costumes/05/s00_0"), b"x", b"c", b"", [(b"x", b"c", b"")] * 3)
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 1})
+            (mods / "kas00/costumes").rename(mods / "kas00/Costumes")  # the game finds it in any case
+            self.assertEqual(costume_format.extra_pair_counts_in(mods), {5: 1})
+            (mods / "kas00/Costumes").rename(mods / "kas00/costumes")
+            (mods / "kas00/costumes/05/00h1.xpr").write_bytes(b"x")  # a player's own, in the import's folder
+            (mods / "kas00/costumes/05/00h1.cat").write_bytes(b"c")
+            (mods / "mine/costumes/05").mkdir(parents=True)
+            (mods / "mine/costumes/05/s00_0h2.cat").write_bytes(b"c")  # replaces half of one
+            self.assertEqual(costume_format.active_costume_pairs_in(mods), {5: {"s00_0", "00h1"}})
+            (mods / "mine/costumes/05/s00_0h1.cat").write_bytes(b"c")  # now no DOA4 one is before it
+            self.assertEqual(costume_format.active_costume_pairs_in(mods),
+                             {5: {"s00_0", "00h1", "s00_0h1", "s00_0h2"}})
 
     def test_import_doa4_replaces_legacy_rNN_with_stock_variant_on_reimport(self):
         cat = b"CAT\0" + bytes(20) + bytes([0x90, 1, 0, 0, 0])

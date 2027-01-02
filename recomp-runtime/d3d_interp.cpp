@@ -384,6 +384,7 @@ void D3dFrameInterpolator::reset()
     prev_cameras_.clear();
     prev_used_.clear();
     matches_.clear();
+    trs_pairs_.clear();
     contested_draws_.clear();
     match_pairs_.clear();
 }
@@ -564,6 +565,7 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
     program_scratch_src_ = nullptr;
     hash_memo_.clear();
     matches_.assign(curr_packet.count(), MatchInfo{});
+    trs_pairs_.clear();
     contested_draws_.clear();
     if (has_previous_) {
         telemetry_.tickAndLog();
@@ -850,7 +852,7 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
 
     if (!has_previous_) return;
 
-    // Pass 3: resolve fallback cameras and CPU vertex mutation flags.
+    // Pass 3: resolve fallback cameras, world motion and CPU vertex mutation flags.
     for (size_t i = 0u; i < matches_.size(); ++i) {
         MatchInfo &match = matches_[i];
         if (match.kind == DrawKind::NONE) continue;
@@ -860,6 +862,7 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
             match.fallback_camera = cameras.get(match.camera_key, findCamera);
         }
         if (prev == nullptr) continue;
+        if (match.kind == DrawKind::FIXED_3D) prepareWorlds(draw, *prev, match);
 
         const size_t vb_len = vertexBytes(draw);
         if (draw.vertex_bytes == nullptr || vb_len == 0u || prev->index_hash != match.index_hash) continue;
@@ -876,6 +879,24 @@ void D3dFrameInterpolator::prepare(const D3dCapturePacket &curr_packet)
             match.mark_dynamic_vb = changed || prev->dynamic_vb;
             match.interpolate_vertices = changed && same_len;
         }
+    }
+}
+
+void D3dFrameInterpolator::prepareWorlds(const RecompD3dPresenterDrawCommand &draw, const PrevDraw &prev,
+    MatchInfo &match)
+{
+    match.trs_first = trs_pairs_.size();
+    for (uint32_t b = 0u; b <= draw.blend_weight_count; ++b) {
+        if (std::memcmp(prev.world[b], draw.interp_world[b], 64u) == 0) continue;
+        RecompInterpTrsPair pair;
+        if (!recomp_interp_trs_pair(prev.world[b], draw.interp_world[b], kRecompInterpWorldPosCut, 0.0f, pair)) {
+            trs_pairs_.resize(match.trs_first);
+            match.moved_worlds = 0u;
+            match.world_cut = true;
+            return;
+        }
+        trs_pairs_.push_back(pair);
+        match.moved_worlds = static_cast<uint8_t>(match.moved_worlds | (1u << b));
     }
 }
 
@@ -1083,25 +1104,13 @@ bool D3dFrameInterpolator::interpolateFixed3d(const MatchInfo &match, const Prev
 
     float world_interp[4][16];
     const uint32_t count = curr.blend_weight_count + 1u;
-    bool all_worlds_ok = true;
-    bool any_world_moved = false;
-    if (prev != nullptr) {
+    const bool any_world_moved = match.moved_worlds != 0u;
+    if (match.world_cut) ++telemetry_.fixed_world_cut;
+    if (any_world_moved) {
+        const RecompInterpTrsPair *pair = &trs_pairs_[match.trs_first];
         for (uint32_t b = 0u; b < count; ++b) {
-            if (std::memcmp(prev->world[b], curr.interp_world[b], 64u) == 0) {
-                if (any_world_moved) std::memcpy(world_interp[b], curr.interp_world[b], 64u);
-                continue;
-            }
-            if (!any_world_moved) {
-                for (uint32_t k = 0u; k < b; ++k) std::memcpy(world_interp[k], curr.interp_world[k], 64u);
-                any_world_moved = true;
-            }
-            if (!recomp_interp_world_matrix(prev->world[b], curr.interp_world[b],
-                    alpha, kRecompInterpWorldPosCut, world_interp[b])) {
-                all_worlds_ok = false;
-                any_world_moved = false;
-                ++telemetry_.fixed_world_cut;
-                break;
-            }
+            if ((match.moved_worlds & (1u << b)) != 0u) recomp_interp_trs_blend(*pair++, alpha, world_interp[b]);
+            else std::memcpy(world_interp[b], curr.interp_world[b], 64u);
         }
     }
     const float (*const worlds)[16] = any_world_moved ? world_interp : curr.interp_world;
@@ -1164,7 +1173,7 @@ bool D3dFrameInterpolator::interpolateFixed3d(const MatchInfo &match, const Prev
         out.fog_depth[1] = -proj_interp[15] / proj_interp[11];
     }
 
-    if (prev != nullptr && all_worlds_ok && match.interpolate_vertices && curr.vertex_bytes != nullptr) {
+    if (prev != nullptr && !match.world_cut && match.interpolate_vertices && curr.vertex_bytes != nullptr) {
         ++telemetry_.fixed_vert_try;
         vertex_scratch_.resize(vertexBytes(curr));
         if (recomp_interp_vertices(prev_vertices_.data() + prev->vertex_offset,

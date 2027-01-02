@@ -51,6 +51,21 @@ int main(void)
     const float axis[3] = {0.0f, s.point[0][4][1], 0.09f};
     CHECK(distance(s.point[0][4], axis) > 0.055f);
 
+    /* A tapered one stands the hem off by its radius at that height. */
+    const RecompSuitSkirtCollider taper = {6, 8, {0.0f, 0.0f, 0.12f, 0.08f, -0.4f, 0.0f}};
+    for (unsigned i = 0; i < 3u; ++i) {
+        const float y = i == 0 ? -0.4f : i == 1 ? -0.2f : 0.0f, radius = 0.12f - 0.02f * (float)i;
+        const float a[3] = {-0.05f, y, 0.05f}, b[3] = {0.05f, y, 0.05f};
+        float push[3];
+        CHECK(recomp_suit_clear_shape(&taper, a, b, push));
+        CHECK(fabsf(push[2] - (radius - 0.05f)) < 1e-5f && fabsf(push[0]) + fabsf(push[1]) < 1e-5f);
+    }
+    const float below[3] = {0.0f, -0.53f, 0.0f};
+    float none[3];
+    CHECK(!recomp_suit_clear_shape(&taper, below, below, none));
+    const float over[3] = {0.05f, 0.3f, 0.0f}, inside[3] = {0.05f, -0.2f, 0.0f}; /* a steep one, from above into it */
+    CHECK(recomp_suit_clear_shape(&taper, over, inside, none) && none[0] > 0.02f);
+
     /* Carried with the hip: a whole-body move of 1 m takes the skirt along. */
     float moved[16];
     memcpy(moved, identity, sizeof moved);

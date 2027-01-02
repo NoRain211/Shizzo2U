@@ -53,6 +53,8 @@ class ReleaseSelectionTest(unittest.TestCase):
     def test_each_platform_ships_its_own_backends(self):
         self.assertTrue(shipped("recomp-runtime/d3d_presenter_d3d11.cpp", "windows"))
         self.assertFalse(shipped("recomp-runtime/d3d_presenter_d3d11.cpp", "linux"))
+        self.assertFalse(shipped("recomp-runtime/d3d_screenshot_d3d11.h", "linux"))
+        self.assertFalse(shipped("recomp-runtime/d3d_presenter_window_test.cpp", "macos"))
         self.assertFalse(shipped("recomp-runtime/overlay_d3d11.cpp", "macos"))
         # Windows builds the SDL_GPU presenter as its Vulkan renderer.
         for name in ("d3d_presenter_sdl_gpu.cpp", "d3d_presenter_inline.cpp", "d3d_shader_compiler.cpp",
@@ -71,6 +73,20 @@ class ReleaseSelectionTest(unittest.TestCase):
         self.assertTrue(shipped("recomp-runtime/kernel_file.c", "linux"))
         # build_game.py --disassemble reads it.
         self.assertTrue(shipped("tools/doa2u/seed_functions.json", "windows"))
+        doa1u_files = sorted(git("ls-files", "tools/doa1u").decode().splitlines())
+        self.assertIn("tools/doa1u/seed_functions.json", doa1u_files)
+        self.assertTrue(any(p.startswith("tools/doa1u/functions/") for p in doa1u_files))
+        runtime_doa1u = (
+            "recomp-runtime/doa1u_manual.c",
+            "recomp-runtime/doa1u_runner.cpp",
+            "recomp-runtime/doa1u_sdk_config.c",
+            "recomp-runtime/doa1u_sdk_config.h",
+            "recomp-runtime/xdk5849_config.c",
+            "recomp-runtime/xdk5849_config.h",
+        )
+        for platform in PLATFORM_FILES:
+            for path in (*doa1u_files, *runtime_doa1u):
+                self.assertTrue(shipped(path, platform), (path, platform))
 
     def test_prebuilt_launcher_entry_is_executable(self):
         info = package_test.executable("DOA2U-1/tools/artifacts/launcher-linux-x86_64")
@@ -88,9 +104,15 @@ class ReleaseSelectionTest(unittest.TestCase):
                 self.assertTrue(shipped(path, platform), (path, platform))
 
     def test_developer_notes_stay_out(self):
-        for path in ("AGENTS.md", "CONTEXT.md", "README.md", "docs/bring-up.md", "tools/test_run_game.py",
-                     "tools/matchmaker_tv.py", "tools/decomp_audit.py", "tools/desync_diff.py"):
+        for path in ("AGENTS.md", "CONTEXT.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
+                     ".github/PULL_REQUEST_TEMPLATE.md", "docs/bring-up.md", "tools/test_run_game.py",
+                     "tools/matchmaker_tv.py", "tools/decomp_audit.py",
+                     "tools/run_acceptance.py", "tools/test_run_acceptance.py"):
             self.assertFalse(shipped(path, "windows"), path)
+        # The launchers run support_tools.py, which reads desync dumps through desync_diff.py.
+        for path in ("tools/support_tools.py", "tools/desync_diff.py"):
+            for platform in PLATFORM_FILES:
+                self.assertTrue(shipped(path, platform), (path, platform))
         # Texture dumps are extracted game art and replacement packs are the player's.
         self.assertFalse(shipped("textures/dumps/title.png", "windows"))
         self.assertFalse(shipped("textures/replacement/title.png", "linux"))

@@ -2,7 +2,6 @@
 #include "multi_cloth_internal.h"
 
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,25 +41,13 @@ static void free_layer(McLayer *layer)
     memset(layer, 0, sizeof *layer);
 }
 
-void mc_clear_slot(unsigned slot)
+void mc_free(McSlot *slot)
 {
-    if (slot >= RECOMP_MULTI_CLOTH_SLOTS) return;
-    if (mc_slots[slot].layer_count > 0u || mc_slots[slot].chain_count > 0u) ++mc_slots[slot].generation;
-    mc_chain_free(&mc_slots[slot]);
-    for (uint32_t i = 0u; i < mc_slots[slot].layer_count; ++i) {
-        free_layer(&mc_slots[slot].layers[i]);
-    }
-    free(mc_slots[slot].layer_links);
-    mc_slots[slot].layer_links = NULL;
-    mc_slots[slot].layer_link_count = 0u;
-    mc_slots[slot].layer_count = 0u;
-    mc_any_loaded = false;
-    for (unsigned s = 0u; s < RECOMP_MULTI_CLOTH_SLOTS; ++s) {
-        if (mc_slots[s].layer_count > 0u || mc_slots[s].chain_count > 0u) {
-            mc_any_loaded = true;
-            break;
-        }
-    }
+    for (uint32_t i = 0u; i < slot->layer_count; ++i) free_layer(&slot->layers[i]);
+    free(slot->layer_links);
+    slot->layer_links = NULL;
+    slot->layer_link_count = 0u;
+    slot->layer_count = 0u;
 }
 
 static uint16_t uf_find(uint16_t *comp, uint16_t x)
@@ -424,7 +411,7 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
     if (l->target_bone >= MC_BONE_COUNT || l->node_count == 0u || l->node_count > MC_MAX_NODES_PER_LAYER ||
         l->pin_count > l->node_count || l->edge_count > MC_MAX_ITEMS_PER_ARRAY ||
         l->thread_link_count > MC_MAX_ITEMS_PER_ARRAY || l->tri_count > MC_MAX_ITEMS_PER_ARRAY ||
-        l->write_count > MC_MAX_ITEMS_PER_ARRAY || l->collider_count > 128u) {
+        l->write_count > MC_MAX_ITEMS_PER_ARRAY || l->collider_count > MC_MAX_LAYER_COLLIDERS) {
         return false;
     }
 
@@ -553,25 +540,16 @@ static bool parse_layer(McLayer *l, const uint8_t *data, size_t size, size_t *po
     return true;
 }
 
-bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t size)
+bool mc_load(McSlot *slot, const uint8_t *data, size_t size)
 {
-    if (slot >= RECOMP_MULTI_CLOTH_SLOTS || data == NULL || size < 16u) return false;
-    if (rd_u32(data) != RECOMP_MULTI_CLOTH_MAGIC) return false;
-    if (rd_u32(data + 4u) == RECOMP_MULTI_CLOTH_CHAIN_VERSION) {
-        mc_clear_slot(slot);
-        if (!mc_chain_parse(&mc_slots[slot], data, size)) {
-            mc_clear_slot(slot);
-            return false;
-        }
-        ++mc_slots[slot].generation;
-        mc_any_loaded = true;
-        return true;
+    if (data == NULL || size < 16u) return false;
+    if (rd_u32(data) != RECOMP_MULTI_CLOTH_MAGIC || rd_u32(data + 4u) != RECOMP_MULTI_CLOTH_VERSION) {
+        return false;
     }
-    if (rd_u32(data + 4u) != RECOMP_MULTI_CLOTH_VERSION) return false;
     const uint32_t layer_count = rd_u32(data + 8u);
     if (layer_count == 0u || layer_count > RECOMP_MULTI_CLOTH_MAX_LAYERS) return false;
 
-    mc_clear_slot(slot);
+    mc_free(slot);
     float *layer_root_dist[RECOMP_MULTI_CLOTH_MAX_LAYERS] = { NULL };
     size_t pos = 16u;
     bool ok = true;
@@ -580,8 +558,8 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
     uint32_t cohesion_checks_left = 4000000u;
 
     for (uint32_t li = 0u; li < layer_count; ++li) {
-        McLayer *l = &mc_slots[slot].layers[li];
-        mc_slots[slot].layer_count = li + 1u;
+        McLayer *l = &slot->layers[li];
+        slot->layer_count = li + 1u;
         if (!parse_layer(l, data, size, &pos)) { ok = false; break; }
         total_collider_work += (uint64_t)l->free_node_count * l->collider_count;
         total_edges += (uint64_t)l->edge_count + l->thread_link_count;
@@ -596,32 +574,53 @@ bool recomp_multi_cloth_load_bytes(unsigned slot, const uint8_t *data, size_t si
         total_edges += l->cohesion_count;
         if (total_edges > MC_MAX_SLOT_EDGES) { ok = false; break; }
     }
-    if (ok) ok = build_hair_layer_links(&mc_slots[slot], layer_root_dist, MC_MAX_SLOT_EDGES - (uint32_t)total_edges);
+    if (ok) ok = build_hair_layer_links(slot, layer_root_dist, MC_MAX_SLOT_EDGES - (uint32_t)total_edges);
 
     for (uint32_t li = 0u; li < layer_count; ++li) free(layer_root_dist[li]);
-    if (!ok) {
-        mc_clear_slot(slot);
-        return false;
-    }
-    ++mc_slots[slot].generation;
-    mc_any_loaded = true;
-    return true;
+    if (!ok) mc_free(slot);
+    return ok;
 }
 
-bool mc_load_mcl_file(unsigned slot, const char *path)
+static bool copy_array(void **array, size_t count, size_t size)
 {
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) return false;
-    const long end = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
-    uint8_t *buf = (end >= 16 && end <= 8 * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0)
-        ? (uint8_t *)malloc((size_t)end) : NULL;
-    const bool ok = buf != NULL && fread(buf, 1u, (size_t)end, f) == (size_t)end;
-    fclose(f);
-    const bool loaded = ok && recomp_multi_cloth_load_bytes(slot, buf, (size_t)end);
-    free(buf);
-    if (loaded) {
-        fprintf(stderr, "recomp multi-cloth: slot %u loaded %u layers from %s\n",
-            slot, mc_slots[slot].layer_count + mc_slots[slot].chain_count, path);
+    if (count == 0u || *array == NULL) {
+        *array = NULL;
+        return true;
     }
-    return loaded;
+    void *copy = malloc(count * size);
+    if (copy != NULL) memcpy(copy, *array, count * size);
+    *array = copy;
+    return copy != NULL;
+}
+
+McSlot *mc_clone(const McSlot *slot)
+{
+    McSlot *out = (McSlot *)malloc(sizeof *out);
+    if (out == NULL) return NULL;
+    *out = *slot;
+    bool ok = copy_array((void **)&out->layer_links, out->layer_link_count, sizeof *out->layer_links);
+    for (uint32_t i = 0u; i < out->layer_count; ++i) {
+        McLayer *l = &out->layers[i];
+        const size_t nodes = l->node_count;
+        /* Every array is copied or cleared even after a failure, so that none is freed twice. */
+        ok &= copy_array((void **)&l->nodes, nodes, sizeof *l->nodes);
+        ok &= copy_array((void **)&l->pins, l->pin_count, sizeof *l->pins);
+        ok &= copy_array((void **)&l->edges, l->edge_count, sizeof *l->edges);
+        ok &= copy_array((void **)&l->thread_links, l->thread_link_count, sizeof *l->thread_links);
+        ok &= copy_array((void **)&l->tris, l->tri_count, sizeof *l->tris);
+        ok &= copy_array((void **)&l->writes, l->write_count, sizeof *l->writes);
+        ok &= copy_array((void **)&l->colliders, l->collider_count, sizeof *l->colliders);
+        ok &= copy_array((void **)&l->cohesions, l->cohesion_count, sizeof *l->cohesions);
+        ok &= copy_array((void **)&l->free_nodes, l->free_node_count, sizeof *l->free_nodes);
+        ok &= copy_array((void **)&l->pos, nodes * 3u, sizeof(float));
+        ok &= copy_array((void **)&l->prev, nodes * 3u, sizeof(float));
+        ok &= copy_array((void **)&l->norm, nodes * 3u, sizeof(float));
+        ok &= copy_array((void **)&l->root_stiff, nodes * 4u, sizeof(float));
+    }
+    if (!ok) {
+        mc_free(out);
+        free(out);
+        return NULL;
+    }
+    return out;
 }

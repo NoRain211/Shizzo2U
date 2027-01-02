@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Which swimsuit each fighter bank wears (docs/doaxbv-swimsuits.md). DOA3
    keeps fighters in four banks, team = bank % 2; Tag Battle puts a team's
    partner in bank team + 2. Each girl on a team keeps her own suit, the
@@ -12,6 +16,9 @@
    costume_inject.c feeds it each bank's girl every draw. */
 
 enum { RECOMP_COSTUME_TEAMS = 2, RECOMP_COSTUME_BANKS = 4, RECOMP_COSTUME_GIRLS = 7, RECOMP_COSTUME_UNSET = -2 };
+
+/* Their names in the packs and the favorites file. */
+extern const char *const recomp_costume_girl_names[RECOMP_COSTUME_GIRLS];
 
 typedef struct RecompCostumeTeams {
     /* Each girl's suit on each team: a suit index, -1 stock, or
@@ -34,5 +41,9 @@ void recomp_costume_teams_init(RecompCostumeTeams *t);
    true when the bank's girl changed: she then wears choice[team][girl],
    which the caller fills when RECOMP_COSTUME_UNSET. */
 bool recomp_costume_teams_note(RecompCostumeTeams *t, unsigned bank, int girl, int twin, bool head, uint32_t present);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

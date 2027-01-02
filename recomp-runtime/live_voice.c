@@ -7,6 +7,7 @@
 #include "audio_output.h"
 #include "dsound_buffer_adapter.h"
 #include "kernel_abi.h"
+#include "live_mute.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "voice_capture.h"
@@ -96,6 +97,8 @@ static struct {
     VoicePeer peers[REMOTE_TALKER_COUNT];
 } voice;
 
+static unsigned volume_percent = 100u; /* PC SETTINGS' choice; outside voice so a reset keeps it */
+
 static uint32_t guest_u32(uint32_t address)
 {
     return *recomp_memory_u32(address);
@@ -119,13 +122,23 @@ static bool codec_is_opus(void)
 static float volume_gain(void)
 {
     const char *text = getenv("RECOMP_VOICE_VOLUME");
-    if (text == NULL || text[0] == '\0') return 1.0f;
     char *end = NULL;
-    long percent = strtol(text, &end, 10);
-    if (end == text) return 1.0f;
+    long percent = text != NULL ? strtol(text, &end, 10) : 0;
+    if (text == NULL || end == text) percent = (long)volume_percent;
     if (percent < 0) percent = 0;
     if (percent > 200) percent = 200;
     return (float)percent / 100.0f;
+}
+
+void recomp_live_voice_set_volume(unsigned percent)
+{
+    volume_percent = percent <= 200u ? percent : 200u;
+    voice.gain = volume_gain();
+}
+
+float recomp_live_voice_gain(void)
+{
+    return volume_gain();
 }
 
 static bool voice_init(void)
@@ -212,14 +225,27 @@ static uint32_t session_ina(uint64_t xuid)
     return 0u;
 }
 
-/* Whether a registered, unmuted remote talker sits at this INA. Two players on
-   one remote console share it: muting one leaves the other audible. */
+/* Whether a registered remote talker that neither the game nor this PC mutes
+   sits at this INA. Two players on one remote console share it: muting one
+   leaves the other audible. */
 static bool remote_ina_open(uint32_t ina)
 {
-    for (unsigned i = 0u; i < REMOTE_TALKER_COUNT; ++i)
-        if (remote_talker_open(remote_talker(i)) &&
-            session_ina(guest_u64(remote_talker(i) + REMOTE_TALKER_XUID)) == ina)
+    for (unsigned i = 0u; i < REMOTE_TALKER_COUNT; ++i) {
+        const uint64_t xuid = guest_u64(remote_talker(i) + REMOTE_TALKER_XUID);
+        if (remote_talker_open(remote_talker(i)) && session_ina(xuid) == ina && !recomp_live_mute_has(xuid))
             return true;
+    }
+    return false;
+}
+
+bool recomp_live_voice_muted_from(uint32_t ina)
+{
+    if (recomp_xdk5849_config()->voice.xhv_engine == 0u || ina == 0u) return false;
+    for (unsigned slot = 0u; slot < SESSION_SLOTS; ++slot) {
+        const uint32_t member = session_member(slot);
+        if (member != 0u && guest_u32(member + SESSION_PLAYER_INA) == ina && recomp_live_mute_has(guest_u64(member)))
+            return !remote_ina_open(ina);
+    }
     return false;
 }
 

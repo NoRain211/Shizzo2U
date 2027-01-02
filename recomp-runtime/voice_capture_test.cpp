@@ -85,8 +85,14 @@ int main(int argc, char **argv)
         recomp_voice_capture_set_chat(RECOMP_VOICE_CHAT_MUTED);
         expect("a mic opened muted holds no device",
             recomp_voice_capture_host_open() && !recomp_voice_capture_device_open() && !hostFrame());
+        unsigned devices = 0u;
+        recomp_voice_capture_devices([](const char *, void *context) { ++*static_cast<unsigned *>(context); }, &devices);
+        recomp_voice_capture_set_device("no such microphone");
+        expect("listing or choosing a mic opens none while muted", !recomp_voice_capture_device_open());
         recomp_voice_capture_set_muted(false); /* F7 */
         if (!muted()) {
+            expect("the open mic is a listed one", devices > 0u);
+            recomp_voice_capture_set_device("");
             expect("F7 opens and starts the mic", recomp_voice_capture_device_open() && hostFrame());
             recomp_voice_capture_set_muted(true); /* F7 */
             expect("F7 closes the device again", !recomp_voice_capture_device_open() && !hostFrame());

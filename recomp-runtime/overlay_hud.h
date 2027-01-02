@@ -25,6 +25,9 @@ enum {
        window (e.g. if a scene stops flushing 2D or the game stops presenting)
        expires. */
     RECOMP_OVERLAY_HUD_STALE_MS = 250,
+    RECOMP_OVERLAY_NOTICE_SIZE = 64,
+    RECOMP_OVERLAY_TOAST_HOLD_MS = 1600,
+    RECOMP_OVERLAY_TOAST_FADE_MS = 400,
 };
 
 typedef enum RecompOverlayFighterStatus {
@@ -124,8 +127,15 @@ typedef struct RecompOverlayNetplayPoint {
     uint8_t ping_known;     /* ping_ms was measured; unknown points are not plotted */
 } RecompOverlayNetplayPoint;
 
+typedef enum RecompDesyncBanner {
+    RECOMP_DESYNC_BANNER_OFF = 0,
+    RECOMP_DESYNC_BANNER_ON = 1,
+    RECOMP_DESYNC_BANNER_VOID = 2, /* and the match stays out of the rankings */
+} RecompDesyncBanner;
+
 typedef struct RecompOverlayNetplayStats {
-    bool visible;
+    bool visible;           /* the card; the banner shows without it */
+    RecompDesyncBanner banner;
     bool loopback;
     bool ping_known;
     bool relay;
@@ -171,12 +181,49 @@ typedef struct RecompOverlayRandomHint {
     char key[RECOMP_OVERLAY_STAGE_KEY_SIZE];
 } RecompOverlayRandomHint;
 
+typedef struct RecompOverlayHudNotice {
+    bool visible;
+    char text[80]; /* UTF-8 */
+} RecompOverlayHudNotice;
+
+typedef enum RecompOverlaySparringState {
+    RECOMP_OVERLAY_SPARRING_SAVED = 0,
+    RECOMP_OVERLAY_SPARRING_RECORDING = 1,
+    RECOMP_OVERLAY_SPARRING_PLAYING = 2,
+} RecompOverlaySparringState;
+
+typedef struct RecompOverlaySparringRecord {
+    bool visible;
+    uint8_t state;       /* RecompOverlaySparringState */
+    char label[RECOMP_OVERLAY_STAGE_LABEL_SIZE];
+} RecompOverlaySparringRecord;
+
 typedef struct RecompOverlayHudSnapshot {
     RecompOverlayFrameData frame_data;
     RecompOverlayNetplayStats netplay;
     RecompOverlayStageVariant stage_variant;
     RecompOverlayRandomHint random_hint;
+    RecompOverlayHudNotice hud_notice;
+    RecompOverlaySparringRecord sparring_record;
 } RecompOverlayHudSnapshot;
+
+/* The panel over the last frame while a netplay session starts, stalls or ends. */
+typedef struct RecompOverlayNotice {
+    bool visible;
+    char title[RECOMP_OVERLAY_NOTICE_SIZE];
+    char detail[RECOMP_OVERLAY_NOTICE_SIZE];
+} RecompOverlayNotice;
+
+typedef struct RecompOverlayToast {
+    bool visible;
+    float alpha;         /* 1 while held, falling to 0 as it fades */
+    char text[RECOMP_OVERLAY_NOTICE_SIZE];
+} RecompOverlayToast;
+
+typedef struct RecompOverlayMessages {
+    RecompOverlayNotice notice;
+    RecompOverlayToast toast;
+} RecompOverlayMessages;
 
 void recomp_overlay_hud_publish_frame_data(const RecompOverlayFrameData *data);
 /* Explicit-clock variant for deterministic staleness tests. */
@@ -191,10 +238,29 @@ void recomp_overlay_hud_publish_stage_variant_at(const RecompOverlayStageVariant
 void recomp_overlay_hud_publish_random_hint(const RecompOverlayRandomHint *hint);
 void recomp_overlay_hud_publish_random_hint_at(const RecompOverlayRandomHint *hint, double now_ms);
 
+/* One line at the top of the picture; NULL text clears it. */
+void recomp_overlay_hud_publish_hud_notice(const char *text);
+void recomp_overlay_hud_publish_hud_notice_at(const char *text, double now_ms);
+
+void recomp_overlay_hud_publish_sparring_record(const RecompOverlaySparringRecord *record);
+void recomp_overlay_hud_publish_sparring_record_at(const RecompOverlaySparringRecord *record, double now_ms);
+
 /* Atomically copies both active, unhidden HUD snapshots under a single lock.
    Returns true when at least one HUD panel is visible. */
 bool recomp_overlay_hud_take_all(RecompOverlayHudSnapshot *out);
 bool recomp_overlay_hud_take_all_at(RecompOverlayHudSnapshot *out, double now_ms);
+
+/* The netplay notice expires like the snapshots above, so a wait publishes it
+   again with each present; a NULL title clears it at once. */
+void recomp_overlay_hud_publish_notice(const char *title, const char *detail);
+void recomp_overlay_hud_publish_notice_at(const char *title, const char *detail, double now_ms);
+/* A short line that holds, then fades by itself. A new one replaces it. */
+void recomp_overlay_hud_show_toast(const char *text);
+void recomp_overlay_hud_show_toast_at(const char *text, double now_ms);
+/* Copies the notice and the toast; true when either shows. Unlike the HUDs
+   they show while those are hidden (photo mode) or a text panel is up. */
+bool recomp_overlay_hud_take_messages(RecompOverlayMessages *out);
+bool recomp_overlay_hud_take_messages_at(RecompOverlayMessages *out, double now_ms);
 
 /* Photo mode / free-camera hide toggle (scene_freeze_adapter.c). */
 void recomp_overlay_hud_set_hidden(bool hidden);

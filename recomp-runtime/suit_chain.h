@@ -1,6 +1,8 @@
 #ifndef DOA3_RECOMP_SUIT_CHAIN_H
 #define DOA3_RECOMP_SUIT_CHAIN_H
 
+#include "suit_skirt.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -15,7 +17,7 @@ extern "C" {
    pendulum: it keeps INERTIA of its direction as its parent moves, picks
    up the parent's acceleration, falls, and is pushed by a rest force that
    fades down the chain; then it is kept at its length and its tip is
-   pushed out of the chain's capsules. Each node then carries a small
+   pushed out of the chain's colliders. Each node then carries a small
    frame (along the chain, rolled about the bone's x axis) and places its
    group of the mesh's vertices at their offsets in it.
 
@@ -24,20 +26,23 @@ extern "C" {
    (collision, capsule) and 0x00057CB0 (vertices). Constants are per tick.
    Matrices are row-vector (point' = point * M), bone frames DOAXBV's. */
 
-enum { RECOMP_SUIT_CHAIN_NODES = 16, RECOMP_SUIT_CHAIN_COLLIDERS = 8 };
-
-/* A capsule (DOAXBV's chain shape 3) in a bone's frame: its axis (0 x,
-   1 y, 2 z), its centre across the axis (axis 0: z then y; axis 1: x then
-   z; axis 2: x then y), radius, and extent along the axis. */
-typedef struct RecompSuitChainCollider { uint32_t bone, axis; float a, b, radius, low, high; } RecompSuitChainCollider;
+enum { RECOMP_SUIT_CHAIN_NODES = 20, RECOMP_SUIT_CHAIN_COLLIDERS = 8 };
 
 typedef struct RecompSuitChainShape {
     uint32_t bone, nodes;
     float length, gravity, inertia, damping, decay, follow;
     float root[3], force[3]; /* bone frame */
     uint32_t collider_count;
-    RecompSuitChainCollider collider[RECOMP_SUIT_CHAIN_COLLIDERS];
+    RecompSuitSkirtCollider collider[RECOMP_SUIT_CHAIN_COLLIDERS];
 } RecompSuitChainShape;
+
+/* A chain tied at its other end too: DOA2U's rope (0x00059C90). Its links span both ends, `damping`
+   takes up its motion and `decay` keeps a share of its speed. */
+typedef struct RecompSuitRope {
+    uint32_t bone;
+    float end[3];     /* on `bone` */
+    float push[2][3]; /* each tick, at the root (the chain's bone) and at the end */
+} RecompSuitRope;
 
 /* A mesh vertex a node places: at `point` in the node's frame. */
 typedef struct RecompSuitChainVertex { uint32_t node, part, vertex; float point[3]; } RecompSuitChainVertex;
@@ -60,6 +65,10 @@ void recomp_suit_chain_carry(RecompSuitChain *c, const RecompSuitChainShape *sha
 /* One tick; `bones` gives each collider's bone world matrix. */
 void recomp_suit_chain_step(RecompSuitChain *c, const RecompSuitChainShape *shape, const float bone[16],
     const float (*bones)[16], float floor_y);
+
+/* One tick of a rope, starting it when it has not; `share` is recomp_suit_chain_carry()'s. */
+void recomp_suit_rope_step(RecompSuitChain *c, const RecompSuitChainShape *shape, const RecompSuitRope *rope,
+    const float bone[16], const float (*bones)[16], float floor_y, float share);
 
 /* The node frames in the bone's frame (DOAXBV 0x00057CB0): frame[i] is
    node i's (rows: across, back along the chain, roll axis, the node's tip). */

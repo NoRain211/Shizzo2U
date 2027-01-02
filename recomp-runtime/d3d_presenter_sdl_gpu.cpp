@@ -22,9 +22,11 @@
 #include "d3d_presenter_capture.h"
 #include "d3d_motion.h"
 #include "d3d_sdl_gpu_state.h"
+#include "d3d_shader_cache.h"
 #include "d3d_shader_compiler.h"
 #include "d3d_texture_model.h"
 #include "d3d_vblank.h"
+#include "d3d_window_events.h"
 #include "input_keyboard_win32.h"
 #include "overlay_hud.h"
 #include "overlay_imgui_panel.h"
@@ -392,6 +394,8 @@ struct ReplayDraw {
     uint64_t geometry_serial = 0u;  // the replay serial its packet geometry offsets belong to
     const void *vertices = nullptr, *indices = nullptr;  // the packet bytes staged there
     uint32_t vertex_offset = 0u, index_offset = 0u;
+    uint64_t next_serial = 0u;     // the replay serial next_same_state belongs to
+    bool next_same_state = false;  // the fixed-function draw after it was in its state
 };
 
 /* The previous replayed fixed-function draw: its state, what it resolved and
@@ -401,6 +405,7 @@ struct ReplayDraw {
    lives, so within one serial equal pointers name equal bytes. */
 struct LastDraw {
     bool valid = false;  // draw holds a draw's state
+    uint32_t index = UINT32_MAX;  // the previous draw's record in replay_draws, if it has one
     bool per_pixel_lighting = false;
     RecompD3dPresenterDrawCommand draw{};
     ResolvedDraw resolved;
@@ -421,12 +426,13 @@ struct LastDraw {
 enum PerfCount : unsigned {
     kReplayHits, kGeometryHits, kGeometryOverflows, kConsecutiveHits, kConstantsHits, kReplayCounts,
     kResolves = kReplayCounts, kDraws, kScaledBiasDraws, kScaledBiasIndices, kSegments, kQueuedDraws,
-    kGeometryBytes, kInterpolatedVertices, kAoDraws, kVertexPushes, kFragmentPushes, kSamplerBinds, kPerfCounts
+    kGeometryBytes, kInterpolatedVertices, kAoDraws, kVertexPushes, kFragmentPushes, kSamplerBinds, kReleases,
+    kPipelines, kSlowPipelines, kPerfCounts
 };
 // CPU time per stage, under RECOMP_PERF_COUNTER (PerfTimer).
 enum PerfStage : unsigned {
     kCpuNs, kGpuWaitNs, kSleepNs, kPresentSubmitNs, kSubmitHitNs, kSubmitMissNs, kCopyNs, kMainPassNs,
-    kAoReplayNs, kPostNs, kCommandSubmitNs, kFlushNs, kPerfStages
+    kAoReplayNs, kPostNs, kCommandSubmitNs, kFlushNs, kReleaseNs, kPipelineNs, kPerfStages
 };
 
 struct PresenterPerf {
@@ -498,6 +504,7 @@ struct RecompD3dPresenter {
     bool close_requested = false;
     // Display mode shown (d3d_display_mode_sdl.h), F11's fullscreen kind, request applied.
     unsigned display_mode = 0u, preferred_fullscreen = 1u, display_mode_applied = 0u;
+    RecompCursorIdle cursor;
     // The last two presents' GPU work, oldest first. Swap waits for the newer one, so one frame is in flight.
     SDL_GPUFence *present_fences[2] = {};
     bool vrr_requested = false;
@@ -584,6 +591,11 @@ struct RecompD3dPresenter {
     std::unordered_set<ShaderKey, ShaderKeyHash, ShaderKeyEqual> shaders_in_flight;
     std::unordered_map<ShaderKey, ShaderPair, ShaderKeyHash, ShaderKeyEqual> shaders;
     std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline *, PipelineKeyHash, PipelineKeyEqual> pipelines;
+    /* Pipelines the precompile thread built from an earlier run's records, until a
+       draw takes one (precompilePipelines, takeWarmPipeline), and the one it is
+       building; both under shader_lock. */
+    std::unordered_map<PipelineKey, SDL_GPUGraphicsPipeline *, PipelineKeyHash, PipelineKeyEqual> warm_pipelines;
+    const PipelineKey *warming_pipeline = nullptr;
     // Owner-thread 1-entry-per-slot fast caches (precompileDrawShaders bypasses last_shader_*).
     bool last_shader_valid[5]{};
     ShaderKey last_shader_key[5]{};
@@ -595,6 +607,9 @@ struct RecompD3dPresenter {
     std::atomic<bool> precompile_stop{false};
 
     std::vector<TextureEntry> textures = std::vector<TextureEntry>(kTextureSlots);
+    /* Each slot's guest address, for d3d_backend_release_memory: textures[] spans
+       megabytes, this 16 KB. A slot emptied elsewhere keeps its old address. */
+    std::vector<uint32_t> texture_addresses = std::vector<uint32_t>(kTextureSlots);
     std::unordered_multimap<uint32_t, uint32_t> texture_index;
     std::unordered_map<uint64_t, MaterialMaps> materials;
     RecompD3dFingerprintMemo fingerprint_memo;
@@ -1602,7 +1617,7 @@ SDL_GPUTexture *lookupTexture(RecompD3dPresenter *presenter, const RecompD3dText
         presenter->next_texture_slot = (slot + 1u) % kTextureSlots;
         if (presenter->texture_count < kTextureSlots) ++presenter->texture_count;
         entry.used = true;
-        entry.data = desc.data;
+        entry.data = presenter->texture_addresses[slot] = desc.data;
         entry.format_byte = desc.format_byte;
         entry.width = desc.width;
         entry.height = desc.height;
@@ -2177,11 +2192,13 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     if (draw.primitive_type == 2u && (draw.index_count < 2u || draw.index_count % 2u != 0u))
         return RECOMP_D3D_PRESENTER_UNSUPPORTED_COMMAND;
     BoundTarget bound;
-    ResolvedDraw resolved;
+    ResolvedDraw local;
+    const ResolvedDraw *taken = nullptr;
     bool hit = false;
     const RecompD3dPresenterError resolve_error =
-        takeResolvedDraw(presenter, lookup, draw, layout, bound, resolved, hit);
+        takeResolvedDraw(presenter, lookup, draw, layout, bound, local, taken, hit);
     if (resolve_error != RECOMP_D3D_PRESENTER_OK) return resolve_error;
+    const ResolvedDraw &resolved = *taken;
     if (hit) timer.setStage(kSubmitHitNs);
     recompD3dCountDrawTexture(draw_texture_tally, draw, resolved.has_texture);
 
@@ -2420,8 +2437,14 @@ void pumpEvents(RecompD3dPresenter *presenter)
         } else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
             (event.window.windowID == 0u || event.window.windowID == SDL_GetWindowID(presenter->window))) {
             presenter->close_requested = true;
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+            presenter->cursor.moved(static_cast<int>(event.motion.x), static_cast<int>(event.motion.y), SDL_GetTicks());
         }
     }
+    // SDL hides it over the window's picture only.
+    const bool hide = presenter->cursor.hidden(presenter->display_mode != 0u,
+        (SDL_GetWindowFlags(presenter->window) & SDL_WINDOW_INPUT_FOCUS) != 0, SDL_GetTicks());
+    if (hide == SDL_CursorVisible()) (void)(hide ? SDL_HideCursor() : SDL_ShowCursor());
 }
 
 /* Downloads a whole single-sample BGRA texture into a BMP and waits for it. */
@@ -2488,7 +2511,7 @@ void saveScreenshot(RecompD3dPresenter *presenter, SDL_GPUTexture *frame)
         }
         SDL_ReleaseGPUTransferBuffer(presenter->device, download);
     }
-    if (!saved) std::fprintf(stderr, "recomp screenshot: %s\n", SDL_GetError());
+    if (!saved) recomp_screenshot_failed(SDL_GetError());
 }
 
 const char *frameDumpPath(RecompD3dPresenter *presenter, uint32_t present_count, char (&burst)[1024])
@@ -2988,8 +3011,10 @@ void releasePresenter(RecompD3dPresenter *presenter)
         if (entry.render != nullptr) SDL_ReleaseGPUTexture(presenter->device, entry.render);
     }
     for (DepthTargetEntry &entry : presenter->depth_targets) SDL_ReleaseGPUTexture(presenter->device, entry.texture);
-    for (auto &entry : presenter->pipelines) {
-        if (entry.second != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, entry.second);
+    for (const auto *pipelines : {&presenter->pipelines, &presenter->warm_pipelines}) {
+        for (const auto &entry : *pipelines) {
+            if (entry.second != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, entry.second);
+        }
     }
     std::fill(std::begin(presenter->last_pipeline_valid), std::end(presenter->last_pipeline_valid), false);
     for (auto &entry : presenter->shaders) {
@@ -3566,9 +3591,11 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         SDL_GetGPUDeviceDriver(created->device), main_width, main_height, created->msaa_count,
         fit.width, fit.height);
     try {
-        created->precompile = std::thread(precompileDrawShaders, created,
-            created->scale != 1.0f && !created->native_depth_bias, created->msaa_count,
-            (created->ao || created->motion.vectors) && created->msaa_count > 1u);
+        created->precompile = std::thread([created, scale = created->scale, msaa = created->msaa_count,
+                depth_copy = (created->ao || created->motion.vectors) && created->msaa_count > 1u] {
+            precompileDrawShaders(created, scale != 1.0f && !created->native_depth_bias, msaa, depth_copy);
+            precompilePipelines(created, scale, msaa);
+        });
     } catch (const std::system_error &) {
         // Shaders then compile on first use.
     }
@@ -3652,13 +3679,15 @@ RecompD3dPresenterError d3d_backend_release_memory(
 {
     const RecompD3dPresenterError owner = checkOwner(presenter);
     if (owner != RECOMP_D3D_PRESENTER_OK) return owner;
+    PerfTimer timer(presenter->perf, kReleaseNs, kFlushNs);
+    ++presenter->perf.counts[kReleases];
     if (base >= RECOMP_XBOX_CACHED_ALIAS && base - RECOMP_XBOX_CACHED_ALIAS < RECOMP_XBOX_RAM_SIZE) {
         base -= RECOMP_XBOX_CACHED_ALIAS;
     }
     const uint64_t end = static_cast<uint64_t>(base) + size;
     if (size == 0u || end > 0x100000000ull) return RECOMP_D3D_PRESENTER_INVALID_ARGUMENT;
     const auto released = [base, end](uint32_t data) { return data >= base && data < end; };
-    bool any_rt = false, any_dt = false, any_tex = false;
+    bool any_rt = false, any_dt = false;
     if (targets) {
         for (const RenderTargetEntry &entry : presenter->render_targets) {
             if (released(entry.desc.data)) { any_rt = true; break; }
@@ -3667,12 +3696,12 @@ RecompD3dPresenterError d3d_backend_release_memory(
             if (released(entry.desc.data)) { any_dt = true; break; }
         }
     }
-    for (uint32_t i = 0u; i < presenter->texture_count; ++i) {
-        const TextureEntry &entry = presenter->textures[i];
-        if (entry.used && released(entry.data)) { any_tex = true; break; }
-    }
+    // No early exit, so the compiler vectorizes it.
+    const uint32_t *const addresses = presenter->texture_addresses.data();
+    uint32_t any_tex = 0u;
+    for (uint32_t i = 0u, count = presenter->texture_count; i < count; ++i) any_tex |= addresses[i] - base < size;
     presenter->fingerprint_memo.clear();
-    if (!any_rt && !any_dt && !any_tex) return RECOMP_D3D_PRESENTER_OK;
+    if (!any_rt && !any_dt && any_tex == 0u) return RECOMP_D3D_PRESENTER_OK;
     // Queued draws may still bind what is released here.
     flushAllSegments(presenter);
     const auto colors = presenter->render_targets.size();
@@ -3694,9 +3723,11 @@ RecompD3dPresenterError d3d_backend_release_memory(
         entry = presenter->depth_targets.back();
         presenter->depth_targets.pop_back();
     }
-    for (uint32_t i = 0u; i < presenter->texture_count; ++i) {
+    for (uint32_t i = 0u; any_tex != 0u && i < presenter->texture_count; ++i) {
+        if (!released(addresses[i])) continue;
         TextureEntry &entry = presenter->textures[i];
-        if (entry.used && released(entry.data)) {
+        presenter->texture_addresses[i] = 0u;
+        if (entry.used) {
             unindexTexture(presenter, i);
             retireTexture(presenter, entry.texture);
             entry.used = false;
@@ -3812,7 +3843,8 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
     submitCommands(presenter);
 }
 
-void d3d_backend_replay_draw(RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry)
+void d3d_backend_replay_draw(
+    RecompD3dPresenter *presenter, uint64_t serial, uint32_t index, bool packet_geometry, bool)
 {
     if (checkOwner(presenter) != RECOMP_D3D_PRESENTER_OK) return;
     if (serial != presenter->replay_serial) {

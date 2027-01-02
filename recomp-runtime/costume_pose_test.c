@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(cond) do { if (!(cond)) { \
@@ -250,7 +251,7 @@ static int test_clavicle_alignment_ignores_captured_tilt(void)
 
     RecompCostumeFighterPose pose;
     memset(&pose, 0, sizeof pose);
-    recomp_costume_pose_fighter(&pose, &asset, game, 1u, false, true, NULL, NULL);
+    recomp_costume_pose_fighter(&pose, &asset, game, 1u, false, true, NULL, NULL, NULL);
 
     /* Check non-clavicle relative[23<-2] rotation (20 deg around X) still applies. */
     CHECK(fabsf(skinned_ab[2] - (-0.10f * sinf(20.0f * deg))) < 1e-4f);
@@ -286,7 +287,7 @@ static int test_clavicle_alignment_ignores_captured_tilt(void)
     memcpy(prev_l, skinned_l, sizeof prev_l);
     make_euler_matrix(0.0f, 24.0f * deg, -2.0f * deg, clav_t, asset.relative[1]);
     make_euler_matrix(0.0f, -19.0f * deg, 14.0f * deg, clav_t, asset.relative[2]);
-    recomp_costume_pose_fighter(&pose, &asset, game, 2u, false, true, NULL, NULL);
+    recomp_costume_pose_fighter(&pose, &asset, game, 2u, false, true, NULL, NULL, NULL);
     for (unsigned c = 0; c < 3u; ++c) {
         CHECK(approx_eq(skinned_r[c], prev_r[c]));
         CHECK(approx_eq(skinned_l[c], prev_l[c]));
@@ -338,7 +339,7 @@ static int test_chest_fabric_swings_with_the_skin_under_it(void)
     RecompCostumeFighterPose pose;
     memset(&pose, 0, sizeof pose);
     for (uint32_t present = 1u; present <= 2u; ++present) {
-        recomp_costume_pose_fighter(&pose, &asset, game, present, false, true, NULL, NULL);
+        recomp_costume_pose_fighter(&pose, &asset, game, present, false, true, NULL, NULL, NULL);
         CHECK(approx_eq(cloth_mask[0], 0.8f));
         CHECK(approx_eq(cloth_mask[1], 0.5f)); /* matched once, not again each frame */
         CHECK(approx_eq(cloth_mask[2], 0.2f));
@@ -348,11 +349,519 @@ static int test_chest_fabric_swings_with_the_skin_under_it(void)
     return 0;
 }
 
-int main(void)
+/* Live DOA2U hand morph transfer reproduces multi-finger gestures (e.g.
+   Ayane's two-finger ninjutsu sign), keeps unmorphed wrist-seam vertices
+   locked, gates distant glove pads on padded costumes like Hitomi COS. 1,
+   and falls back cleanly to fist/flat when no correspondence exists. */
+static int test_live_hand_morph_transfer(void)
 {
+    /* Six left-hand (bone 11, -X) vertices: v0 wrist seam, v1..v5 five fingertips. */
+    const float hand_verts[6][8] = {
+        {-0.015f,  0.000f,  0.000f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f}, /* wrist seam */
+        {-0.102f, -0.016f,  0.047f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f}, /* thumb */
+        {-0.158f, -0.002f,  0.023f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f}, /* index */
+        {-0.166f, -0.015f,  0.002f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f}, /* middle */
+        {-0.149f, -0.028f, -0.013f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f}, /* ring */
+        {-0.122f, -0.022f, -0.038f,  0.0f, 1.0f, 0.0f,  0.0f, 0.0f}, /* pinky */
+    };
+    /* DOAXBV fist/flat deltas: zero on wrist seam v0, non-zero on v1..v5. */
+    const float fist_d[6 * 3] = {
+        0.0f, 0.0f, 0.0f,
+        0.020f, -0.020f, -0.010f,
+        0.067f, -0.021f, -0.005f,
+        0.079f, -0.014f,  0.000f,
+        0.067f,  0.000f,  0.005f,
+        0.049f,  0.020f,  0.010f,
+    };
+    const float flat_d[6 * 3] = {
+        0.0f, 0.0f, 0.0f,
+        -0.003f, 0.023f,  0.000f,
+        -0.004f, 0.018f,  0.000f,
+        -0.008f, 0.031f,  0.000f,
+        -0.017f, 0.043f,  0.000f,
+        -0.014f, 0.032f,  0.000f,
+    };
+    uint16_t idx[3] = {0u, 1u, 2u};
+    float skinned0[6 * 8] = {0}, skinned1[4 * 8] = {0};
+
+    /* Two parts sharing the same vertex prefix (as DOAXBV hand material slices do). */
+    RecompCostumePart parts[2];
+    memset(parts, 0, sizeof parts);
+    for (unsigned i = 0u; i < 2u; ++i) {
+        parts[i].stride = 32u;
+        parts[i].fvf = 0x112u;
+        parts[i].primitive = 5u;
+        parts[i].index_count = 3u;
+        parts[i].indices = idx;
+        parts[i].world_count = 1u;
+        parts[i].bones[0] = 11u;
+        parts[i].hand_bone = 11u;
+        set_identity(parts[i].offsets[0]);
+        parts[i].vertices = (uint8_t *)hand_verts;
+        parts[i].fist = (float *)fist_d;
+        parts[i].flat = (float *)flat_d;
+    }
+    parts[0].vertex_count = 6u;
+    parts[0].skinned = skinned0;
+    parts[1].vertex_count = 4u;
+    parts[1].skinned = skinned1;
+
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.serial = 7u;
+    asset.part_count = 2u;
+    asset.parts = parts;
+
+    float game[RECOMP_COSTUME_DOAX_BONES][16];
+    for (unsigned b = 0u; b < RECOMP_COSTUME_DOAX_BONES; ++b) set_identity(game[b]);
+
+    RecompCostumeFighterPose pose;
+    memset(&pose, 0, sizeof pose);
+
+    /* 1. Exact 1-to-1 Ayane two-finger ninjutsu pose: index & middle extend
+          straight together, ring & pinky curl, thumb tucks, wrist stays locked
+          even when the fallback flat weight is 1.0. */
+    const float exact_rest[6 * 3] = {
+        -0.015f,  0.000f,  0.000f,
+        -0.102f, -0.016f,  0.047f,
+        -0.158f, -0.002f,  0.023f,
+        -0.166f, -0.015f,  0.002f,
+        -0.149f, -0.028f, -0.013f,
+        -0.122f, -0.022f, -0.038f,
+    };
+    const float ninjutsu_delta[6 * 3] = {
+         0.010f,  0.010f,  0.010f, /* wrist seam delta must be ignored */
+         0.021f,  0.007f, -0.018f, /* thumb tucked */
+        -0.004f,  0.017f, -0.004f, /* index extended */
+        -0.009f,  0.029f,  0.003f, /* middle extended */
+         0.047f,  0.011f, -0.001f, /* ring curled */
+         0.037f,  0.003f,  0.017f, /* pinky curled */
+    };
+    RecompCostumeHandMorph morph[2];
+    memset(morph, 0, sizeof morph);
+    morph[1].count = 6u;
+    morph[1].source_key = 101ull;
+    morph[1].rest = exact_rest;
+    morph[1].delta = ninjutsu_delta;
+    const float zero_w[2] = {0.0f, 0.0f};
+    const float flat_w[2] = {0.0f, 1.0f};
+    recomp_costume_pose_fighter(&pose, &asset, game, 1u, true, false, zero_w, flat_w, morph);
+
+    /* Wrist seam stays at exact base position. */
+    CHECK(approx_eq(skinned0[0 * 8 + 0], -0.015f));
+    CHECK(approx_eq(skinned0[0 * 8 + 1],  0.000f));
+    /* Index & middle extended, ring & pinky curled (NOT flat!). */
+    CHECK(approx_eq(skinned0[2 * 8 + 0], -0.162f));
+    CHECK(approx_eq(skinned0[3 * 8 + 0], -0.175f));
+    CHECK(approx_eq(skinned0[4 * 8 + 0], -0.102f));
+    CHECK(approx_eq(skinned0[5 * 8 + 0], -0.085f));
+    /* Sibling prefix part reused the exact same binds. */
+    for (unsigned v = 0u; v < 4u; ++v)
+        for (unsigned c = 0u; c < 3u; ++c)
+            CHECK(approx_eq(skinned1[v * 8 + c], skinned0[v * 8 + c]));
+
+    /* 2. Gloved costume (~2 mm finger offset with two-neighbor K-NN blend on
+          index; >= 12 mm bulky pad offset on thumb gated cleanly to 0; 80%
+          strong coverage still passes the 75% usability gate). */
+    const float gloved_rest[6 * 3] = {
+        -0.102f,  0.002f,  0.047f, /* thumb: 18 mm away -> gated to 0 */
+        -0.158f,  0.000f,  0.023f, /* index neighbor A: 2 mm away */
+        -0.158f, -0.004f,  0.023f, /* index neighbor B: 2 mm away (equal weight) */
+        -0.166f, -0.013f,  0.002f, /* middle: 2 mm away -> full transfer */
+        -0.149f, -0.026f, -0.013f, /* ring: 2 mm away -> full transfer */
+        -0.122f, -0.020f, -0.038f, /* pinky: 2 mm away -> full transfer */
+    };
+    const float gloved_delta[6 * 3] = {
+         0.025f, -0.015f,  0.000f,
+         0.040f,  0.000f,  0.000f, /* blends with neighbor B -> 0.050 */
+         0.060f,  0.000f,  0.000f,
+         0.060f,  0.000f,  0.000f,
+         0.055f,  0.000f,  0.000f,
+         0.040f,  0.000f,  0.000f,
+    };
+    morph[1].count = 6u;
+    morph[1].source_key = 202ull;
+    morph[1].rest = gloved_rest;
+    morph[1].delta = gloved_delta;
+    recomp_costume_pose_fighter(&pose, &asset, game, 2u, true, false, zero_w, zero_w, morph);
+    CHECK(approx_eq(skinned0[1 * 8 + 0], -0.102f)); /* gated to 0 */
+    CHECK(approx_eq(skinned0[2 * 8 + 0], -0.108f)); /* -0.158 + avg(0.040, 0.060) */
+    CHECK(approx_eq(skinned0[4 * 8 + 0], -0.094f)); /* -0.149 + 0.055 */
+
+    /* 3. Partial-coverage imported hand (3/5 = 60% strong match on thumb/index/
+          middle, weak < 0.5 gated ring, unmatched pinky): duplicating the 3
+          matched vertices in sibling parts[1] must NOT double-count them to
+          6/8 (75%) and must fall back cleanly to fist/flat. */
+    const float partial_rest[5 * 3] = {
+        -0.102f, -0.016f,  0.047f, /* thumb: exact (duplicated in parts[1]) */
+        -0.158f, -0.002f,  0.023f, /* index: exact (duplicated in parts[1]) */
+        -0.166f, -0.015f,  0.002f, /* middle: exact (duplicated in parts[1]) */
+        -0.149f, -0.018f, -0.013f, /* ring: 10 mm away -> gate 0.25 (< 0.5) */
+        -0.300f,  0.000f,  0.000f, /* pinky: unmatched */
+    };
+    const float partial_delta[5 * 3] = {
+         0.010f, 0.0f, 0.0f,
+         0.010f, 0.0f, 0.0f,
+         0.010f, 0.0f, 0.0f,
+         0.010f, 0.0f, 0.0f,
+         0.010f, 0.0f, 0.0f,
+    };
+    const float fist_w[2] = {0.0f, 1.0f};
+    morph[1].count = 5u;
+    morph[1].source_key = 303ull;
+    morph[1].rest = partial_rest;
+    morph[1].delta = partial_delta;
+    recomp_costume_pose_fighter(&pose, &asset, game, 3u, true, false, fist_w, zero_w, morph);
+    CHECK(approx_eq(skinned0[2 * 8 + 0], -0.158f + 0.067f));
+    CHECK(approx_eq(skinned0[0 * 8 + 0], -0.015f));
+
+    /* 4. Collapsed DOA1U swap-mesh hand channel at exact 1/3 frequency (six
+          interleaved triples of (wrist, distinct A, distinct B) where the
+          first six distinct vertices match exact_rest 100%) is rejected and
+          falls back to fist/flat instead of collapsing fingers to the wrist. */
+    float doa1_rest[18 * 3];
+    float doa1_delta[18 * 3];
+    for (unsigned t = 0u; t < 6u; ++t) {
+        const unsigned w = t * 3u;
+        doa1_rest[w * 3u + 0u] = -0.02f;
+        doa1_rest[w * 3u + 1u] =  0.00f;
+        doa1_rest[w * 3u + 2u] =  0.00f;
+        doa1_delta[w * 3u + 0u] = 0.0f;
+        doa1_delta[w * 3u + 1u] = 0.0f;
+        doa1_delta[w * 3u + 2u] = 0.0f;
+        const unsigned a = w + 1u;
+        for (unsigned c = 0u; c < 3u; ++c) {
+            doa1_rest[a * 3u + c] = exact_rest[t * 3u + c];
+            doa1_delta[a * 3u + c] = (c == 0u ? -0.02f : 0.0f) - exact_rest[t * 3u + c];
+        }
+        const unsigned b = w + 2u;
+        doa1_rest[b * 3u + 0u] = -0.05f - 0.01f * (float)t;
+        doa1_rest[b * 3u + 1u] =  0.02f;
+        doa1_rest[b * 3u + 2u] = -0.01f;
+        doa1_delta[b * 3u + 0u] = 0.0f;
+        doa1_delta[b * 3u + 1u] = 0.0f;
+        doa1_delta[b * 3u + 2u] = 0.0f;
+    }
+    morph[1].count = 18u;
+    morph[1].source_key = 404ull;
+    morph[1].rest = doa1_rest;
+    morph[1].delta = doa1_delta;
+    recomp_costume_pose_fighter(&pose, &asset, game, 4u, true, false, fist_w, zero_w, morph);
+    CHECK(approx_eq(skinned0[2 * 8 + 0], -0.158f + 0.067f));
+    CHECK(approx_eq(skinned0[0 * 8 + 0], -0.015f));
+
+    recomp_costume_pose_free(&pose);
+    return 0;
+}
+
+static int test_accessory_follows_its_bone(void)
+{
+    const float vertex[8] = {0.1f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.25f, 0.5f};
+    float skinned[8];
+    RecompCostumePart part;
+    memset(&part, 0, sizeof part);
+    part.vertex_count = 1u;
+    part.vertices = (uint8_t *)vertex;
+    part.stride = 32u;
+    part.fvf = 0x112u;
+    part.world_count = 1u;
+    part.bones[0] = 10u;
+    /* Placed 0.2 up the bone; the bone is turned a quarter about z and moved. */
+    for (unsigned i = 0u; i < 4u; ++i) part.offsets[0][i * 5u] = 1.0f;
+    part.offsets[0][13] = 0.2f;
+    part.skinned = skinned;
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.part_count = 1u;
+    asset.parts = &part;
+    float bank[RECOMP_COSTUME_DOAX_BONES][16] = {{0}};
+    const float turned[16] = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1.0f, 2.0f, 3.0f, 1};
+    memcpy(bank[10], turned, sizeof turned);
+    recomp_costume_pose_accessory(&asset, bank);
+    const float want[8] = {0.8f, 2.1f, 3.0f, 0.0f, 1.0f, 0.0f, 0.25f, 0.5f};
+    for (unsigned i = 0u; i < 8u; ++i) CHECK(approx_eq(skinned[i], want[i]));
+
+    /* A heeled foot's ankle: this vertex is the parent bone's, 0.3 up it. */
+    float stream[8] = {0.0f, 0.3f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}, bent[8] = {0};
+    uint32_t words[] = {16u, 0u, RECOMP_SUIT_JOINT_END, RECOMP_SUIT_JOINT_END, 0u};
+    RecompSuitJoint joint = {.bone_a = 10u, .bone_b = 13u, .stream_count = 1u, .stream = stream,
+        .word_count = 5u, .words = words};
+    part.vertices = (uint8_t *)bent;
+    part.offsets[0][13] = 0.0f;
+    part.joint = &joint;
+    for (unsigned i = 0u; i < 4u; ++i) bank[13][i * 5u] = 1.0f;
+    bank[13][13] = 5.0f;
+    recomp_costume_pose_accessory(&asset, bank);
+    CHECK(approx_eq(skinned[0], 0.0f) && approx_eq(skinned[1], 5.3f) && approx_eq(skinned[2], 0.0f));
+    CHECK(approx_eq(skinned[4], 1.0f));
+    return 0;
+}
+
+static int test_heels_shorten_the_legs_and_hide_the_bare_feet(void)
+{
+    /* One vertex each on the hips, a bent leg's knee end, its ankle end and its foot. */
+    static const uint32_t bone[4] = {2u, 6u, 7u, 3u};
+    static const float r = 0.70710678f; /* the thigh's vertex is stored turned by 45 degrees */
+    static const float vertex[4][8] = {{0.0f, 0.1f, 0.0f}, {-0.4f * 0.70710678f, -0.4f * 0.70710678f, 0.0f,
+            0.6f * 0.70710678f, 0.6f * 0.70710678f, 0.8f},
+        {0.0f, -0.4f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+    float skinned[4][8];
+    RecompCostumePart parts[4];
+    memset(parts, 0, sizeof parts);
+    for (unsigned i = 0u; i < 4u; ++i) {
+        parts[i].stride = 32u;
+        parts[i].fvf = 0x112u;
+        parts[i].vertex_count = parts[i].index_count = 1u;
+        parts[i].vertices = (uint8_t *)vertex[i];
+        parts[i].skinned = skinned[i];
+        parts[i].world_count = 1u;
+        parts[i].bones[0] = bone[i];
+        for (unsigned k = 0u; k < 4u; ++k) parts[i].offsets[0][k * 5u] = 1.0f;
+    }
+    parts[1].offsets[0][0] = parts[1].offsets[0][1] = parts[1].offsets[0][5] = r;
+    parts[1].offsets[0][4] = -r;
+    CHECK(recomp_costume_part_is_foot(&parts[3]) && !recomp_costume_part_is_foot(&parts[2]));
+    parts[3].flags = 16u;
+    CHECK(!recomp_costume_part_is_foot(&parts[3])); /* a shoe */
+    parts[3].flags = 0u;
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.part_count = 4u;
+    asset.parts = parts;
+    float game[RECOMP_COSTUME_DOAX_BONES][16];
+    memset(game, 0, sizeof game);
+    for (unsigned b = 0u; b < RECOMP_COSTUME_DOAX_BONES; ++b)
+        for (unsigned k = 0u; k < 4u; ++k) game[b][k * 5u] = 1.0f;
+    const float bend = 0.4f, c = cosf(bend), s = sinf(bend);
+    for (unsigned side = 0u; side < 2u; ++side) {
+        float *thigh = game[side ? 12u : 6u], *shin = game[side ? 13u : 7u], *foot = game[side ? 9u : 3u];
+        const float forward[9] = {1, 0, 0, 0, c, -s, 0, s, c}, back[9] = {1, 0, 0, 0, c, s, 0, -s, c};
+        for (unsigned r = 0u; r < 3u; ++r) {
+            memcpy(thigh + r * 4u, forward + r * 3u, 12u);
+            memcpy(shin + r * 4u, back + r * 3u, 12u);
+        }
+        thigh[13] = 0.9f;
+        shin[13] = 0.9f - 0.4f * c;
+        shin[14] = 0.4f * s;
+        foot[13] = 0.9f - 0.8f * c;
+    }
+    RecompCostumeFighterPose pose;
+    memset(&pose, 0, sizeof pose);
+    const float zero[2] = {0.0f, 0.0f};
+    recomp_costume_pose_fighter(&pose, &asset, game, 1u, true, false, zero, zero, NULL);
+    CHECK(approx_eq(pose.bank[3][13], game[3][13]) && approx_eq(skinned[2][1], game[3][13]));
+    skinned[3][0] = 99.0f;
+    pose.heels = true;
+    recomp_costume_pose_fighter(&pose, &asset, game, 2u, true, false, zero, zero, NULL);
+    CHECK(skinned[3][0] == 99.0f); /* the shoes bring the feet */
+    CHECK(approx_eq(pose.bank[3][13], game[3][13] + 0.042f) && approx_eq(pose.bank[9][13], game[9][13] + 0.042f));
+    CHECK(approx_eq(pose.bank[6][13], 0.9f) && approx_eq(skinned[0][1], 0.1f)); /* hips stay */
+    for (unsigned k = 0u; k < 3u; ++k) { /* thigh, shin and foot still meet */
+        CHECK(approx_eq(skinned[1][k], pose.bank[7][12 + k]));
+        CHECK(approx_eq(skinned[2][k], pose.bank[3][12 + k]));
+    }
+    CHECK(approx_eq(skinned[1][2] / (0.9f - skinned[1][1]), tanf(bend))); /* as bent as before */
+    CHECK(approx_eq(pose.bank[3][5], 1.0f));
+    float across = 0.0f; /* the thigh's normal is still square to its surface */
+    for (unsigned k = 0u; k < 3u; ++k)
+        across += skinned[1][3 + k] * (0.8f * pose.bank[6][4 + k] - 0.6f * pose.bank[6][8 + k]);
+    CHECK(approx_eq(across, 0.0f));
+    recomp_costume_pose_free(&pose);
+    return 0;
+}
+
+/* A skirt put on over a raised thigh lies on top of it, not under it, and stops at the body's lowest point. */
+static int test_skirt_starts_over_raised_leg(void)
+{
+    enum { COLS = 12, ROWS = 4 };
+    float verts[COLS * ROWS][8] = {{0}}, skinned[COLS * ROWS * 8] = {0};
+    const float foot_vert[1][8] = {{0.0f, -0.12f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f}};
+    float skinned_foot[8] = {0};
+    uint16_t idx[3] = {0u, 1u, 2u}, idx1[3] = {0u, 0u, 0u};
+    RecompCostumePart parts[2];
+    memset(parts, 0, sizeof parts);
+    for (unsigned i = 0; i < 2u; ++i) {
+        parts[i].stride = 32u; parts[i].fvf = 0x112u; parts[i].primitive = 4u;
+        parts[i].index_count = 3u; parts[i].world_count = 1u; parts[i].bones[0] = 2u;
+        set_identity(parts[i].offsets[0]);
+    }
+    parts[0].vertex_count = COLS * ROWS; parts[0].flags = 16u;
+    parts[0].vertices = (uint8_t *)verts; parts[0].indices = idx; parts[0].skinned = skinned;
+    parts[1].vertex_count = 1u; parts[1].has_material = true; /* skin */
+    for (unsigned c = 0; c < 8u; ++c) parts[1].material[c] = 1.0f;
+    parts[1].vertices = (uint8_t *)foot_vert; parts[1].indices = idx1; parts[1].skinned = skinned_foot;
+
+    RecompSuitSkirtVertex ref[COLS * ROWS];
+    memset(ref, 0, sizeof ref);
+    RecompCostumeAssetSkirt skirt;
+    memset(&skirt, 0, sizeof skirt);
+    skirt.ref = ref;
+    skirt.ref_count = COLS * ROWS;
+    RecompSuitSkirtShape *k = &skirt.shape;
+    k->bone = 2u; k->cols = COLS; k->rows = ROWS;
+    k->gravity = 0.01f; k->inertia = 0.4f; k->damping = 0.6f; k->decay = 0.5f; k->bend = 0.1f; k->max_step = 0.05f;
+    for (unsigned r = 0; r < ROWS; ++r) k->spacing[r] = 0.08f;
+    for (unsigned c = 0; c < COLS; ++c) {
+        const float a = 6.2831853f * (float)c / (float)COLS;
+        k->root[c][0] = 0.13f * sinf(a); k->root[c][1] = 0.05f; k->root[c][2] = 0.13f * cosf(a);
+        k->rest[c][1] = -1.0f;
+        k->length[c] = 0.05f;
+        for (unsigned r = 0; r < ROWS; ++r) {
+            ref[c * ROWS + r] = (RecompSuitSkirtVertex){.point = c * ROWS + r, .part = 0u, .vertex = c * ROWS + r};
+            memcpy(verts[c * ROWS + r], k->root[c], 12u);
+            verts[c * ROWS + r][1] -= 0.05f * (float)(r + 1u);
+        }
+    }
+    k->collider_count = 1u;
+    k->collider[0] = (RecompSuitSkirtCollider){6u, 8u, {0.0f, 0.0f, 0.07f, 0.07f, -0.4f, 0.0f}};
+
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.parts = parts; asset.part_count = 2u;
+    asset.skirts = &skirt; asset.skirt_count = 1u;
+    asset.serial = 1u;
+
+    float game[RECOMP_COSTUME_DOAX_BONES][16];
+    for (unsigned b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) set_identity(game[b]);
+    static const float raised[16] = {1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1}; /* straight ahead */
+    memcpy(game[6], raised, sizeof raised);
+    const float relaxed[2] = {0.0f, 0.0f};
+    RecompCostumeFighterPose pose;
+    memset(&pose, 0, sizeof pose);
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 1u, false, false, relaxed, relaxed, NULL);
+    const float *front = skinned + (ROWS - 2u) * 8u, *back = skinned + (COLS / 2u * ROWS + ROWS - 1u) * 8u;
+    CHECK(front[1] > 0.04f && front[2] > 0.13f);
+    CHECK(back[1] < -0.09f && back[1] > -0.125f);
+    recomp_costume_pose_free(&pose);
+    free(asset.draped);
+    free(asset.body);
+    return 0;
+}
+
+/* What her body pushes through a skirt without colliders is covered again; a seam stays closed. */
+static int test_skirt_stays_outside_the_body(void)
+{
+    enum { COLS = 4, LINED = COLS + 1 }; /* the last vertex is the front's outer layer, 5 mm over its lining */
+    float verts[LINED][8] = {{0}}, skinned[LINED * 8] = {0}, skinned_hips[COLS * 8], skinned_seam[8];
+    /* At rest the hips are 5 mm inside the skirt, but one of its vertices is sewn to the top. */
+    const float hips[COLS][8] = {{0.0f, 0.0f, 0.125f, 0.0f, 0.0f, 1.0f}, {0.125f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f},
+        {0.0f, 0.0f, -0.125f, 0.0f, 0.0f, -1.0f}, {-0.125f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f}};
+    const float seam[8] = {-0.13f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f};
+    uint16_t idx[3] = {0u, 1u, 2u};
+    RecompCostumePart parts[3];
+    memset(parts, 0, sizeof parts);
+    for (unsigned i = 0; i < 3u; ++i) {
+        parts[i].stride = 32u; parts[i].fvf = 0x112u; parts[i].primitive = 4u; parts[i].flags = 16u;
+        parts[i].index_count = 3u; parts[i].indices = idx; parts[i].vertex_count = COLS;
+        parts[i].world_count = 1u; parts[i].bones[0] = i == 1u ? 6u : 2u;
+        set_identity(parts[i].offsets[0]);
+    }
+    parts[0].vertices = (uint8_t *)verts; parts[0].skinned = skinned; parts[0].vertex_count = LINED;
+    parts[1].vertices = (uint8_t *)hips; parts[1].skinned = skinned_hips;
+    parts[2].vertices = (uint8_t *)seam; parts[2].skinned = skinned_seam; parts[2].vertex_count = 1u;
+    uint16_t point[3] = {0u, 0u, 0u};
+    parts[2].indices = point;
+
+    RecompSuitSkirtVertex ref[LINED];
+    memset(ref, 0, sizeof ref);
+    RecompCostumeAssetSkirt skirt;
+    memset(&skirt, 0, sizeof skirt);
+    skirt.ref = ref; skirt.ref_count = LINED;
+    RecompSuitSkirtShape *k = &skirt.shape;
+    k->bone = 2u; k->cols = COLS; k->rows = 1u;
+    k->gravity = 0.01f; k->damping = 0.6f; k->max_step = 0.05f; k->spacing[0] = 1.0f;
+    for (unsigned c = 0; c < COLS; ++c) {
+        k->root[c][0] = 0.13f * hips[c][3]; k->root[c][1] = 0.05f; k->root[c][2] = 0.13f * hips[c][5];
+        k->rest[c][1] = -1.0f; k->length[c] = 0.05f;
+        ref[c].point = ref[c].vertex = c;
+        memcpy(verts[c], k->root[c], 12u);
+        verts[c][1] = 0.0f;
+    }
+    ref[COLS] = (RecompSuitSkirtVertex){.point = 0u, .vertex = COLS, .offset = {0.0f, 0.0f, 0.005f}};
+    verts[COLS][2] = 0.135f;
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.parts = parts; asset.part_count = 3u;
+    asset.skirts = &skirt; asset.skirt_count = 1u;
+    asset.serial = 1u;
+
+    float game[RECOMP_COSTUME_DOAX_BONES][16];
+    for (unsigned b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) set_identity(game[b]);
+    game[6][14] = 0.03f; /* the hips come 2.5 cm out of its front */
+    const float relaxed[2] = {0.0f, 0.0f};
+    RecompCostumeFighterPose pose;
+    memset(&pose, 0, sizeof pose);
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 1u, false, false, relaxed, relaxed, NULL);
+    CHECK(fabsf(skinned[2] - 0.160f) < 1e-3f); /* as far outside them as it was modelled */
+    CHECK(fabsf(skinned[COLS * 8u + 2u] - 0.165f) < 1e-3f);
+    CHECK(!parts[0].one_sided);
+    CHECK(fabsf(skinned[2u * 8u + 2u] + 0.13f) < 1e-3f);
+    CHECK(fabsf(skinned[3u * 8u] + 0.13f) < 1e-4f && fabsf(skinned[3u * 8u + 2u]) < 1e-4f);
+    recomp_costume_pose_free(&pose);
+    free(asset.draped);
+    free(asset.body);
+    return 0;
+}
+
+/* Two layers of a skirt that lie on each other face opposite ways and hide each other's backs. */
+static int test_lined_skirt_is_one_sided(void)
+{
+    const float outside[3][8] = {{0.0f, 0.0f, 0.1f, 0.0f, 0.0f, 1.0f}, {0.1f, 0.0f, 0.1f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.1f, 0.1f, 0.0f, 0.0f, 1.0f}};
+    const float lining[3][8] = {{0.0f, 0.0f, 0.1f, 0.0f, 0.0f, -1.0f}, {0.1f, 0.0f, 0.1f, 0.0f, 0.0f, -1.0f}, {0.0f, 0.1f, 0.1f, 0.0f, 0.0f, -1.0f}};
+    float skinned[3][24];
+    uint16_t idx[3] = {0u, 1u, 2u}, back[3] = {0u, 2u, 1u};
+    RecompCostumePart parts[3];
+    memset(parts, 0, sizeof parts);
+    for (unsigned i = 0; i < 3u; ++i) {
+        parts[i].stride = 32u; parts[i].fvf = 0x112u; parts[i].primitive = 5u; parts[i].flags = 16u;
+        parts[i].index_count = 3u; parts[i].indices = i == 1u ? back : idx; parts[i].vertex_count = 3u;
+        parts[i].world_count = 1u; parts[i].bones[0] = 2u;
+        parts[i].vertices = (uint8_t *)(i == 1u ? lining : outside);
+        parts[i].skinned = skinned[i];
+        set_identity(parts[i].offsets[0]);
+    }
+    /* The third layer hangs from a point of its own, with nothing behind it. */
+    RecompSuitSkirtVertex ref[9];
+    memset(ref, 0, sizeof ref);
+    for (uint32_t i = 0; i < 9u; ++i) {
+        ref[i].point = i < 6u ? i % 3u : i - 3u;
+        ref[i].part = i / 3u;
+        ref[i].vertex = i % 3u;
+    }
+    RecompCostumeAssetSkirt skirt;
+    memset(&skirt, 0, sizeof skirt);
+    skirt.ref = ref; skirt.ref_count = 9u;
+    skirt.shape.bone = 2u; skirt.shape.cols = 6u; skirt.shape.rows = 1u;
+    RecompCostumeAsset asset;
+    memset(&asset, 0, sizeof asset);
+    asset.parts = parts; asset.part_count = 3u;
+    asset.skirts = &skirt; asset.skirt_count = 1u;
+    asset.serial = 1u;
+    float game[RECOMP_COSTUME_DOAX_BONES][16];
+    for (unsigned b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) set_identity(game[b]);
+    const float relaxed[2] = {0.0f, 0.0f};
+    RecompCostumeFighterPose pose;
+    memset(&pose, 0, sizeof pose);
+    recomp_costume_pose_fighter(&pose, &asset, (const float (*)[16])game, 1u, false, false, relaxed, relaxed, NULL);
+    CHECK(parts[0].one_sided && parts[1].one_sided && !parts[2].one_sided);
+    recomp_costume_pose_free(&pose);
+    free(asset.draped);
+    free(asset.body);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "floor") == 0) return test_skirt_starts_over_raised_leg();
     if (test_hand_shift_primary_and_mirror() != 0) return 1;
     if (test_part_classification() != 0) return 1;
     if (test_clavicle_alignment_ignores_captured_tilt() != 0) return 1;
     if (test_chest_fabric_swings_with_the_skin_under_it() != 0) return 1;
+    if (test_live_hand_morph_transfer() != 0) return 1;
+    if (test_accessory_follows_its_bone() != 0) return 1;
+    if (test_heels_shorten_the_legs_and_hide_the_bare_feet() != 0) return 1;
+    if (test_skirt_starts_over_raised_leg() != 0) return 1;
+    if (test_skirt_stays_outside_the_body() != 0) return 1;
+    if (test_lined_skirt_is_one_sided() != 0) return 1;
     return 0;
 }

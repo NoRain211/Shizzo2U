@@ -19,6 +19,16 @@ import optional_discs
 from test_import_soundtrack import ctr_image
 
 
+def make_doax2_pack(girls=7, *, girl=0, first=0, count=1, ref=0):
+    """Minimal structurally valid DXP1 v4 pack accepted by _has_doax2_swimsuits()."""
+    head = struct.pack("<4s5I", b"DXP1", 4, girls, 1, 1, 1)
+    girl_recs = b"".join(struct.pack("<16s2f", f"g{i}".encode(), 0.0, 0.0) for i in range(girls))
+    suit_rec = struct.pack("<2I48s2I", girl, 1000, b"Suit", first, count)
+    refs = struct.pack("<I", ref)
+    places = struct.pack("<2I", 0, 4)
+    return head + girl_recs + suit_rec + refs + places + b"DXC1"
+
+
 def make_xdvdfs(path, files):
     """Build a minimal synthetic XDVDFS image containing {path: bytes}."""
     sector = disc_source.SECTOR
@@ -362,12 +372,77 @@ class PlanAndPromptTests(unittest.TestCase):
             self.assertTrue(optional_discs.mark_skipped_discs(self.root, {"doa3": Path("a")}))
             self.assertTrue(optional_discs.mark_skipped_discs(self.root, {"doa3": Path("a")}))
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")),
-                         {**saved, "doa4_skipped": True, "doad_skipped": True})
+                         {**saved, "doa4_skipped": True, "doax2_skipped": True, "doad_skipped": True})
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",)), {})
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",), include_skipped=True),
                          {"doa4": doa4.resolve()})
         optional_discs.remember_discs(self.root, {"doa4": doa4})
         self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doa4",)), {"doa4": doa4.resolve()})
+
+    def test_doax2_disc_imports_its_swimsuits_now_or_at_the_next_start(self):
+        disc = self.root / "xtreme2.iso"
+        make_xdvdfs(disc, {name: b"AFS\0" for name in ("chr.afs", "werone.afs", "wertwo.afs")})
+        self.assertEqual(optional_discs.probe_disc(disc), "doax2")
+        self.assertTrue(optional_discs.disc_imported(self.root, "doax2"))  # an install without the importer
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools/import_doax2_swimsuits.py").touch()
+        pack = self.root / "private/doax2-suits.pack"
+        pack.parent.mkdir(exist_ok=True)
+        accessories = self.root / optional_discs.DOAX2_ACCESSORY_PACK
+        accessories.write_bytes(make_doax2_pack())
+        pack.write_bytes(b"DXP1\x01\0\0\0")  # another layout
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+        pack.write_bytes(optional_discs.DOAX2_PACK_HEAD)  # truncated header-only file
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+        pack.write_bytes(make_doax2_pack(girls=5))  # older 5-girl pack
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+        pack.write_bytes(make_doax2_pack(girls=7)[:-1])  # truncated chunk blob
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+        for bad in (
+            make_doax2_pack(girl=7),   # girl index out of range
+            make_doax2_pack(count=0),  # empty ref span
+            make_doax2_pack(first=1),  # first + count > refs
+            make_doax2_pack(ref=1),    # chunk ref out of range
+        ):
+            pack.write_bytes(bad)
+            self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+
+        pack.write_bytes(make_doax2_pack())
+        self.assertTrue(optional_discs.disc_imported(self.root, "doax2"))
+        accessories.unlink()  # an import from before accessories
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+        accessories.write_bytes(make_doax2_pack()[:-1])
+        self.assertFalse(optional_discs.disc_imported(self.root, "doax2"))
+
+        def run(command):
+            self.assertEqual([Path(part).name for part in command[1:]],
+                             ["import_doax2_swimsuits.py", disc.name, "--out", pack.name])
+            pack.write_bytes(make_doax2_pack(girls=7))
+            accessories.write_bytes(make_doax2_pack(girls=7))
+            return 0
+
+        run = Mock(side_effect=run)
+        out = io.StringIO()
+        with patch("optional_discs.game_running", return_value=False):
+            self.assertEqual(optional_discs.import_costumes(self.root, disc, run=run, output=out), 0)
+            self.assertTrue(out.getvalue().endswith("costumes imported. Open Character Select to wear them.\n"))
+            self.assertTrue(optional_discs.disc_imported(self.root, "doax2"))
+            self.assertEqual(optional_discs.remembered_discs(self.root, needed=("doax2",)), {"doax2": disc.resolve()})
+            self.assertIn("Restart the game", optional_discs.queue_extras(self.root, disc))
+            with contextlib.redirect_stdout(io.StringIO()):
+                optional_discs.import_queued_extras(self.root, run)
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse((self.root / optional_discs.QUEUED_EXTRAS).exists())
+
+        # Extracted DOAX2 folders containing only chr.afs/werone.afs/wertwo.afs are discovered.
+        fresh_root = self.root / "discover_root"
+        extracted = fresh_root / "roms" / "doax2_dir"
+        extracted.mkdir(parents=True)
+        for name in ("chr.afs", "werone.afs", "wertwo.afs"):
+            (extracted / name).write_bytes(b"AFS\0")
+        found = optional_discs.discover_discs(fresh_root, reference_iso=extracted.parent / "disc2.iso",
+                                              needed=("doax2",))
+        self.assertEqual(found.get("doax2"), extracted.resolve())
 
     def test_christie_refresh_reads_a_skipped_doa4_disc_only_to_keep_her_throws(self):
         doa4 = self.root / "doa4.iso"
@@ -513,8 +588,16 @@ class ImportAndCliTests(unittest.TestCase):
             with patch.object(Path, "read_bytes", side_effect=PermissionError):
                 self.assertTrue(optional_discs._christie_current(self.root))
             current = hashlib.sha256(b"data").hexdigest()
+            command_list = christie_dir / "command_list.bin"
             for results in ("RESULTS", "RESULTS_DOA4"):
-                with patch.dict(getattr(import_christie, results), {"christie.bin": current}):
+                with patch.dict(getattr(import_christie, results), {"christie.bin": current}), \
+                        patch.dict(import_christie.RESULTS, {"command_list.bin": current}):
+                    # So is one with a missing or outdated command list, which online play compares too.
+                    command_list.unlink(missing_ok=True)
+                    self.assertIn("christie", optional_discs.missing_assets(self.root, "doa3"))
+                    command_list.write_bytes(b"old")
+                    self.assertIn("christie", optional_discs.missing_assets(self.root, "doa3"))
+                    command_list.write_bytes(b"data")
                     self.assertNotIn("christie", optional_discs.missing_assets(self.root, "doa3"))
 
             with patch("optional_discs.discover_discs", return_value={}):
@@ -675,6 +758,13 @@ class ImportAndCliTests(unittest.TestCase):
         )
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
+        # An import from before the hairstyles is offered again.
+        receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
+        current = receipt.read_text(encoding="utf-8")
+        receipt.write_text(json.dumps({**json.loads(current), "layout": 6}), encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        receipt.write_text(current, encoding="utf-8")
+
         # Installing Christie later marks DOA4 costumes missing until her DOA4 outfits are imported.
         (self.root / "private" / "christie").mkdir(parents=True, exist_ok=True)
         (self.root / "private" / "christie" / "cos00.cat").write_bytes(b"cat")
@@ -707,7 +797,7 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertFalse(optional_discs._has_christie_slope_throws(self.root))
         self.assertTrue(optional_discs._has_doa4_costumes(self.root))
 
-        # Older v1-v4 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4, tin03 object pruning in v5).
+        # Older v1-v5 receipts trigger a re-import (stock variants in v2, Tengu wind tag 0x10 in v3, Helena bow overrides in v4, tin03 object pruning in v5, the same files on every CPU in v6).
         receipt = self.root / "mods" / optional_discs.DOA4_COSTUMES_RECEIPT
         receipt.write_text(json.dumps({"christie": True}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
@@ -716,6 +806,8 @@ class ImportAndCliTests(unittest.TestCase):
         receipt.write_text(json.dumps({"christie": True, "layout": 3}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
         receipt.write_text(json.dumps({"christie": True, "layout": 4}) + "\n", encoding="utf-8")
+        self.assertFalse(optional_discs._has_doa4_costumes(self.root))
+        receipt.write_text(json.dumps({"christie": True, "layout": 5}) + "\n", encoding="utf-8")
         self.assertFalse(optional_discs._has_doa4_costumes(self.root))
 
         # Legacy install without receipt still re-imports when old rNN stock replacements are present.
@@ -1006,6 +1098,79 @@ class ImportAndCliTests(unittest.TestCase):
         self.assertFalse(optional_discs.doa3_costumes_failed(self.root, doa4.resolve()))
         optional_discs.queue_extras(self.root, doa3)
         self.assertFalse(optional_discs.doa3_costumes_failed(self.root, doa3.resolve()))
+
+    def test_extras_turned_off_leave_only_the_music(self):
+        doa3, doa4 = self.base / "doa3.iso", self.base / "doa4.iso"
+        make_doa3_iso(doa3)
+        make_doa4_iso(doa4)
+        (self.root / "tools").mkdir(parents=True, exist_ok=True)
+        for name in ("import_christie.py", "import_doa3_costumes.py", "import_doa4_costumes.py"):
+            (self.root / "tools" / name).write_text("# stub\n", encoding="utf-8")
+        (self.root / "private").mkdir(exist_ok=True)
+        settings = self.root / "private/launcher.json"
+
+        self.assertEqual(optional_discs.missing_assets(self.root, "doa3"), ["ost", "christie", "costumes"])
+        settings.write_text(json.dumps({"christie": False}), encoding="utf-8")
+        self.assertEqual(optional_discs.missing_assets(self.root, "doa3"), ["ost", "costumes"])
+        settings.write_text(json.dumps({"addedCostumes": False}), encoding="utf-8")
+        self.assertEqual(optional_discs.missing_assets(self.root, "doa3"), ["ost", "christie"])
+        with patch("optional_discs._doa3_supports_christie", return_value=True):
+            optional_discs.queue_extras(self.root, doa3)
+
+        settings.write_text(json.dumps({"addedCostumes": False, "christie": False}), encoding="utf-8")
+        self.assertEqual(optional_discs.missing_assets(self.root, "doa3"), ["ost"])
+        self.assertEqual(optional_discs.missing_assets(self.root, "doa4"), ["ost", "voices"])
+        run = Mock(return_value=0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            optional_discs.import_queued_extras(self.root, run)  # queued before both were turned off
+            self.assertEqual(optional_discs.import_costumes(self.root, doa3, run=run), 1)
+            run.assert_not_called()
+            optional_discs.import_optional_assets(self.root, {"doa3": doa3}, run=run)
+        self.assertEqual([Path(call.args[0][1]).name for call in run.call_args_list], ["import_soundtrack.py"])
+        with self.assertRaisesRegex(ValueError, "Turn on Added Costumes or Christie"):
+            optional_discs.queue_extras(self.root, doa4)
+
+    def test_christie_alone_needs_a_disc_that_has_her(self):
+        us, eu, doa4 = (self.base / name for name in ("us.iso", "eu.iso", "doa4.iso"))
+        make_doa3_iso(us)
+        make_doa3_iso(eu)
+        make_doa4_iso(doa4)
+        settings = self.root / "private/launcher.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"addedCostumes": False}), encoding="utf-8")
+        queued = self.root / optional_discs.QUEUED_EXTRAS
+        with patch("optional_discs._doa3_supports_christie", side_effect=lambda path: Path(path).name == "eu.iso"):
+            with self.assertRaisesRegex(ValueError, "Japanese or European"):
+                optional_discs.queue_extras(self.root, us)
+            self.assertFalse(queued.exists())
+            # Without her DOA3 disc, DOA4 adds nothing yet, but it stays queued.
+            self.assertIn("also need a Japanese or European DOA3 disc", optional_discs.queue_extras(self.root, doa4))
+            self.assertEqual(optional_discs.queue_extras(self.root, eu), "Restart the game to add Christie.")
+            before = queued.read_bytes()
+            with self.assertRaisesRegex(ValueError, "Japanese or European"):
+                optional_discs.queue_extras(self.root, us)
+            self.assertEqual(queued.read_bytes(), before)
+            self.assertIn("Restart the game to add DOA4 slope throws", optional_discs.queue_extras(self.root, doa4))
+            queued.unlink()
+            optional_discs.remember_discs(self.root, {"doa3": eu})
+            self.assertIn("Restart the game to add DOA4 slope throws", optional_discs.queue_extras(self.root, doa4))
+
+    def test_added_costumes_off_covers_files_inside_an_extracted_disc(self):
+        settings = self.root / "private/launcher.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"addedCostumes": False}), encoding="utf-8")
+        inside = self.base / "extracted" / "default.xbe"
+        inside.parent.mkdir()
+        inside.write_bytes(b"XBEH")
+        out, run = io.StringIO(), Mock(return_value=0)
+        for disc_id in ("doa3", "doa4"):
+            with self.subTest(disc_id), \
+                    patch("optional_discs.probe_disc", side_effect=lambda path: disc_id if Path(path) == inside.parent else None), \
+                    patch("optional_discs.retry_doa4_imports") as retry:
+                self.assertEqual(optional_discs.import_costumes(self.root, inside, run=run, output=out), 1)
+                retry.assert_not_called()
+        self.assertEqual(out.getvalue().splitlines(), [optional_discs.COSTUMES_OFF] * 2)
+        run.assert_not_called()
 
     def test_queued_extras_survive_what_stops_them(self):
         doa3, doa4 = self.base / "doa3.iso", self.base / "doa4.iso"
@@ -1342,6 +1507,21 @@ class ImportAndCliTests(unittest.TestCase):
         out = io.StringIO()
         self.assertEqual(optional_discs.import_costumes(self.root, doa5, run=Mock(return_value=1), output=out), 1)
         self.assertNotIn("DOA5 costumes imported.", out.getvalue())
+
+        # PlayStation discs go to their own importers, which check the disc themselves.
+        ps1_cue, ps2_iso = self.base / "doa1.cue", self.base / "doa2.iso"
+        ps1_cue.write_bytes(b"")
+        ps2_iso.write_bytes(bytes(16 * 2048) + b"\x01CD001\x01\0PLAYSTATION".ljust(2048, b" "))
+        for disc, script in ((ps1_cue, "import_doa1ps1_costumes.py"), (ps2_iso, "import_doa2_costumes.py")):
+            run = Mock(return_value=0)
+            self.assertEqual(optional_discs.import_costumes(self.root, disc, run=run, output=io.StringIO()), 1)
+            run.assert_not_called()  # not in this install
+            (self.root / "tools" / script).write_bytes(b"")
+            for code in (0, 1):
+                run, out = Mock(return_value=code), io.StringIO()
+                self.assertEqual(optional_discs.import_costumes(self.root, disc, run=run, output=out), code)
+                self.assertEqual(run.call_args.args[0][1:3], [str(self.root / "tools" / script), str(disc.resolve())])
+                self.assertEqual("costumes imported." in out.getvalue(), code == 0)
 
         # Unsupported discs and missing paths fail cleanly.
         out = io.StringIO()

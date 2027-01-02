@@ -5,6 +5,7 @@
 #include "d3d_texture_model.h"
 #include "kernel_abi.h"
 #include "frame_meter.h"
+#include "game_guest_structs.h"
 #include "runner_assets.h"
 
 #include <math.h>
@@ -42,23 +43,23 @@
    damage still landing, sprite 0x1001d (page 3 of group 1, red, its own image),
    at width damage * 259 / full life / 8, record + 0x10 also 2. */
 enum {
-    BATTLE_MODE = 0x0087cfa0u,
+    BATTLE_MODE = GUEST_BATTLE_GAME_MODE,
     HUD_Y = 0x008a2f4cu,
-    COUNTER_HITS = 0x008a212cu,
-    COUNTER_TIMER = 0x008a2138u,
-    COUNTER_STRIDE = 0x10u,
+    COUNTER_HITS = GUEST_FIELD_AT(GUEST_COMBO_COUNTERS, 0, GuestComboCounter, hits),
+    COUNTER_TIMER = GUEST_FIELD_AT(GUEST_COMBO_COUNTERS, 0, GuestComboCounter, timer),
+    COUNTER_STRIDE = sizeof(GuestComboCounter),
     COMBO_DAMAGE = 0x00df4a04u,
-    LIFE = 0x0087ae54u,              /* + 0x94 d: side d's life (16-bit) */
-    FIGHTER_DAMAGE = LIFE + 2u,      /* + 0x94 d: side d's pending/hit damage (16-bit) */
-    SIDE_STRIDE = 0x94u,
+    LIFE = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, life),
+    FIGHTER_DAMAGE = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, pending_damage),
+    SIDE_STRIDE = sizeof(GuestMatchSide),
     SINGLE_FRAMES = 64u,             /* as long as the counter shows after a hit */
-    MOTION_CLASS = 0x0087ae67u,      /* + 0x94 d: side d's motion class */
+    MOTION_CLASS = GUEST_FIELD_AT(GUEST_MATCH_SIDES, 0, GuestMatchSide, motion_class),
     MAX_LIFE = 0x0087d498u,
     CRITICAL = 0x00df38c0u,
     CRITICAL_ALLOWS = 0x00df3c70u,
     CRITICAL_TAKEN = 0x00df38d8u,
     SPRITE_FLIP = 0x008a09a0u,
-    PAUSE_MENU_OPEN = 0x0087ae02u, /* g_pause_menu_open */
+    PAUSE_MENU_OPEN = GUEST_PAUSE_MENU_OPEN,
     TEXTURE_PAGES = 0x0067ce78u,     /* per group: 8-byte entries, texture first */
 
     ATTACK_DAMAGE = 0x001159f0u,     /* adds an attack's damage to a side's pending damage */

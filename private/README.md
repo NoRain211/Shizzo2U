@@ -13,7 +13,8 @@ Use it for local-only inputs and generated artifacts such as:
 - `doaxbv-path.txt`, the path to your DOAXBV disc (an `.iso` or a folder with
   `datahdd.afs` and `datadvd.afs`) for the swimsuits
 - `doaxbv-suits.pack`, the swimsuit recipes unpacked from
-  `recipes/doaxbv-suits.pack.gz`
+  `recipes/doaxbv-suits.pack.gz`, and `doaxbv-accessories.pack`, the accessories'
+- `doax2-suits.pack`, the swimsuits converted from your DOAX2 disc
 - `suit-favorites.txt`, your favorite swimsuits per girl
 
 Do not commit those files.

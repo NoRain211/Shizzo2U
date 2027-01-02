@@ -39,6 +39,27 @@ constexpr uint64_t kRecompD3dTargetByteLimit = 64u * 1024u * 1024u;
    declines a draw past 65535, so 3640 lines (7280 indices) always fit. */
 constexpr uint32_t kRecompD3dMaxAaLineIndices = 7280u;
 
+/* Reads a Direct3D 11 query's count. A lost device can keep answering S_FALSE (1,
+   not ready) instead of an error, so a wait on it would never end; returns why it
+   was lost instead. */
+template <typename Context, typename Device, typename Query>
+auto recompD3dQueryData(Context *context, Device *device, Query *query, uint64_t *count)
+{
+    const auto result = context->GetData(query, count, sizeof *count, 0u);
+    if (result != 1) return result;
+    const auto removed = device->GetDeviceRemovedReason();
+    return removed < 0 ? removed : result;
+}
+
+// Waits for the count, or for the device to be lost.
+template <typename Context, typename Device, typename Query>
+auto recompD3dWaitQuery(Context *context, Device *device, Query *query, uint64_t *count)
+{
+    auto result = recompD3dQueryData(context, device, query, count);
+    while (result == 1) result = recompD3dQueryData(context, device, query, count);
+    return result;
+}
+
 // Default-initializes instead of zeroing; Debug builds rebind to proxy types.
 template <typename T>
 struct NoInitAllocator : std::allocator<T> {

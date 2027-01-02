@@ -2,17 +2,22 @@
 #include "live_costumes.h"
 
 #include "christie.h"
+#include "costume_accessory.h"
+#include "costume_inject.h"
+#include "costume_menu.h"
 #include "extra_costumes.h"
 #include "game_state.h"
 #include "host_time.h"
 #include "kernel_abi.h"
 #include "live_chat.h"
+#include "live_match_setup.h"
 #include "live_session.h"
 #include "live_transport.h"
 #include "live_tv.h"
 #include "netplay_wire.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* A list travels in parts that its reader asks for one at a time, so a lost
@@ -21,18 +26,27 @@
      part  [2][part][parts][revision u32][Christie's digest u64][units]
      held  [3][answer wanted][sender's revision u32][the revision it holds whole u32]
      blend [4][part][parts][revision u32][joint blending u32 of each costume in the list]
-   A spectator asks for the last, with BLENDS_ASK on the part, since a stand-in
+     suits [5][the DOAXBV swimsuit i16 each girl of the sender's wears, 0 or less for none]
+     setup [6]: live_match_setup.h's
+     worn  [7][the accessory i16 of each kind each girl of the sender's wears, 0 for none]
+   A spectator asks for blend, with BLENDS_ASK on the part, since a stand-in
    for an outfit both fighters have moves as theirs. A unit is 18 bytes. The
    sender's revision tells the other player that its copy of the sender's list
-   is from an earlier run. */
+   is from an earlier run. Swimsuits are only drawn, so they may differ between
+   players at any time: they go to the room on each change, and again every
+   second in case one was lost. */
 enum {
-    ASK = 1u, PART = 2u, HELD = 3u, BLENDS = 4u, ASK_BYTES = 6u, HELD_BYTES = 10u, PART_HEAD = 15u, UNIT_BYTES = 18u,
+    ASK = 1u, PART = 2u, HELD = 3u, BLENDS = 4u, SUITS = 5u, WORN = 7u, ASK_BYTES = 6u, HELD_BYTES = 10u, PART_HEAD = 15u, UNIT_BYTES = 18u,
     PIN_BYTES = 6u + UNIT_BYTES, /* the first ID, the picked one and its joint blending, before the unit */
     PART_UNITS = (RECOMP_LIVE_CONTENT_BYTES - PART_HEAD) / UNIT_BYTES,
     CHARACTERS = 25u, MAX_UNITS = CHARACTERS * RECOMP_EXTRA_COSTUME_SLOTS,
     MAX_PARTS = (MAX_UNITS + PART_UNITS - 1u) / PART_UNITS,
     BLENDS_ASK = 0x80u, BLENDS_HEAD = 7u, PART_BLENDS = (RECOMP_LIVE_CONTENT_BYTES - BLENDS_HEAD) / 4u,
     MAX_BLEND_PARTS = (RECOMP_COSTUME_IDS + PART_BLENDS - 1u) / PART_BLENDS,
+    WORN_IDS = RECOMP_COSTUME_GIRLS * RECOMP_ACCESSORY_KINDS, WORN_BYTES = 1u + 2u * WORN_IDS,
+    SUITS_BYTES = 1u + 2u * RECOMP_COSTUME_GIRLS, SUITS_AGAIN_MS = 1000u,
+    SUITS_STALE_MS = 10000u, /* a player who started again without suits says nothing */
+    SUITS_WEAR_MS = 250u, /* each new suit is read from the disc in the frame that draws it */
     PEERS = 8u, ASK_AGAIN_MS = 250u, SELECT_WAIT_MS = 5000u, STOP_AGAIN_MS = 500u,
     /* What a fight's end (0xd1280) calls until the room's next pair is set: whether players are
        still leaving, then the host's part of the change, or the wait for it. */
@@ -57,6 +71,10 @@ typedef struct Peer {
     uint16_t blends_got; /* as got and parts */
     uint8_t blend_parts;
     bool told;
+    int16_t suits[RECOMP_COSTUME_GIRLS];
+    uint64_t suits_ms;   /* when it last said so */
+    int16_t accessories[WORN_IDS];
+    uint64_t accessories_ms;
     RecompCostumeUnit units[MAX_UNITS];
     uint32_t blends[RECOMP_COSTUME_IDS];
 } Peer;
@@ -70,6 +88,10 @@ static uint32_t blocked[2];  /* the watched fighters whose fight needs files thi
 static const char *blocked_why[2];
 static uint32_t stopping;    /* the opponent of a match that must stop, until the game drops them */
 static uint64_t stop_sent_ms;
+static int16_t my_suits[RECOMP_COSTUME_GIRLS]; /* this player's swimsuits, whichever side they fight on */
+static int16_t my_accessories[WORN_IDS];
+static int suit_side;        /* theirs: 0 or 1, RECOMP_COSTUME_TEAMS as a spectator, -1 out of a fight's pair */
+static uint64_t suits_sent_ms, suits_worn_ms;
 
 static void put_unit(uint8_t out[UNIT_BYTES], const RecompCostumeUnit *unit)
 {
@@ -214,6 +236,10 @@ static void take_blends(Peer *peer, const uint8_t *data, size_t size)
 static void on_content(uint32_t ina, const uint8_t *data, size_t size)
 {
     if (!online) return;
+    if (size != 0u && data[0] == RECOMP_LIVE_SETUP_MESSAGE) {
+        recomp_live_match_setup_receive(ina, data, size);
+        return;
+    }
     Peer *peer = peer_of(ina);
     if (size == ASK_BYTES && data[0] == ASK) {
         if (peer != NULL && peer->parts != 0u && peer->revision != get32(data + 2u)) restart(peer);
@@ -230,6 +256,14 @@ static void on_content(uint32_t ina, const uint8_t *data, size_t size)
         take_part(peer, data, size);
     } else if (size >= BLENDS_HEAD && data[0] == BLENDS && peer != NULL) {
         take_blends(peer, data, size);
+    } else if (size == SUITS_BYTES && data[0] == SUITS && peer != NULL) {
+        for (unsigned g = 0u; g < RECOMP_COSTUME_GIRLS; ++g)
+            peer->suits[g] = (int16_t)(data[1u + 2u * g] | data[2u + 2u * g] << 8);
+        peer->suits_ms = netplay_now_ms();
+    } else if (size == WORN_BYTES && data[0] == WORN && peer != NULL) {
+        for (unsigned i = 0u; i < WORN_IDS; ++i)
+            peer->accessories[i] = (int16_t)(data[1u + 2u * i] | data[2u + 2u * i] << 8);
+        peer->accessories_ms = netplay_now_ms();
     }
 }
 
@@ -346,27 +380,46 @@ static void follow_fighters(void)
     memcpy(shown, now, sizeof shown);
 }
 
+/* The launchers' Added Costumes or Christie: Off (mod_loader.c, runner.cpp). */
+static bool turned_off(const char *name)
+{
+    const char *setting = getenv(name);
+    return setting != NULL && strcmp(setting, "0") == 0;
+}
+
 /* "DOA4 costumes and Christie": what the other player has and this one lacks.
    on_disc: some of it comes from a disc PC Settings imports (setup itself reads
-   DOA1U's from the DOA2U disc). */
-static bool list_missing(const Peer *peer, char *out, size_t size, bool *on_disc)
+   DOA1U's from the DOA2U disc, and the launcher imports DOA1's and Hardcore's).
+   differ: instead, the discs' costumes this player has as many of, so theirs were
+   converted differently. */
+static bool list_missing(const Peer *peer, bool differ, char *out, size_t size, bool *on_disc)
 {
-    static const char *const NAMES[] = {"custom costumes", "DOA1U costumes", "DOA3 costumes", "DOA4 costumes", "DOA5 costumes",
-        "Christie"};
-    enum { CUSTOM, DOA1U, DOA3, DOA4, DOA5, HER, KINDS };
+    static const char *const NAMES[] = {"custom costumes", "DOA1 costumes", "DOA1U costumes", "Hardcore costumes",
+        "DOA3 costumes", "DOA4 costumes", "DOA5 costumes", "Christie"};
+    enum { CUSTOM, DOA1, DOA1U, HARDCORE, DOA3, DOA4, DOA5, HER, KINDS };
+    static const uint8_t KIND_OF[] = {[RECOMP_COSTUME_SOURCE_DOA1] = DOA1, [RECOMP_COSTUME_SOURCE_DOA1U] = DOA1U,
+        [RECOMP_COSTUME_SOURCE_DOA2HC] = HARDCORE, [RECOMP_COSTUME_SOURCE_DOA3] = DOA3,
+        [RECOMP_COSTUME_SOURCE_DOA4] = DOA4, [RECOMP_COSTUME_SOURCE_DOA5] = DOA5};
     bool lacks[KINDS] = {false};
+    int more[KINDS] = {0}; /* of a kind, theirs less this player's */
     const RecompCostumeUnit *mine;
     const unsigned count = recomp_extra_costumes_units(&mine);
     for (unsigned i = 0u; i < peer->count; ++i) {
         const RecompCostumeUnit *unit = &peer->units[i];
+        if (unit->group == RECOMP_COSTUME_HAIR) continue; /* how many fit depends on each player's other mods */
+        const unsigned kind = unit->source < sizeof KIND_OF ? KIND_OF[unit->source] : CUSTOM;
+        ++more[kind];
         unsigned at = 0u;
         while (at < count && (mine[at].hash != unit->hash || mine[at].character != unit->character)) ++at;
-        if (at == count)
-            lacks[unit->source == RECOMP_COSTUME_SOURCE_DOA1U ? DOA1U : unit->source == RECOMP_COSTUME_SOURCE_DOA3 ? DOA3 :
-                unit->source == RECOMP_COSTUME_SOURCE_DOA4 ? DOA4 :
-                unit->source == RECOMP_COSTUME_SOURCE_DOA5 ? DOA5 : CUSTOM] = true;
+        if (at == count) lacks[kind] = true;
     }
+    for (unsigned i = 0u; i < count; ++i)
+        if (mine[i].group != RECOMP_COSTUME_HAIR) --more[mine[i].source < sizeof KIND_OF ? KIND_OF[mine[i].source] : CUSTOM];
     lacks[HER] = peer->christie != 0u && my_christie == 0u;
+    for (unsigned k = 0u; k < KINDS; ++k) lacks[k] &= ((k == DOA3 || k == DOA4) && more[k] <= 0) == differ;
+    /* Nobody is told to add what they turned off. */
+    for (unsigned k = DOA1; k <= DOA4; ++k) lacks[k] &= !turned_off("RECOMP_ADDED_COSTUMES");
+    lacks[HER] &= !turned_off("RECOMP_CHRISTIE");
     unsigned left = 0u, said = 0u;
     for (unsigned k = 0u; k < KINDS; ++k) left += lacks[k];
     *on_disc = lacks[DOA3] || lacks[DOA4] || lacks[HER];
@@ -391,9 +444,14 @@ static bool tell(const Peer *peer)
             : "Another player's Christie differs from yours, so nobody can pick her in your matches. Import her again on both PCs.",
             now))
         return false;
-    if (!list_missing(peer, missing, sizeof missing, &on_disc)) return true;
+    if (list_missing(peer, true, missing, sizeof missing, &on_disc)) {
+        snprintf(text, sizeof text, "Another player's %s differ from yours, so some show as stock outfits or can't be picked. "
+            "Update the game and import the disc again on both PCs.", missing);
+        if (!recomp_live_chat_notice(text, now)) return false;
+    }
+    if (!list_missing(peer, false, missing, sizeof missing, &on_disc)) return true;
     snprintf(text, sizeof text, "Another player has %s you don't.%s", missing, on_disc
-        ? " Add yours in PC Settings, Gameplay, Costumes & Christie." : " You see stock outfits instead.");
+        ? " Add yours from PC Settings, Gameplay." : " You see stock outfits instead.");
     return recomp_live_chat_notice(text, now);
 }
 
@@ -405,6 +463,93 @@ static void end_unseen_fight(void)
     if (!recomp_game_live_host_awaits_fight()) return;
     kernel_call_guest(PLAYERS_LEAVING, NULL, 0u);
     if (recomp_runtime.registers.eax == 0u) kernel_call_guest(NEXT_PAIR, NULL, 0u);
+}
+
+static void forget_suits(void)
+{
+    if (suit_side == -1) return;
+    suit_side = -1;
+    recomp_costume_menu_set_editable(-1);
+    recomp_costume_menu_reset_selection();
+    recomp_accessory_reset();
+}
+
+static void wear_accessories(unsigned team, const int16_t ids[WORN_IDS])
+{
+    for (unsigned i = 0u; i < WORN_IDS; ++i)
+        recomp_accessory_wear(team, (int)(i / RECOMP_ACCESSORY_KINDS), (int)(i % RECOMP_ACCESSORY_KINDS), ids[i]);
+}
+
+/* Each fighter wears what their own player picked, on every screen in the room. */
+static void follow_suits(const uint32_t *present, unsigned count, bool in_session, uint64_t now_ms)
+{
+    uint32_t fighter[RECOMP_COSTUME_TEAMS];
+    if (!recomp_costume_inject_enabled()) return;
+    if (!in_session) {
+        forget_suits();
+        return;
+    }
+    if (recomp_game_live_sides(fighter)) {
+        const uint32_t me = recomp_live_transport_local();
+        const int side = fighter[0] == me ? 0 : fighter[1] == me ? 1 : RECOMP_COSTUME_TEAMS;
+        if (side != suit_side) {
+            suit_side = side;
+            suits_worn_ms = 0u;
+            recomp_costume_menu_set_editable(side);
+            if (side < RECOMP_COSTUME_TEAMS) {
+                recomp_costume_menu_wear_suits((unsigned)side, my_suits);
+                wear_accessories((unsigned)side, my_accessories);
+            }
+        }
+        const bool wear = suits_worn_ms == 0u || now_ms - suits_worn_ms >= SUITS_WEAR_MS;
+        if (wear) suits_worn_ms = now_ms;
+        for (unsigned s = 0u; s < RECOMP_COSTUME_TEAMS; ++s) {
+            int16_t suits[RECOMP_COSTUME_GIRLS];
+            if ((int)s == side) {
+                recomp_costume_menu_get_suits(s, suits);
+                if (memcmp(suits, my_suits, sizeof suits) != 0) suits_sent_ms = 0u;
+                memcpy(my_suits, suits, sizeof my_suits);
+                for (unsigned i = 0u; i < WORN_IDS; ++i) {
+                    const int16_t id = recomp_accessory_worn(s, (int)(i / RECOMP_ACCESSORY_KINDS), (int)(i % RECOMP_ACCESSORY_KINDS));
+                    if (my_accessories[i] != id) suits_sent_ms = 0u;
+                    my_accessories[i] = id;
+                }
+                continue;
+            }
+            if (!wear) continue;
+            const Peer *peer = peer_of(fighter[s]);
+            const bool said = peer != NULL && now_ms < peer->suits_ms + SUITS_STALE_MS;
+            for (unsigned g = 0u; g < RECOMP_COSTUME_GIRLS; ++g)
+                suits[g] = said && peer->suits[g] > 0 ? peer->suits[g] : -1;
+            recomp_costume_menu_wear_suits(s, suits);
+            static const int16_t none[WORN_IDS];
+            wear_accessories(s, peer != NULL && now_ms < peer->accessories_ms + SUITS_STALE_MS ? peer->accessories : none);
+        }
+    }
+    if (suits_sent_ms != 0u && now_ms - suits_sent_ms < SUITS_AGAIN_MS) return;
+    suits_sent_ms = now_ms;
+    uint8_t message[SUITS_BYTES] = {SUITS};
+    for (unsigned g = 0u; g < RECOMP_COSTUME_GIRLS; ++g) {
+        message[1u + 2u * g] = (uint8_t)my_suits[g];
+        message[2u + 2u * g] = (uint8_t)((uint16_t)my_suits[g] >> 8);
+    }
+    uint8_t worn[WORN_BYTES] = {WORN};
+    for (unsigned i = 0u; i < WORN_IDS; ++i) {
+        worn[1u + 2u * i] = (uint8_t)my_accessories[i];
+        worn[2u + 2u * i] = (uint8_t)((uint16_t)my_accessories[i] >> 8);
+    }
+    for (unsigned k = 0u; k < count; ++k) {
+        if (!recomp_game_live_member(present[k])) continue;
+        (void)recomp_live_transport_content_send(present[k], message, sizeof message);
+        /* Its own message, which a runner from before accessories ignores. */
+        if (recomp_accessory_enabled()) (void)recomp_live_transport_content_send(present[k], worn, sizeof worn);
+    }
+}
+
+static void no_suits(void)
+{
+    for (unsigned g = 0u; g < RECOMP_COSTUME_GIRLS; ++g) my_suits[g] = RECOMP_COSTUME_UNSET;
+    memset(my_accessories, 0, sizeof my_accessories);
 }
 
 void recomp_live_costumes_tick(uint64_t now_ms)
@@ -440,6 +585,7 @@ void recomp_live_costumes_tick(uint64_t now_ms)
         if (watching && peer->ina == pair[0] && !blended(peer)) ask(peer, now_ms);
         if (!peer->told) peer->told = tell(peer);
     }
+    follow_suits(present, count, screen.session_players != 0u, now_ms);
     if (stopping != 0u) {
         if (screen.match_role <= LOBBY_ROLE) stopping = 0u; /* the match is over some other way */
         else stop_match(now_ms);
@@ -563,6 +709,9 @@ void recomp_live_costumes_install(void)
     memset(shown, 0, sizeof shown);
     memset(blocked, 0, sizeof blocked);
     stopping = 0u;
+    suit_side = -1;
+    suits_sent_ms = 0u;
+    no_suits();
     online = matched = false;
     my_christie = recomp_christie_digest();
     my_revision = 2166136261u;
@@ -581,5 +730,8 @@ void recomp_live_costumes_install(void)
 void recomp_live_costumes_set_online(bool on)
 {
     online = on;
-    if (!on) restore();
+    if (on) return;
+    restore();
+    forget_suits();
+    no_suits();
 }

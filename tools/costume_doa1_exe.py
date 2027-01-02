@@ -97,6 +97,7 @@ class Chain:
     stiffness: int = 0
     gravity: float = 0.0
     bias: object = None
+    spring: object = None  # PlayStation only: (rest angle around X, around Z, share of the way back per frame)
 
 
 @dataclass

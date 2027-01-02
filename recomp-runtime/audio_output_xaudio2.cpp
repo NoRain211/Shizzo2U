@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 namespace {
 
@@ -24,7 +25,7 @@ constexpr uint32_t kVoiceCount = RECOMP_AUDIO_OUTPUT_SLOTS;
    SubmitSourceBuffer fails with XAUDIO2_E_INVALID_CALL, which disables the
    output, where a full ring only drops the piece. */
 constexpr uint32_t kQueueSize = 64;
-constexpr float kMaxQueueMs = 250.0f;
+constexpr float kMaxQueueMs = RECOMP_AUDIO_OUTPUT_MAX_QUEUE_MS;
 constexpr uint32_t kMaxBufferBytes = 160000;
 /* Silence queued ahead of a new or starved voice, so producer jitter (15.6 ms
    clock steps, thread wakeups) is absorbed instead of heard as gaps. */
@@ -34,6 +35,8 @@ constexpr uint32_t kPrerollMs = 50;
    with it. A wall-clock producer would drain or flood the queue, so each voice
    trims its pitch (inaudibly, at most this much) to hold the cushion. */
 constexpr float kRateTrim = 0.01f;
+/* Opening a device can take milliseconds on the game thread. */
+constexpr ULONGLONG kRetryMs = 2000;
 
 struct PcmBuffer {
     uint8_t *data;
@@ -87,13 +90,32 @@ VoiceRouting routing[kVoiceCount];
 bool reported_nonzero[kVoiceCount];
 bool routing_reported[kVoiceCount];
 bool attempted, com_initialized, callback_registered, summary_printed;
-std::atomic<bool> engine_open{false}, muted{false};
+/* usable: a device is open, or lost and retried. Misuse of XAudio2 and shutdown end it. */
+std::atomic<bool> engine_open{false}, muted{false}, usable{false};
+bool opening, outage_reported;
+ULONGLONG next_retry_ms;
+double master_gain;
+RecompAudioReverb last_reverb;
+bool has_last_reverb;
 /* Initialized COM; only this thread may release it. */
 std::atomic<DWORD> owner_thread{0};
 unsigned long long submitted_buffers, submitted_bytes, nonzero_buffers;
 unsigned long long dropped_buffers, underruns;
 unsigned long long reverb_updates, routing_updates;
 unsigned engine_glitches;
+
+/* DestroyVoice waits for the audio thread, for milliseconds at times, so a
+   reaper thread calls it with neither output_mutex nor the DirectSound lock
+   held. reap_mutex guards the list and is never held across an XAudio2 call. */
+struct RetiredVoice {
+    OutputVoice voice;
+    RetiredVoice *next;
+};
+SRWLOCK reap_mutex = SRWLOCK_INIT;
+CONDITION_VARIABLE reap_wake = CONDITION_VARIABLE_INIT;
+RetiredVoice *retired_voices;
+bool reaper_stopping;
+HANDLE reaper; /* under output_mutex */
 
 void destroyVoice(OutputVoice &voice)
 {
@@ -103,21 +125,74 @@ void destroyVoice(OutputVoice &voice)
     voice = {};
 }
 
+DWORD WINAPI reapVoices(LPVOID)
+{
+    for (;;) {
+        AcquireSRWLockExclusive(&reap_mutex);
+        while (!retired_voices && !reaper_stopping)
+            SleepConditionVariableSRW(&reap_wake, &reap_mutex, INFINITE, 0);
+        RetiredVoice *list = retired_voices;
+        retired_voices = nullptr;
+        ReleaseSRWLockExclusive(&reap_mutex);
+        if (!list) return 0; /* stopping, and the list is drained */
+        while (list) {
+            RetiredVoice *next = list->next;
+            destroyVoice(list->voice);
+            delete list;
+            list = next;
+        }
+    }
+}
+
+/* Silences the voice now and leaves its destruction to the reaper. */
+void retireVoice(OutputVoice &voice)
+{
+    if (!voice.source) return;
+    RetiredVoice *retired = reaper ? new (std::nothrow) RetiredVoice{voice, nullptr} : nullptr;
+    if (!retired) {
+        destroyVoice(voice);
+        return;
+    }
+    voice.source->Stop(0);
+    voice = {};
+    {
+        ScopedSrwLock lock(reap_mutex);
+        retired->next = retired_voices;
+        retired_voices = retired;
+    }
+    WakeConditionVariable(&reap_wake);
+}
+
+/* Retired voices still send to the reverb and master voices, so this runs
+   before either is destroyed. */
+void joinReaper()
+{
+    if (!reaper) return;
+    {
+        ScopedSrwLock lock(reap_mutex);
+        reaper_stopping = true;
+    }
+    WakeConditionVariable(&reap_wake);
+    WaitForSingleObject(reaper, INFINITE);
+    CloseHandle(reaper);
+    reaper = nullptr;
+    reaper_stopping = false;
+}
+
 void releaseOutput()
 {
     engine_open.store(false, std::memory_order_release);
+    joinReaper();
     for (auto &voice : voices) destroyVoice(voice);
     if (reverb_voice) reverb_voice->DestroyVoice();
     reverb_voice = nullptr;
-    std::memset(static_cast<void *>(routing), 0, sizeof routing);
-    std::memset(routing_reported, 0, sizeof routing_reported);
     if (master) master->DestroyVoice();
     recomp_audio_capture_save();
     master = nullptr;
     if (engine) {
         XAUDIO2_PERFORMANCE_DATA performance{};
         engine->GetPerformanceData(&performance);
-        engine_glitches = performance.GlitchesSinceEngineStarted;
+        engine_glitches += performance.GlitchesSinceEngineStarted;
         if (callback_registered) engine->UnregisterForCallbacks(&callback);
         engine->Release();
     }
@@ -125,10 +200,17 @@ void releaseOutput()
     callback_registered = false;
     if (com_initialized) CoUninitialize();
     com_initialized = false;
+    critical_error.store(S_OK, std::memory_order_relaxed);
 }
 
+/* A failed call loses the device until a retry opens it again; an error that
+   means a bad call or no memory, on a healthy device, ends the output. */
 void disableOutput(const char *operation, HRESULT error)
 {
+    const bool fatal = !opening &&
+        !FAILED(critical_error.load(std::memory_order_relaxed)) &&
+        (error == XAUDIO2_E_INVALID_CALL || error == E_INVALIDARG || error == E_OUTOFMEMORY);
+    if (fatal) usable.store(false, std::memory_order_relaxed);
     if (!recomp_audio_output_on_owner_thread()) {
         /* CoUninitialize is thread-affine: stop output here and let the owner
            thread's next call release it. */
@@ -136,10 +218,14 @@ void disableOutput(const char *operation, HRESULT error)
         critical_error.compare_exchange_strong(none, error);
         return;
     }
-    std::fprintf(stderr,
-        "[audio-output] disabled operation=%s error=0x%08lx\n",
-        operation, static_cast<unsigned long>(error));
+    if (fatal || !outage_reported) {
+        std::fprintf(stderr, "[audio-output] %s operation=%s error=0x%08lx\n",
+            fatal ? "disabled" : "device lost, retrying", operation,
+            static_cast<unsigned long>(error));
+    }
+    outage_reported = true;
     releaseOutput();
+    next_retry_ms = GetTickCount64() + kRetryMs;
 }
 
 void checkCriticalError()
@@ -246,25 +332,59 @@ bool enabledLocked()
         !FAILED(critical_error.load(std::memory_order_relaxed));
 }
 
-void initializeLocked()
+bool applyReverb(const RecompAudioReverb &p)
 {
-    checkCriticalError();
-    if (attempted) return;
-    attempted = true;
-    muted.store(false, std::memory_order_relaxed);
-    owner_thread = GetCurrentThreadId();
-    /* Resolve and cache the speaker count once even if init returns early on
-       mute, invalid gain, or device failure, so voice routing never rescans
-       the environment every frame. */
-    const uint32_t speakers = recomp_audio_output_speakers();
-    master_speakers.store(speakers, std::memory_order_relaxed);
-    double gain = 1.0;
-    const int parsed = recomp_audio_parse_gain(std::getenv("RECOMP_AUDIO_GAIN"), &gain);
-    if (parsed < 0) return;
-    if (parsed == 0) {
-        muted.store(true, std::memory_order_relaxed);
-        return;
+    if (!reverb_voice) {
+        IUnknown *reverb = nullptr;
+        HRESULT error = XAudio2CreateReverb(&reverb);
+        if (FAILED(error)) {
+            disableOutput("XAudio2CreateReverb", error);
+            return false;
+        }
+        IUnknown *canceller = recomp_audio_xtalk_xapo_create();
+        if (!canceller) {
+            reverb->Release();
+            disableOutput("XtalkXapoCreate", E_OUTOFMEMORY);
+            return false;
+        }
+        /* The canceller runs on the wet return, after the reverb, at unity. */
+        XAUDIO2_EFFECT_DESCRIPTOR descriptors[2] = {{reverb, TRUE, 2}, {canceller, TRUE, 2}};
+        XAUDIO2_EFFECT_CHAIN chain{2, descriptors};
+        error = engine->CreateSubmixVoice(&reverb_voice, 2, 48000, 0, 0, nullptr, &chain);
+        reverb->Release();
+        canceller->Release();
+        if (FAILED(error)) {
+            disableOutput("CreateSubmixVoice", error);
+            return false;
+        }
+        if (recomp_audio_output_speakers() == 6) {
+            /* The reverb return is stereo and belongs at front left/right. */
+            const float wet_to_master[2 * 6] = {1.0f, 0.0f, 0.0f, 1.0f,
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            error = reverb_voice->SetOutputMatrix(master, 2, 6, wet_to_master);
+            if (FAILED(error)) {
+                disableOutput("ReverbSetOutputMatrix", error);
+                return false;
+            }
+        }
     }
+    XAUDIO2FX_REVERB_I3DL2_PARAMETERS i3dl2{100.0f, p.room, p.room_hf,
+        p.room_rolloff, p.decay_time, p.decay_hf_ratio, p.reflections,
+        p.reflections_delay, p.reverb, p.reverb_delay, p.diffusion,
+        p.density, p.hf_reference};
+    XAUDIO2FX_REVERB_PARAMETERS native{};
+    /* shortcut: native conversion ignores rolloff; add distance behavior with 3D buffers. */
+    ReverbConvertI3DL2ToNative(&i3dl2, &native, FALSE);
+    const HRESULT error = reverb_voice->SetEffectParameters(0, &native, sizeof native);
+    if (FAILED(error)) {
+        disableOutput("ReverbSetEffectParameters", error);
+        return false;
+    }
+    return true;
+}
+
+void tryOpenDevice()
+{
     HRESULT error = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     // The Vulkan renderer's SDL window already made this thread single-threaded; XAudio2 runs in either.
     if (FAILED(error) && error != RPC_E_CHANGED_MODE) {
@@ -285,20 +405,62 @@ void initializeLocked()
     callback_registered = true;
     /* XAudio2 2.9 derives the mastering channel mask from this count:
        6 selects KSAUDIO_SPEAKER_5POINT1 (FL, FR, C, LFE, BL, BR). */
-    error = engine->CreateMasteringVoice(&master, speakers, 48000);
+    error = engine->CreateMasteringVoice(&master, recomp_audio_output_speakers(), 48000);
     if (FAILED(error)) {
         disableOutput("CreateMasteringVoice", error);
         return;
     }
-    error = master->SetVolume(static_cast<float>(gain));
+    error = master->SetVolume(static_cast<float>(master_gain));
     if (FAILED(error)) {
         disableOutput("MasterSetVolume", error);
         return;
     }
+    if (has_last_reverb && !applyReverb(last_reverb)) return;
+    /* Without the thread, voices are destroyed on the calling thread. */
+    reaper = CreateThread(nullptr, 0, reapVoices, nullptr, 0, nullptr);
+    /* As the pump thread: preempted inside DestroyVoice, it could hold up a
+       caller that needs the same XAudio2 lock. */
+    if (reaper) SetThreadPriority(reaper, THREAD_PRIORITY_HIGHEST);
     engine_open.store(true, std::memory_order_release);
     recomp_audio_capture_attach(master);
     std::fprintf(stderr,
-        "[audio-output] initialized backend=xaudio2_9 master_gain=%.6f\n", gain);
+        "[audio-output] initialized backend=xaudio2_9 master_gain=%.6f\n", master_gain);
+    outage_reported = false;
+}
+
+void openDevice()
+{
+    opening = true;
+    tryOpenDevice();
+    opening = false;
+}
+
+void initializeLocked()
+{
+    checkCriticalError();
+    if (attempted) {
+        if (engine || !usable.load(std::memory_order_relaxed) ||
+            !recomp_audio_output_on_owner_thread() || GetTickCount64() < next_retry_ms) return;
+        openDevice();
+        return;
+    }
+    attempted = true;
+    muted.store(false, std::memory_order_relaxed);
+    owner_thread = GetCurrentThreadId();
+    /* Resolve and cache the speaker count once even if init returns early on
+       mute, invalid gain, or device failure, so voice routing never rescans
+       the environment every frame. */
+    master_speakers.store(recomp_audio_output_speakers(), std::memory_order_relaxed);
+    double gain = 1.0;
+    const int parsed = recomp_audio_parse_gain(std::getenv("RECOMP_AUDIO_GAIN"), &gain);
+    if (parsed < 0) return;
+    if (parsed == 0) {
+        muted.store(true, std::memory_order_relaxed);
+        return;
+    }
+    master_gain = gain;
+    usable.store(true, std::memory_order_relaxed);
+    openDevice();
 }
 
 } // namespace
@@ -327,7 +489,7 @@ extern "C" int recomp_audio_output_enabled(void)
 
 extern "C" int recomp_audio_output_ready(void)
 {
-    return (recomp_audio_output_enabled() || muted.load(std::memory_order_relaxed)) ? 1 : 0;
+    return (usable.load(std::memory_order_relaxed) || muted.load(std::memory_order_relaxed)) ? 1 : 0;
 }
 
 extern "C" void recomp_audio_output_initialize(void)
@@ -346,6 +508,11 @@ extern "C" void recomp_audio_output_shutdown(void)
     if (summary_printed) return;
     checkCriticalError();
     releaseOutput();
+    usable.store(false, std::memory_order_relaxed);
+    outage_reported = false;
+    has_last_reverb = false;
+    std::memset(static_cast<void *>(routing), 0, sizeof routing);
+    std::memset(routing_reported, 0, sizeof routing_reported);
     master_speakers.store(0u, std::memory_order_relaxed);
     muted.store(false, std::memory_order_relaxed);
     attempted = true;
@@ -364,7 +531,7 @@ extern "C" void recomp_audio_output_reset_voice(uint32_t slot)
     ScopedSrwLock lock(output_mutex);
     checkCriticalError();
     if (slot < kVoiceCount) {
-        destroyVoice(voices[slot]);
+        retireVoice(voices[slot]);
         routing[slot] = {};
         routing_reported[slot] = false;
         reported_nonzero[slot] = false;
@@ -379,53 +546,11 @@ extern "C" int recomp_audio_output_set_reverb(const RecompAudioReverb *parameter
     ScopedSrwLock lock(output_mutex);
     initializeLocked();
     if (muted) return 1;
-    if (!enabledLocked()) return 0;
-    if (!reverb_voice) {
-        IUnknown *reverb = nullptr;
-        HRESULT error = XAudio2CreateReverb(&reverb);
-        if (FAILED(error)) {
-            disableOutput("XAudio2CreateReverb", error);
-            return 0;
-        }
-        IUnknown *canceller = recomp_audio_xtalk_xapo_create();
-        if (!canceller) {
-            reverb->Release();
-            disableOutput("XtalkXapoCreate", E_OUTOFMEMORY);
-            return 0;
-        }
-        /* The canceller runs on the wet return, after the reverb, at unity. */
-        XAUDIO2_EFFECT_DESCRIPTOR descriptors[2] = {{reverb, TRUE, 2}, {canceller, TRUE, 2}};
-        XAUDIO2_EFFECT_CHAIN chain{2, descriptors};
-        error = engine->CreateSubmixVoice(&reverb_voice, 2, 48000, 0, 0, nullptr, &chain);
-        reverb->Release();
-        canceller->Release();
-        if (FAILED(error)) {
-            disableOutput("CreateSubmixVoice", error);
-            return 0;
-        }
-        if (recomp_audio_output_speakers() == 6) {
-            /* The reverb return is stereo and belongs at front left/right. */
-            const float wet_to_master[2 * 6] = {1.0f, 0.0f, 0.0f, 1.0f,
-                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-            error = reverb_voice->SetOutputMatrix(master, 2, 6, wet_to_master);
-            if (FAILED(error)) {
-                disableOutput("ReverbSetOutputMatrix", error);
-                return 0;
-            }
-        }
-    }
-    XAUDIO2FX_REVERB_I3DL2_PARAMETERS i3dl2{100.0f, p.room, p.room_hf,
-        p.room_rolloff, p.decay_time, p.decay_hf_ratio, p.reflections,
-        p.reflections_delay, p.reverb, p.reverb_delay, p.diffusion,
-        p.density, p.hf_reference};
-    XAUDIO2FX_REVERB_PARAMETERS native{};
-    /* shortcut: native conversion ignores rolloff; add distance behavior with 3D buffers. */
-    ReverbConvertI3DL2ToNative(&i3dl2, &native, FALSE);
-    const HRESULT error = reverb_voice->SetEffectParameters(0, &native, sizeof native);
-    if (FAILED(error)) {
-        disableOutput("ReverbSetEffectParameters", error);
-        return 0;
-    }
+    if (!usable.load(std::memory_order_relaxed)) return 0;
+    last_reverb = p;
+    has_last_reverb = true;
+    if (enabledLocked()) applyReverb(p);
+    if (!usable.load(std::memory_order_relaxed)) return 0;
     ++reverb_updates;
     return 1;
 }
@@ -451,7 +576,7 @@ extern "C" int recomp_audio_output_set_voice_routing(uint32_t slot, uint32_t cha
     }
     initializeLocked();
     if (muted.load(std::memory_order_relaxed)) return 1;
-    if (!enabledLocked() || (wet_send && !reverb_voice)) return 0;
+    if (!usable.load(std::memory_order_relaxed) || (wet_send && !has_last_reverb)) return 0;
     OutputVoice &voice = voices[slot];
     /* A suppressed replay can reuse this slot before its next audio arrives;
        keep the route and let the submit replace the old voice. */
@@ -461,7 +586,9 @@ extern "C" int recomp_audio_output_set_voice_routing(uint32_t slot, uint32_t cha
         return 1;
     }
     if (std::memcmp(&routing[slot], &route, sizeof route) == 0) return 1;
-    if (voice.source && !applyRouting(voice, route)) return 0;
+    /* A device lost here keeps the route for the voice's next device. */
+    if (voice.source && enabledLocked() && !applyRouting(voice, route) &&
+        !usable.load(std::memory_order_relaxed)) return 0;
     routing[slot] = route;
     ++routing_updates;
     if (wet_send && !routing_reported[slot]) {
@@ -508,7 +635,7 @@ extern "C" void recomp_audio_output_submit(
     }
     if (voice.source && (voice.sample_rate != sample_rate ||
         voice.channels != channels || voice.bits_per_sample != bits_per_sample)) {
-        destroyVoice(voice);
+        retireVoice(voice);
         reported_nonzero[slot] = false;
     }
     const uint32_t preroll_ms = recomp_audio_is_hit_voice_slot(slot) ? 0u : kPrerollMs;

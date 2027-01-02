@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "cpu_costume.h"
+#include "extra_costumes.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,8 @@ enum {
     SIDE_STRIDE = 0x94u,
     TAG_CHARACTERS = 0x0087ae0cu,
     TAG_COSTUMES = 0x0087d24cu,
+    STORY_PLAYER_CHAR = 0x008a3829u,
+    STORY_PLAYER_COS = 0x008a382au,
     OPPONENT_LIST = 0x008a3a08u,
     TEAM_LIST = 0x008a3a24u,
     STORY_COSTUMES = 0x008a393cu,
@@ -45,12 +48,15 @@ static uint8_t tag_match;     /* at 0x87d49d */
 static uint8_t side_setup[2u * SIDE_STRIDE]; /* at 0x87ae30 */
 static uint8_t tag_characters[2u * 7u];      /* at 0x87ae0c */
 static uint8_t tag_costumes[2u * 7u];        /* at 0x87d24c */
+static uint8_t story_player_char;            /* at 0x8a3829 */
+static uint8_t story_player_cos;             /* at 0x8a382a */
 static uint8_t opponents[7];                 /* at 0x8a3a08 */
 static uint8_t team[16];                     /* at 0x8a3a24 */
 static uint8_t story[8];                     /* at 0x8a393c, one spare byte */
 static uint8_t unlocked_groups;
 static uint32_t base_result;     /* what battle_get_fighter_costume returns */
 static uint32_t same_result;     /* what SAME_COSTUME returns */
+static bool same_compare_args;   /* when true, SAME_COSTUME compares (c1,cos1)==(c2,cos2) */
 static bool christie_tag_on;
 static uint8_t christie_tag_value;
 
@@ -65,6 +71,12 @@ static bool stock_table_on;
 static int stock_table_status[2];
 static uint8_t stock_table_ids[2];
 static uint8_t folded_group1_override;
+static uint8_t col0_ids[32];
+static unsigned col0_ids_count;
+static bool list_entries_on;
+static RecompCostumeEntry list_entries[128];
+static unsigned list_entries_count;
+static unsigned list_entries_calls;
 
 int recomp_extra_costume_stock_id(unsigned character, unsigned stock_group, unsigned col,
     uint8_t *id_out)
@@ -74,6 +86,18 @@ int recomp_extra_costume_stock_id(unsigned character, unsigned stock_group, unsi
     if (stock_table_status[stock_group] <= 0) return stock_table_status[stock_group];
     if (id_out != NULL) *id_out = stock_table_ids[stock_group];
     return 1;
+}
+
+unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
+    RecompCostumeEntry *out, unsigned cap)
+{
+    (void)character;
+    (void)side;
+    ++list_entries_calls;
+    if (!list_entries_on) return 0u;
+    const unsigned n = list_entries_count < cap ? list_entries_count : cap;
+    if (out != NULL && n > 0u) memcpy(out, list_entries, n * sizeof(RecompCostumeEntry));
+    return list_entries_count;
 }
 
 uint8_t *recomp_memory(uint32_t address, size_t width)
@@ -87,6 +111,8 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
         return &tag_characters[address - TAG_CHARACTERS];
     if (address >= TAG_COSTUMES && address + width <= TAG_COSTUMES + sizeof tag_costumes)
         return &tag_costumes[address - TAG_COSTUMES];
+    if (address == STORY_PLAYER_CHAR && width == 1u) return &story_player_char;
+    if (address == STORY_PLAYER_COS && width == 1u) return &story_player_cos;
     if (address >= OPPONENT_LIST && address + width <= OPPONENT_LIST + sizeof opponents)
         return &opponents[address - OPPONENT_LIST];
     if (address >= TEAM_LIST && address + width <= TEAM_LIST + sizeof team)
@@ -138,14 +164,20 @@ void recomp_dispatch_indirect_site(
     (void)line;
     if (guest_address == COSTUME_ID) {
         const uint32_t character = arg8(1u), group = arg8(2u);
-        if (folded_group1_override != 0u && group == 1u)
+        if (col0_ids_count != 0u)
+            recomp_runtime.registers.eax = group < col0_ids_count ? col0_ids[group] : 0u;
+        else if (folded_group1_override != 0u && group == 1u)
             recomp_runtime.registers.eax = folded_group1_override;
         else
             recomp_runtime.registers.eax = 0x40u + 0x20u * character + group;
     } else if (guest_address == UNLOCKED_GROUPS) {
         recomp_runtime.registers.eax = unlocked_groups;
     } else if (guest_address == SAME_COSTUME) {
-        recomp_runtime.registers.eax = same_result;
+        if (same_compare_args) {
+            recomp_runtime.registers.eax = (arg8(1u) == arg8(3u) && arg8(2u) == arg8(4u)) ? 1u : 0u;
+        } else {
+            recomp_runtime.registers.eax = same_result;
+        }
     } else {
         fprintf(stderr, "unexpected guest call %08x\n", guest_address);
         abort();
@@ -168,10 +200,17 @@ static void begin(void)
     unlocked_groups = 1u;
     base_result = 0u;
     same_result = 0u;
+    same_compare_args = false;
+    story_player_char = 0x0fu;
+    story_player_cos = 0x0fu;
     stock_table_on = false;
     stock_table_status[0] = stock_table_status[1] = -1;
     stock_table_ids[0] = stock_table_ids[1] = 0u;
     folded_group1_override = 0u;
+    col0_ids_count = 0u;
+    list_entries_on = false;
+    list_entries_count = 0u;
+    list_entries_calls = 0u;
     for (unsigned i = 0u; i < sizeof opponents / sizeof opponents[0]; ++i) opponents[i] = (uint8_t)(i + 1u);
     side_setup[1] = 0x0fu;
     side_setup[2] = 0x0fu;
@@ -394,6 +433,417 @@ int main(void)
     story[index] = kasumi_stock2;
     expect("Default leaves fight untouched", call_costume(kasumi, index) == kasumi_stock1);
     expect("Default leaves scene untouched", call_find(kasumi) == kasumi_stock2 && story[index] == kasumi_stock2);
+
+    /* Story cutscene overwrites SIDE_SETUP[0] with an opponent actor (e.g.
+       sc 0x53 puts Leifang in slot 0 while Tina is the story player). When
+       the opponent's random pick lands on a plain group (0/1), fighter_costume
+       called mid-cutscene (0xc92c0) must compare against STORY_PLAYER_CHAR/COS
+       instead of SIDE_SETUP[0] so it does not self-collide and diverge. */
+    begin();
+    same_compare_args = true;
+    unlocked_groups = 2u;
+    const uint8_t leifang = 0x0cu, leifang_plain = plain(leifang);
+    story_player_char = 0x01u; /* Tina */
+    story_player_cos = 0x00u;
+    side_setup[0] = 1u; /* P1 human */
+    opponents[1] = leifang;
+    story[1] = leifang_plain;
+    const uint32_t cutscene_pick = call_find(leifang);
+    /* Cutscene script puts Leifang in SIDE_SETUP[0] wearing cutscene_pick. */
+    side_setup[1] = leifang;
+    side_setup[2] = (uint8_t)cutscene_pick;
+    base_result = story[1];
+    expect("cutscene actor in SIDE_SETUP[0] does not self-collide",
+        call_costume(leifang, 1u) == cutscene_pick && story[1] == cutscene_pick);
+
+    /* Real collision against STORY_PLAYER_CHAR/COS is still avoided even when
+       SIDE_SETUP[0] holds a different cutscene actor. */
+    begin();
+    same_compare_args = true;
+    unlocked_groups = 2u;
+    story_player_char = leifang;
+    story_player_cos = leifang_plain;
+    side_setup[0] = 1u;
+    side_setup[1] = 0x06u; /* Gen Fu in slot 0 */
+    side_setup[2] = 0x00u;
+    opponents[1] = leifang;
+    story[1] = leifang_plain;
+    base_result = leifang_plain;
+    const uint32_t non_mirror = call_costume(leifang, 1u);
+    expect("Story player costume collision is avoided via STORY_PLAYER_CHAR/COS",
+        non_mirror == (uint32_t)(leifang_plain + 1u) && story[1] == non_mirror);
+
+    /* Tengu's scripted Story alt costume (group 1, paired with hardcoded
+       LIT(1) pre-scenes 0x6a/0x6c) stays intact in Story mode while group 0
+       (pre-scenes 0x69/0x6b) still randomizes consistently, and other modes
+       still randomize group 1. */
+    const uint8_t tengu = 0x11u, tengu_g0 = plain(tengu), tengu_g1 = (uint8_t)(tengu_g0 + 1u);
+    begin();
+    unlocked_groups = 1u;
+    story_player_char = 0x05u; /* Kasumi */
+    opponents[6] = tengu;
+    story[6] = tengu_g1;
+    base_result = tengu_g1;
+    expect("Tengu Story scripted group 1 stays in fight",
+        call_costume(tengu, 6u) == tengu_g1 && story[6] == tengu_g1);
+    expect("Tengu Story scripted group 1 stays in scene",
+        call_find(tengu) == tengu_g1 && story[6] == tengu_g1);
+    /* Group 0 in Story (0x69/0x6b) still randomizes and agrees across scene &
+       fight. The first opponent's low bit flips the hash's, so with two groups
+       exactly one of these runs changes his costume. */
+    unsigned tengu_changed = 0u;
+    for (uint8_t first = 0u; first < 2u; ++first) {
+        begin();
+        unlocked_groups = 2u;
+        story_player_char = 0x05u;
+        opponents[0] = first;
+        opponents[6] = tengu;
+        story[6] = tengu_g0;
+        const uint32_t tengu_scene = call_find(tengu);
+        base_result = story[6];
+        expect("Tengu Story group 0 agrees between scene and fight",
+            story[6] == tengu_scene && call_costume(tengu, 6u) == tengu_scene);
+        tengu_changed += tengu_scene != tengu_g0;
+    }
+    expect("Tengu Story group 0 still randomizes", tengu_changed == 1u);
+    /* Outside Story (e.g. Time Attack), Tengu group 1 is still plain and replaced. */
+    begin();
+    battle_mode = 4u;
+    unlocked_groups = 1u;
+    base_result = tengu_g1;
+    expect("Tengu group 1 still randomizes outside Story", call_costume(tengu, 6u) == tengu_g0);
+
+    /* Bass Story's scripted Tina group 1 (paired with LIT(1) ending sc 0x26)
+       stays intact in Bass's Story, while other Story runs still treat Tina
+       group 1 as plain. */
+    const uint8_t tina = 0x01u, tina_g0 = plain(tina), tina_g1 = (uint8_t)(tina_g0 + 1u);
+    begin();
+    unlocked_groups = 1u;
+    story_player_char = 0x09u; /* Bass */
+    opponents[5] = tina;
+    story[5] = tina_g1;
+    base_result = tina_g1;
+    expect("Bass Story keeps Tina's scripted group 1",
+        call_costume(tina, 5u) == tina_g1 && story[5] == tina_g1);
+    begin();
+    unlocked_groups = 1u;
+    story_player_char = 0x0cu; /* Leifang */
+    opponents[1] = tina;
+    story[1] = tina_g1;
+    base_result = tina_g1;
+    expect("non-Bass Story still randomizes Tina's plain group 1",
+        call_costume(tina, 1u) == tina_g0 && story[1] == tina_g0);
+
+    /* Folded stock recolors, stock-attached add-ons and multi-color standalone
+       extra rows must all be reachable under Random (not stuck on column 0). */
+    {
+        static const struct { uint8_t group, variant, id; } zack_entries[] = {
+            {0u, 0u, 0u},
+            {1u, 0u, 1u}, {1u, 1u, 5u}, {1u, 2u, 80u}, /* stock 1 + folded stock 5 + s05_0 */
+            {2u, 0u, 2u}, {2u, 1u, 6u},                /* stock 2 + folded stock 6 */
+            {3u, 0u, 3u}, {4u, 0u, 4u}, {5u, 0u, 7u},
+            {6u, 0u, 81u}, {6u, 1u, 82u},              /* standalone extra row, 2 colors */
+        };
+        static const uint8_t zack_col0[7] = {0u, 1u, 2u, 3u, 4u, 7u, 81u};
+        const unsigned zack_n = (unsigned)(sizeof zack_entries / sizeof zack_entries[0]);
+        unsigned seen = 0u, unexpected = 0u;
+        uint8_t run_for_folded5 = 0xffu, run_for_extra80 = 0xffu;
+        for (unsigned run = 0u; run < 256u; ++run) {
+            begin();
+            battle_mode = 4u;
+            unlocked_groups = 7u;
+            memcpy(col0_ids, zack_col0, sizeof zack_col0);
+            col0_ids_count = 7u;
+            stock_table_on = true;
+            stock_table_status[0] = stock_table_status[1] = 1;
+            stock_table_ids[0] = 0u;
+            stock_table_ids[1] = 1u;
+            list_entries_on = true;
+            list_entries_count = zack_n;
+            for (unsigned i = 0u; i < zack_n; ++i) {
+                list_entries[i] = (RecompCostumeEntry){
+                    .group = zack_entries[i].group,
+                    .variant = zack_entries[i].variant,
+                    .raw_id = zack_entries[i].id,
+                };
+            }
+            team[0] = (uint8_t)run;
+            opponents[2] = 0u;
+            base_result = 0u;
+            const uint32_t picked = call_costume(0u, 2u);
+            bool found = false;
+            for (unsigned i = 0u; i < zack_n; ++i) {
+                if (picked == zack_entries[i].id) {
+                    seen |= 1u << i;
+                    found = true;
+                }
+            }
+            if (!found) ++unexpected;
+            if (picked == 5u && run_for_folded5 == 0xffu) run_for_folded5 = (uint8_t)run;
+            if (picked == 80u && run_for_extra80 == 0xffu) run_for_extra80 = (uint8_t)run;
+        }
+        expect("all Zack folded stock recolors and extra color variants are reachable",
+            seen == ((1u << zack_n) - 1u) && unexpected == 0u);
+
+        /* Same pick on repeat lookups in Time Attack, and scene/fight agreement in Story. */
+        expect("found runs selecting folded stock 5 and stock-attached 80",
+            run_for_folded5 != 0xffu && run_for_extra80 != 0xffu);
+        if (run_for_folded5 != 0xffu && run_for_extra80 != 0xffu) {
+            const uint8_t target_runs[2] = {run_for_folded5, run_for_extra80};
+            const uint8_t target_ids[2] = {5u, 80u};
+            for (unsigned t = 0u; t < 2u; ++t) {
+                begin();
+                battle_mode = 4u;
+                unlocked_groups = 7u;
+                memcpy(col0_ids, zack_col0, sizeof zack_col0);
+                col0_ids_count = 7u;
+                stock_table_on = true;
+                stock_table_status[0] = stock_table_status[1] = 1;
+                stock_table_ids[0] = 0u;
+                stock_table_ids[1] = 1u;
+                list_entries_on = true;
+                list_entries_count = zack_n;
+                for (unsigned i = 0u; i < zack_n; ++i) {
+                    list_entries[i] = (RecompCostumeEntry){
+                        .group = zack_entries[i].group,
+                        .variant = zack_entries[i].variant,
+                        .raw_id = zack_entries[i].id,
+                    };
+                }
+                team[0] = target_runs[t];
+                opponents[2] = 0u;
+                base_result = 0u;
+                const uint32_t p1 = call_costume(0u, 2u);
+                const uint32_t p2 = call_costume(0u, 2u);
+                expect("repeat lookup returns same folded variant", p1 == target_ids[t] && p2 == p1);
+
+                /* Story scene and fight agree on the folded variant. */
+                battle_mode = 3u;
+                story[2] = 0u;
+                const uint32_t scene_pick = call_find(0u);
+                base_result = story[2];
+                const uint32_t fight_pick = call_costume(0u, 2u);
+                expect("Story scene and fight agree on folded variant",
+                    scene_pick == target_ids[t] && story[2] == target_ids[t] && fight_pick == scene_pick);
+            }
+        }
+
+        /* Default and Online keep the game's pick untouched and skip list_entries. */
+        begin();
+        recomp_cpu_costume_set_enabled(false);
+        stock_table_on = true;
+        stock_table_status[0] = stock_table_status[1] = 1;
+        stock_table_ids[0] = 0u; stock_table_ids[1] = 1u;
+        list_entries_on = true;
+        list_entries_count = zack_n;
+        for (unsigned i = 0u; i < zack_n; ++i) list_entries[i].raw_id = zack_entries[i].id;
+        base_result = 0u;
+        expect("Default ignores folded list_entries", call_costume(0u, 2u) == 0u && list_entries_calls == 0u);
+        begin();
+        recomp_cpu_costume_set_online(true);
+        list_entries_on = true;
+        list_entries_count = zack_n;
+        for (unsigned i = 0u; i < zack_n; ++i) list_entries[i].raw_id = zack_entries[i].id;
+        battle_mode = 4u;
+        base_result = plain(0u);
+        expect("Online ignores folded list_entries", call_costume(0u, 2u) == plain(0u) && list_entries_calls == 0u);
+        recomp_cpu_costume_set_online(false);
+        call_costume(0u, 2u);
+        expect("Offline uses folded list_entries", list_entries_calls == 1u);
+    }
+
+    /* No DOA1 leaves out both games' costumes, and keeps the game's pick when nothing else is left. */
+    {
+        bool worn[4] = {false};
+        for (unsigned run = 0u; run < 64u; ++run) {
+            begin();
+            recomp_cpu_costume_set_doa1(run < 32u);
+            stock_table_on = true;
+            stock_table_status[0] = stock_table_status[1] = 1;
+            stock_table_ids[0] = 0u; stock_table_ids[1] = 1u;
+            list_entries_on = true;
+            list_entries_count = 4u;
+            list_entries[0] = (RecompCostumeEntry){.raw_id = 40u, .source = RECOMP_COSTUME_SOURCE_DOA1U};
+            list_entries[1] = (RecompCostumeEntry){.raw_id = 41u, .source = RECOMP_COSTUME_SOURCE_DOA1};
+            list_entries[2] = (RecompCostumeEntry){.raw_id = 42u, .source = RECOMP_COSTUME_SOURCE_DOA3};
+            list_entries[3] = (RecompCostumeEntry){.raw_id = 43u, .source = RECOMP_COSTUME_SOURCE_DOA2U};
+            base_result = 0u;
+            opponents[0] = (uint8_t)run;
+            const uint32_t pick = call_costume(0u, 2u);
+            if (run < 32u) {
+                if (pick >= 40u && pick < 44u) worn[pick - 40u] = true;
+            } else {
+                expect("No DOA1 picks another game's costume", pick == 42u || pick == 43u);
+            }
+        }
+        expect("Random picks every game's costumes", worn[0] && worn[1] && worn[2] && worn[3]);
+        list_entries_count = 2u;
+        base_result = 0u;
+        expect("No DOA1 with nothing else keeps the game's pick", call_costume(0u, 2u) == 0u);
+        recomp_cpu_costume_set_doa1(true);
+    }
+
+    /* Kasumi Story: folded stock group 1 (id 1) stays consistent between scene
+       and fight even though id 1 still passes is_plain_costume on the second call. */
+    {
+        unsigned hit_g1 = 0u;
+        for (unsigned run = 0u; run < 32u; ++run) {
+            begin();
+            battle_mode = 3u;
+            unlocked_groups = 1u;
+            col0_ids[0] = 0u;
+            col0_ids_count = 1u;
+            stock_table_on = true;
+            stock_table_status[0] = stock_table_status[1] = 1;
+            stock_table_ids[0] = 0u;
+            stock_table_ids[1] = 1u;
+            list_entries_on = true;
+            list_entries_count = 2u;
+            list_entries[0] = (RecompCostumeEntry){.group = 0u, .variant = 0u, .raw_id = 0u};
+            list_entries[1] = (RecompCostumeEntry){.group = 0u, .variant = 1u, .raw_id = 1u};
+            team[0] = (uint8_t)run;
+            opponents[2] = 5u;
+            opponents[4] = 0x0eu; /* keep character 5 unique in opponents[] */
+            story[2] = 0u;
+            const uint32_t s = call_find(5u);
+            base_result = story[2];
+            const uint32_t f = call_costume(5u, 2u);
+            expect("Kasumi folded stock group 1 agrees across scene and fight",
+                s == f && story[2] == s && (s == 0u || s == 1u));
+            if (s == 1u) ++hit_g1;
+        }
+        expect("Kasumi folded stock group 1 is reachable in Story", hit_g1 > 0u);
+    }
+
+    /* Lei Fang row 0 merges 4 stock recolors (1/6/10/15) behind 0; each color
+       appears once at its base hairstyle, never duplicating alt hairstyles. */
+    {
+        static const uint8_t lf_colors[5] = {0u, 1u, 6u, 10u, 15u};
+        unsigned seen = 0u, bad = 0u;
+        for (unsigned run = 0u; run < 128u; ++run) {
+            begin();
+            battle_mode = 4u;
+            unlocked_groups = 1u;
+            col0_ids[0] = 0u;
+            col0_ids_count = 1u;
+            stock_table_on = true;
+            stock_table_status[0] = stock_table_status[1] = 1;
+            stock_table_ids[0] = 0u;
+            stock_table_ids[1] = 1u;
+            list_entries_on = true;
+            list_entries_count = 5u;
+            for (unsigned i = 0u; i < 5u; ++i)
+                list_entries[i] = (RecompCostumeEntry){.group = 0u, .variant = (uint8_t)i, .raw_id = lf_colors[i]};
+            opponents[0] = (uint8_t)run;
+            base_result = 0u;
+            const uint32_t picked = call_costume(12u, 1u);
+            bool ok = false;
+            for (unsigned i = 0u; i < 5u; ++i)
+                if (picked == lf_colors[i]) { seen |= 1u << i; ok = true; }
+            if (!ok) ++bad;
+        }
+        expect("Lei Fang folded qipaos 1/6/10/15 are all reachable", seen == 0x1fu && bad == 0u);
+    }
+
+    /* No player clash with folded variants (single and tag): when the player
+       wears column 0 or a folded variant, random_pick steps to a non-clashing
+       folded variant instead of colliding. */
+    {
+        bool single_avoids_col0 = true, single_avoids_folded = true, tag_avoids_both = true;
+        for (unsigned run = 0u; run < 32u; ++run) {
+            begin();
+            battle_mode = 4u;
+            same_compare_args = true;
+            unlocked_groups = 1u;
+            col0_ids[0] = 1u;
+            col0_ids_count = 1u;
+            stock_table_on = true;
+            stock_table_status[0] = stock_table_status[1] = 1;
+            stock_table_ids[0] = 0u;
+            stock_table_ids[1] = 1u;
+            list_entries_on = true;
+            list_entries_count = 2u;
+            list_entries[0] = (RecompCostumeEntry){.group = 1u, .variant = 0u, .raw_id = 1u};
+            list_entries[1] = (RecompCostumeEntry){.group = 1u, .variant = 1u, .raw_id = 5u};
+            opponents[0] = (uint8_t)run;
+            side_setup[0] = 1u; /* side 0 is human */
+            side_setup[1] = 0u; /* Zack */
+            side_setup[2] = 1u; /* player wears stock 1 */
+            base_result = 0u;
+            if (call_costume(0u, 1u) != 5u) single_avoids_col0 = false;
+
+            side_setup[2] = 5u; /* player wears folded stock 5 */
+            if (call_costume(0u, 1u) != 1u) single_avoids_folded = false;
+
+            /* Tag: player team wears both 1 and 5 -> CPU picks stock-attached 80. */
+            tag_match = 1u;
+            list_entries_count = 3u;
+            list_entries[2] = (RecompCostumeEntry){.group = 1u, .variant = 2u, .raw_id = 80u};
+            tag_characters[0] = 0u; tag_costumes[0] = 1u;
+            tag_characters[1] = 0u; tag_costumes[1] = 5u;
+            if (call_costume(0u, 1u) != 80u) tag_avoids_both = false;
+        }
+        expect("player wearing col 0 avoids clash by picking folded variant", single_avoids_col0);
+        expect("player wearing folded variant avoids clash by picking col 0", single_avoids_folded);
+        expect("tag player wearing both variants avoids clash via stock-attached add-on", tag_avoids_both);
+    }
+
+    /* Earn mode lock respected: only unlocked entries returned by list_entries
+       can be picked; locked stock costumes (including folded children of locked
+       parents like Hitomi 13 behind 12) never appear. */
+    {
+        static const uint8_t hitomi_earn[5] = {0u, 1u, 2u, 3u, 80u};
+        unsigned seen = 0u, locked_picked = 0u;
+        for (unsigned run = 0u; run < 128u; ++run) {
+            begin();
+            battle_mode = 4u;
+            unlocked_groups = 5u;
+            stock_table_on = true;
+            stock_table_status[0] = stock_table_status[1] = 1;
+            stock_table_ids[0] = 0u;
+            stock_table_ids[1] = 1u;
+            list_entries_on = true;
+            list_entries_count = 5u;
+            for (unsigned i = 0u; i < 5u; ++i)
+                list_entries[i] = (RecompCostumeEntry){.group = (uint8_t)i, .variant = 0u, .raw_id = hitomi_earn[i]};
+            opponents[0] = (uint8_t)run;
+            base_result = 0u;
+            const uint32_t picked = call_costume(21u, 1u);
+            bool ok = false;
+            for (unsigned i = 0u; i < 5u; ++i)
+                if (picked == hitomi_earn[i]) { seen |= 1u << i; ok = true; }
+            if (!ok) ++locked_picked;
+        }
+        expect("Earn mode never picks locked stock costumes", seen == 0x1fu && locked_picked == 0u);
+    }
+
+    /* Unmodded fighter (1:1 unfolded entries): picks match the original
+       COSTUME_ID path identically across runs. */
+    {
+        bool identical = true;
+        for (unsigned run = 0u; run < 32u; ++run) {
+            begin();
+            battle_mode = 4u;
+            unlocked_groups = 6u;
+            opponents[0] = (uint8_t)run;
+            base_result = plain(3u);
+            const uint32_t legacy = call_costume(3u, 2u);
+
+            begin();
+            battle_mode = 4u;
+            unlocked_groups = 6u;
+            list_entries_on = true;
+            list_entries_count = 6u;
+            for (unsigned g = 0u; g < 6u; ++g)
+                list_entries[g] = (RecompCostumeEntry){.group = (uint8_t)g, .variant = 0u, .raw_id = (uint8_t)(plain(3u) + g)};
+            opponents[0] = (uint8_t)run;
+            base_result = plain(3u);
+            const uint32_t listed = call_costume(3u, 2u);
+            if (legacy != listed) identical = false;
+        }
+        expect("unmodded fighter picks match pre-merge behavior identically", identical);
+    }
+
     if (failures == 0) puts("cpu costume tests passed");
     return failures != 0;
 }

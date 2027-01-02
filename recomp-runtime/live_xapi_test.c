@@ -900,6 +900,13 @@ int main(void)
     call1(thunk_task_continue, 0x12345678u);
     check("a joiner is reported without a presence call", members_calls == 2u && members_count == 3u &&
         members_seen[2] == 0x0009000000f60718ull);
+    {
+        uint64_t xuids[RECOMP_LIVE_SESSION_PLAYERS];
+        char tags[RECOMP_LIVE_SESSION_PLAYERS][RECOMP_LIVE_SESSION_TAG_BYTES];
+        memcpy(&guest[0x00f096f8u + 2u * 0x5eu + 0x2cu], "Hitomi", 7u);
+        check("session players have names", recomp_live_session_players(xuids, tags) == 3u &&
+            xuids[2] == 0x0009000000f60718ull && strcmp(tags[2], "Hitomi") == 0 && tags[0][0] == '\0');
+    }
     poke32(0x00f099ecu, 9u); /* past the 8 slots: only those are read */
     call(thunk_notification, (const uint32_t[]){0u, 0x13u, 0x11223344u, 0x55667788u, 2u, 0u}, 6u);
     check("the count is capped at the table", members_count <= 8u);

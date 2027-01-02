@@ -13,17 +13,107 @@ import tempfile
 import threading
 import types
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
-from build_game import (CAPSTONE, STEPS, build, build_fraction, build_lock, build_jobs, drop_owned_extraction, failure_excerpt,
-                        available_memory, drop_moved_cache, drop_stale_cache, import_disc, linux_compilers,
-                        lifter_revision, main, merge_functions, precompile_shaders, program_manifest,
-                        reusable_program, runner_path, select_xbe, selected_xbe, use_windows_newlines, write_functions)
+from build_game import (CAPSTONE, STEPS, build, build_fraction, build_lock, build_jobs, check_free_space, drop_owned_extraction, failure_excerpt,
+                        available_memory, drop_moved_cache, drop_stale_cache, hardlinks_work, import_disc, linux_compilers,
+                        lifter_revision, main, merge_functions, precompile_shaders, prepare_program_stubs,
+                        program_manifest, reusable_program, runner_path, select_xbe, selected_xbe,
+                        stage_xbes_from_iso, use_windows_newlines, write_functions)
 from extract_iso import sha256
 from lift_parallel import _chunks_of
 
 
 class BuildTests(unittest.TestCase):
+    def test_a_first_build_needs_free_disk_space_and_more_without_hard_links(self):
+        def free(gigabytes):
+            return patch("build_game.shutil.disk_usage",
+                         return_value=types.SimpleNamespace(free=int(gigabytes * 1024**3)))
+
+        with tempfile.TemporaryDirectory() as folder, patch("build_game.ROOT", Path(folder)):
+            with free(6.5):
+                with patch("build_game.hardlinks_work", return_value=True):
+                    check_free_space()
+                with patch("build_game.hardlinks_work", return_value=False), \
+                        self.assertRaisesRegex(ValueError, "6.5 GB free and about 10 GB.*FAT32"):
+                    check_free_space()
+            with free(2), patch("build_game.hardlinks_work", return_value=True), \
+                    patch("build_game.import_disc") as imported:
+                with self.assertRaisesRegex(ValueError, "2.0 GB free and about 6 GB.*Free up space"):
+                    check_free_space()
+                imported_disc = Path(folder) / "private/imported-disc"
+                (imported_disc / "disc").mkdir(parents=True)
+                (imported_disc / "receipt.json").write_text("{}")
+                check_free_space()  # already extracted
+                imported.assert_not_called()
+
+    def test_hardlinks_work_probes_os_link(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            probe = root / "probe"
+            probe.touch()
+            try:
+                os.link(probe, root / "probe-link")
+                supported = True
+            except OSError:
+                supported = False
+            self.assertIs(hardlinks_work(root), supported)
+            with patch("build_game.os.link", side_effect=OSError):
+                self.assertFalse(hardlinks_work(root))
+            with patch("build_game.os.link") as link:
+                self.assertTrue(hardlinks_work(root))
+                link.assert_called_once()
+
+    def test_free_space_measures_separate_output_filesystems_and_credits_only_matching_device(self):
+        gib = 1024**3
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            private_dir = root / "private"
+            build_dir = root / "build"
+            unfinished = private_dir / "imported-disc/partial.bin"
+            unfinished.parent.mkdir(parents=True)
+            build_dir.mkdir()
+            unfinished.write_bytes(b"x")
+
+            devs = {root: 1, private_dir: 2, build_dir: 3, unfinished: 2}
+            real_stat = os.stat
+            real_lstat = os.lstat
+
+            def fake_stat(path, *args, **kwargs):
+                p = Path(path)
+                info = real_stat(path, *args, **kwargs)
+                if p in devs:
+                    return types.SimpleNamespace(st_dev=devs[p], st_mode=info.st_mode, st_size=info.st_size)
+                return info
+
+            def fake_lstat(path, *args, **kwargs):
+                p = Path(path)
+                info = real_lstat(path, *args, **kwargs)
+                if p == unfinished:
+                    return types.SimpleNamespace(st_dev=2, st_mode=info.st_mode, st_size=3 * gib)
+                return info
+
+            usages = {root: 1 * gib, private_dir: 20 * gib, build_dir: 20 * gib}
+
+            def fake_usage(path):
+                return types.SimpleNamespace(free=usages[Path(path)])
+
+            with patch("build_game.ROOT", root), \
+                    patch("build_game.hardlinks_work", return_value=True), \
+                    patch("build_game.os.stat", side_effect=fake_stat), \
+                    patch("build_game.os.lstat", side_effect=fake_lstat), \
+                    patch("build_game.shutil.disk_usage", side_effect=fake_usage):
+                # ROOT has only 1 GiB free, but separately mounted private/ and build/ each have 20 GiB.
+                check_free_space()
+                # Unfinished 3 GiB on private/ (dev 2) satisfies private/'s 4 GiB need (2 + 3 = 5 GiB)...
+                usages[private_dir] = 2 * gib
+                check_free_space()
+                # ...but is NOT credited to build/ (dev 3), which fails at 1 GiB < 2 GiB.
+                usages[build_dir] = 1 * gib
+                with self.assertRaisesRegex(ValueError, "1.0 GB free and about 2 GB"):
+                    check_free_space()
+
     def test_linux_build_stops_before_import_in_a_folder_the_shell_misreads(self):
         with patch("build_game.sys.platform", "linux"), patch("build_game.import_disc") as imported:
             for root in ("Downloads/DOA2U-0.1 (1).8-Alpha", "Downloads/DOA2U\nAlpha"):
@@ -542,7 +632,7 @@ class PrecompileTests(unittest.TestCase):
                 precompile.assert_called_once()
 
     def test_a_doa1u_failure_leaves_doa2u_built(self):
-        for failing in ("lift", "compile", "doa2u compile"):
+        for failing in (None, "folder", "lift", "compile", "doa2u compile"):
             with self.subTest(failing), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 runners, xbes = {}, {}
@@ -554,6 +644,9 @@ class PrecompileTests(unittest.TestCase):
                     runners[game].write_bytes(b"runner")
                     xbes[game] = root / f"private/{game}.xbe"
                     xbes[game].write_bytes(game.encode())
+                if failing == "folder":
+                    shutil.rmtree(root / "private/program-doa1u")
+                    (root / "private/program-doa1u").write_bytes(b"a file where the folder goes")
                 compiled = []
 
                 def run_logged(args, log_path, cwd=None, on_line=None):
@@ -579,7 +672,9 @@ class PrecompileTests(unittest.TestCase):
                         with self.assertRaises(subprocess.CalledProcessError):
                             build()
                         continue
-                    build()
+                    self.assertEqual(build(), {"doa2u"} if failing else {"doa2u", "doa1u"})
+                    if failing is None:
+                        continue
                 self.assertIn("Warning: Dead or Alive 1 Ultimate failed", output.getvalue())
                 self.assertNotIn("recomp_doa1u_runner", compiled[-1])
                 receipt = json.loads((root / "private/program/receipt.json").read_text())
@@ -601,7 +696,7 @@ class SoundtrackTests(unittest.TestCase):
         (self.root / "jukebox").mkdir()
 
     def run_main(self, argv, call):
-        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+        with patch("build_game.ROOT", self.root), patch("build_game.build", return_value={"doa2u", "doa1u"}), \
                 patch("build_game.sys.argv", ["build_game.py", *argv]), \
                 patch("build_game.subprocess.call", call):
             output = io.StringIO()
@@ -749,6 +844,135 @@ class SoundtrackTests(unittest.TestCase):
             self.assertEqual(found.read_bytes(), b"AFS\0")
             self.assertIsNone(resolve_disc_file(root, "DOA2/missing.afs"))
 
+    def test_costume_packs_download_once_and_skip_a_failed_one(self):
+        (self.root / "tools").mkdir()
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private/play-disc/DOA2/datahdd2.afs").write_bytes(b"AFS\0")
+        (self.root / "mods" / "_off").mkdir(parents=True)
+
+        def fetch(url, digest, archive, name):
+            if url == "bad":
+                raise ValueError("offline.")
+            with zipfile.ZipFile(archive, "w") as pack:
+                pack.writestr("kas17.xpr", b"X")
+
+        def run(args):
+            if "--folder" in args:
+                self.assertTrue(Path(args[args.index("--folder") + 1], "kas17.xpr").is_file())
+                self.assertEqual(args[args.index("--only") + 1:], ["kas17", "kas18"])
+                (self.root / "mods" / args[args.index("--name") + 1]).mkdir()
+            return 0
+
+        packs = [("bad", "Bad", 1, "bad", "", "kas17"), ("good", "Good", 1, "good", "", "kas17 kas18"),
+                 ("off", "Off", 1, "off", "", "kas17")]
+        with patch("build_game.COSTUME_PACKS", packs), patch("build_game.mediafire_link", side_effect=lambda page: page), \
+                patch("build_game.importlib.util.find_spec"), \
+                patch("build_game.fetch_verified", side_effect=fetch) as download:
+            result, output = self.run_main([], Mock(side_effect=run))
+            self.assertEqual(result, 0)
+            self.assertIn("Skipped Bad's DOA3 mod costumes", output)
+            self.assertEqual([call.args[0] for call in download.call_args_list], ["bad", "good"])
+            self.assertEqual(list((self.root / "private").glob("costume-pack-*")), [])
+
+            # The next build retries only the pack that failed.
+            download.reset_mock()
+            self.run_main([], Mock(side_effect=run))
+            self.assertEqual([call.args[0] for call in download.call_args_list], ["bad"])
+
+    def test_costume_packs_use_prefetched_cache_without_redownloading(self):
+        (self.root / "tools").mkdir()
+        (self.root / "tools" / "import_doa3_costumes.py").write_text("# stub\n")
+        (self.root / "private/play-disc/DOA2/datahdd2.afs").write_bytes(b"AFS\0")
+        cache = self.root / "private/costume-pack-cache"
+        cache.mkdir(parents=True)
+        cached_zip = cache / "good.zip"
+        with zipfile.ZipFile(cached_zip, "w") as pack:
+            pack.writestr("kas17.xpr", b"X")
+        digest = sha256(cached_zip)
+
+        def run(args):
+            if "--folder" in args:
+                self.assertTrue(Path(args[args.index("--folder") + 1], "kas17.xpr").is_file())
+                (self.root / "mods" / args[args.index("--name") + 1]).mkdir(parents=True)
+            return 0
+
+        packs = [("good", "Good", 1, "https://example.invalid/good", digest, "kas17")]
+        with patch("build_game.COSTUME_PACKS", packs), \
+                patch("build_game.mediafire_link", side_effect=AssertionError("should use cached pack")), \
+                patch("build_game.fetch_verified", side_effect=AssertionError("should use cached pack")), \
+                patch("build_game.importlib.util.find_spec"):
+            # A failed import keeps the cached archive so the next build does not re-download.
+            result, _output = self.run_main([], Mock(return_value=1))
+            self.assertEqual(result, 0)
+            self.assertTrue(cached_zip.exists())
+            result, _output = self.run_main([], Mock(side_effect=run))
+            self.assertEqual(result, 0)
+            self.assertFalse(cached_zip.exists())
+
+    def test_prepare_program_stubs_writes_cmake_compatible_missing_and_stamp(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "recomp-runtime").mkdir()
+            rules = root / "recomp-runtime/CMakeLists.txt"
+            rules.write_text("# rules\n", encoding="utf-8")
+            generated = root / "private/program/generated"
+            generated.mkdir(parents=True)
+            (generated / "recomp_0000.c").write_text(
+                "void sub_00010000(void) { sub_00010010(); sub_00010020(); }\n", encoding="utf-8"
+            )
+            (generated / "recomp_0001.c").write_text(
+                "void sub_00010010(void) { MEM32(0xFD001234u) = 0; }\n", encoding="utf-8"
+            )
+            (generated / "recomp_dispatch.c").write_text("/* dispatch */\n", encoding="utf-8")
+            (generated / "recomp_funcs.h").write_text("/* header */\n", encoding="utf-8")
+            manifest, _ = program_manifest(generated)
+            with patch("build_game.ROOT", root):
+                prepare_program_stubs(generated, manifest)
+                missing = generated.parent / "runtime-sources/recomp_program_missing.c"
+                stamp = generated.parent / "runtime-sources/recomp_program_missing.c.stamp"
+                text = missing.read_text(encoding="utf-8")
+                self.assertIn("/* checked from recomp_0001.c */", text)
+                self.assertIn("void sub_00010020(void) { recomp_program_missing(0x00010020u); }", text)
+                self.assertNotIn("sub_00010010", text)
+                self.assertEqual(stamp.read_text(encoding="utf-8"),
+                                 f"{manifest} {sha256(rules)} {sha256(missing)}")
+                # Re-running with matching stamp leaves mtime untouched.
+                os.utime(missing, ns=(10**9, 10**9))
+                prepare_program_stubs(generated, manifest)
+                self.assertEqual(missing.stat().st_mtime_ns, 10**9)
+
+    def test_stage_xbes_from_iso_writes_fixed_safe_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fake_iso = root / "disc.iso"
+            fake_iso.write_bytes(b"iso")
+            payload = b"XBE-DOA2U"
+            digest = hashlib.sha256(payload).hexdigest()
+
+            class FakeXdvdfs:
+                def __init__(self, _path):
+                    pass
+
+                def list(self, _dir):
+                    return ["../evil.xbe"]
+
+                def read(self, _name):
+                    return payload
+
+                def close(self):
+                    pass
+
+            with patch("build_game.ROOT", root), \
+                    patch("build_game.XBE_SHA256", digest), \
+                    patch("build_game.Xdvdfs", FakeXdvdfs):
+                staged, stage_dir = stage_xbes_from_iso(fake_iso)
+                self.assertIsNotNone(staged)
+                self.assertEqual(staged["doa2u"].name, "doa2u.xbe")
+                self.assertEqual(staged["doa2u"].parent, Path(stage_dir.name).resolve())
+                self.assertFalse((root / "evil.xbe").exists())
+                stage_dir.cleanup()
+                self.assertFalse(staged["doa2u"].exists())
+
     def test_doa1u_costumes_import_once_and_warn_on_failure(self):
         (self.root / "tools").mkdir()
         (self.root / "tools" / "import_doa1_costumes.py").write_text("# stub\n")
@@ -866,6 +1090,8 @@ class OptionalDiscBuildTests(unittest.TestCase):
     def test_no_optional_discs_flag_skips_auto_search(self):
         iso = self.root / "disc2.iso"
         iso.write_bytes(b"synthetic")
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools/import_doax2_swimsuits.py").touch()
         # Unmarked, a source saved by an earlier build would be imported at the next game start.
         settings = self.root / "private/launcher.json"
         settings.write_text(json.dumps({"height": 720, "doa3_source": "doa3.iso"}), encoding="utf-8")
@@ -879,7 +1105,29 @@ class OptionalDiscBuildTests(unittest.TestCase):
         plan_fn.assert_not_called()
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8")),
                          {"height": 720, "doa3_source": "doa3.iso",
-                          **{f"{disc_id}_skipped": True for disc_id in ("doa3", "doa4", "doaxbv", "doad")}})
+                          **{f"{disc_id}_skipped": True for disc_id in ("doa3", "doa4", "doaxbv", "doax2", "doad")}})
+
+    def test_explicit_doax2_build_clears_stale_failure_record(self):
+        from optional_discs import FAILED_DOAX2_SWIMSUITS
+        from test_optional_discs import make_xdvdfs
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools/import_doax2_swimsuits.py").touch()
+        doax2 = self.root / "doax2.iso"
+        make_xdvdfs(doax2, {name: b"AFS\0" for name in ("chr.afs", "werone.afs", "wertwo.afs")})
+        failed = self.root / FAILED_DOAX2_SWIMSUITS
+        failed.write_text(f"{doax2.resolve()}\n", encoding="utf-8")
+        seen = []
+
+        def fake_import(root, selected, **_kwargs):
+            seen.append((selected, failed.exists()))
+
+        with patch("build_game.ROOT", self.root), patch("build_game.build"), \
+                patch("build_game.import_optional_assets", side_effect=fake_import), \
+                patch("build_game.sys.argv", ["build_game.py", "--build-only", "--no-optional-discs", "--doax2", str(doax2)]), \
+                patch("build_game.subprocess.call", return_value=0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(), 0)
+        self.assertEqual(seen, [({"doax2": doax2.resolve()}, False)])
 
     def test_a_build_that_did_not_ask_marks_no_disc_skipped(self):
         iso = self.root / "disc2.iso"
@@ -1147,15 +1395,37 @@ class Doa1uBuildTests(unittest.TestCase):
             root = Path(folder)
             with patch("build_game.ROOT", root), patch("build_game.build") as run_build, \
                     patch("build_game.subprocess.call", return_value=0):
-                for argv, expected_doa2u, expected_doa1u in (
-                        ([], True, True),
-                        (["--doa2u-only"], True, False),
-                        (["--doa1u-only"], False, True)):
+                for argv, expected_doa2u, expected_doa1u, built, skipped in (
+                        ([], True, True, {"doa2u", "doa1u"}, False),
+                        ([], True, True, {"doa2u"}, True),
+                        (["--doa2u-only"], True, False, {"doa2u"}, False),
+                        (["--doa1u-only"], False, True, {"doa1u"}, False)):
                     run_build.reset_mock()
-                    with patch("build_game.sys.argv", ["build_game.py", *argv]):
+                    run_build.return_value = built
+                    output = io.StringIO()
+                    with patch("build_game.sys.argv", ["build_game.py", *argv]), contextlib.redirect_stdout(output):
                         self.assertEqual(main(), 0)
+                    # The launchers look for this line in the log.
+                    self.assertEqual(output.getvalue().endswith("Built without DOA1 Ultimate\n"), skipped)
                     self.assertEqual(run_build.call_args.kwargs["doa2u"], expected_doa2u)
                     self.assertEqual(run_build.call_args.kwargs["doa1u"], expected_doa1u)
+
+    def test_main_skips_costumes_when_added_costumes_is_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            names = ("update_soundtrack", "update_booster_costumes", "update_doa1u_costumes", "update_costume_packs")
+            for added in (True, False):
+                (root / "private/launcher.json").write_text(json.dumps({"addedCostumes": added}))
+                ran = []
+                with contextlib.ExitStack() as patches:
+                    patches.enter_context(patch("build_game.ROOT", root))
+                    patches.enter_context(patch("build_game.build", return_value={"doa2u", "doa1u"}))
+                    patches.enter_context(patch("build_game.sys.argv", ["build_game.py"]))
+                    for name in names:
+                        patches.enter_context(patch(f"build_game.{name}", side_effect=lambda name=name: ran.append(name)))
+                    self.assertEqual(main(), 0)
+                self.assertEqual(ran, list(names) if added else ["update_soundtrack"])
 
     def test_select_xbe_clears_stale_doa1u_when_disc_lacks_doa1(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -280,9 +280,6 @@ static bool testNativeInterpolation()
     return passed;
 }
 
-#ifndef RECOMP_TEST_D3D11
-#include "d3d_presenter_sdl_gpu_test.h"
-
 /* Interpolation replay reuse (d3d_backend_replay_draw): the same 240 fps
    frames drawn with RECOMP_D3D_REPLAY_CACHE on and off, and with
    RECOMP_D3D_BATCH_LINES off, must dump identical pictures. They hold large
@@ -295,8 +292,8 @@ static bool testNativeInterpolation()
    consecutive draws in one state (rain: widened lines, merging quads, lit
    meshes, textured quads) take the previous draw's state and constants, with
    single matrix, light, blend, scissor or texel changes between them.
-   SDL_GPU only: Direct3D 11 has no replay cache, and its line geometry shader
-   can hit a 2s driver TDR stall after MSAA+AO devices in the same process. */
+   Direct3D 11 reuses only its own passes' work: it counts no packet geometry
+   overflow and no consecutive state. */
 static bool testReplayCache()
 {
     char folder[MAX_PATH], bases[3][MAX_PATH];
@@ -715,9 +712,13 @@ static bool testReplayCache()
         }
     }
     bool counted = true;
+#ifdef RECOMP_TEST_D3D11
+    for (unsigned i : {0u, 1u, 4u}) counted &= with_cache[i] != 0u && without_cache[i] == 0u;
+#else
     for (unsigned i = 0u; i < 5u; ++i) counted &= with_cache[i] != 0u && without_cache[i] == 0u;
     // The flood's 40 lines batched into one draw take fewer consecutive-state hits than 40 draws.
     counted &= with_cache[3] < unbatched[3];
+#endif
     if (passed && !counted) {
         printCounts(stderr, "FAIL replay cache counts on:", with_cache);
         printCounts(stderr, "FAIL replay cache counts off:", without_cache);
@@ -727,7 +728,6 @@ static bool testReplayCache()
     if (passed) printCounts(stdout, "PASS replay cache: identical 240 fps dumps with reuse on and off and lines unbatched;", with_cache);
     return passed;
 }
-#endif
 
 #ifndef RECOMP_TEST_WORKER
 static bool checkInlineVisibilityRollback(RecompD3dPresenter *presenter,
@@ -766,6 +766,101 @@ static bool checkInlineVisibilityRollback(RecompD3dPresenter *presenter,
     passed &= expect("skipped fresh visibility rolled back",
         recomp_d3d_presenter_visibility_result(presenter, 98u, &complete, &rolled_pixels),
         RECOMP_D3D_PRESENTER_INVALID_ARGUMENT);
+    return passed;
+}
+#endif
+
+#ifndef RECOMP_TEST_D3D11
+/* Pipelines a run drew with are built at the next start, before its draws
+   (precompilePipelines), and give the same picture. A damaged record and
+   records from another sample count are left out. */
+static bool testPipelineCache()
+{
+    char temp[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, temp)) return false;
+    const std::filesystem::path root = std::filesystem::path(temp) /
+        ("recomp-pipeline-cache-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+    std::error_code error;
+    std::filesystem::create_directories(root / "cache", error);
+    // The suite's compiled shaders, without the pipelines its tests drew with.
+    for (const auto &entry : std::filesystem::directory_iterator(recompD3dShaderCacheDir(), error)) {
+        if (entry.path().extension() != ".pipeline")
+            std::filesystem::copy_file(entry.path(), root / "cache" / entry.path().filename(), error);
+    }
+    const char *previous = std::getenv("RECOMP_SHADER_CACHE");
+    const std::string suite_cache = previous != nullptr ? previous : "";
+    _putenv_s("RECOMP_SHADER_CACHE", (root / "cache").string().c_str());
+    constexpr unsigned kDraws = 3u;
+    const auto run = [&](const char *name, unsigned ready, std::string &picture) {
+        const std::filesystem::path dump = root / name;
+        _putenv_s("RECOMP_D3D_FRAME_DUMP", dump.string().c_str());
+        RecompD3dPresenter *presenter = nullptr;
+        if (!expect("create pipeline cache", d3d_backend_create(&config, &presenter))) return false;
+        unsigned drawn = 0u, waiting = 0u;
+        d3d_backend_pipeline_counts(presenter, drawn, waiting);
+        bool ok = waiting == ready;
+        if (!ok) std::fprintf(stderr, "FAIL pipeline cache %s: %u ready, expected %u\n", name, waiting, ready);
+        auto clear = clearCommand();
+        clear.data.clear.color = 0xff204060u;
+        ok &= expect("pipeline cache clear", d3d_backend_submit(presenter, &clear));
+        struct Vertex { float x, y, z, rhw; uint32_t color; };
+        const uint16_t indices[] = {0, 1, 2, 3};
+        for (unsigned i = 0u; i < kDraws; ++i) {
+            const float x = 20.0f + 90.0f * i;
+            const Vertex quad[] = {{x, 40, 0.5f, 1, 0x80ff8000u}, {x + 60, 40, 0.5f, 1, 0x80ff8000u},
+                {x, 180, 0.5f, 1, 0x80ff8000u}, {x + 60, 180, 0.5f, 1, 0x80ff8000u}};
+            RecompD3dPresenterCommand command{RECOMP_D3D_PRESENTER_COMMAND_DRAW};
+            auto &draw = command.data.draw;
+            draw.primitive_type = RECOMP_D3D_PT_TRIANGLESTRIP;
+            draw.index_count = draw.vertex_count = 4u;
+            draw.triangle_count = 2u;
+            draw.vertex_stride = sizeof(Vertex);
+            draw.fvf = 0x44u;
+            draw.vertex_bytes = quad;
+            draw.index_bytes = indices;
+            draw.blend.color_write_mask = i == 2u ? 7u : 15u;
+            draw.blend.blend_enable = i != 0u;
+            draw.blend.src_factor = RECOMP_D3D_BLEND_SRC_ALPHA;
+            draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_ALPHA;
+            draw.depth.depth_test_enable = i == 1u;
+            draw.depth.depth_func = RECOMP_D3D_COMPARE_ALWAYS;
+            ok &= expect("pipeline cache draw", d3d_backend_submit(presenter, &command));
+        }
+        d3d_backend_pipeline_counts(presenter, drawn, waiting);
+        if (drawn != kDraws || waiting != 0u) {
+            std::fprintf(stderr, "FAIL pipeline cache %s: %u drawn, %u untaken\n", name, drawn, waiting);
+            ok = false;
+        }
+        RecompD3dPresenterCommand present{RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
+        present.data.present = {5, 1};
+        ok &= expect("pipeline cache present", d3d_backend_submit(presenter, &present));
+        ok &= expect("destroy pipeline cache", d3d_backend_destroy(&presenter));
+        std::ifstream stream(dump, std::ios::binary);
+        picture.assign(std::istreambuf_iterator<char>(stream), {});
+        return ok;
+    };
+    std::string cold, warm, damaged, multisampled;
+    bool passed = run("cold", 0u, cold) && run("warm", kDraws, warm);
+    const auto records = recompD3dShaderCacheList("pipeline");
+    passed &= records.size() == kDraws;
+    if (passed) {
+        std::fstream record(root / "cache" / (records[0] + ".pipeline"), std::ios::in | std::ios::out | std::ios::binary);
+        record.seekp(40);
+        record.put('\x7f');
+        record.close();
+        passed &= run("damaged", kDraws - 1u, damaged);
+        _putenv_s("RECOMP_D3D_MSAA", "4");
+        passed &= run("multisampled", 0u, multisampled);
+        _putenv_s("RECOMP_D3D_MSAA", "");
+    }
+    if (cold.empty() || cold != warm || cold != damaged) {
+        std::fprintf(stderr, "FAIL pipeline cache changed the picture\n");
+        passed = false;
+    }
+    _putenv_s("RECOMP_SHADER_CACHE", suite_cache.c_str());
+    _putenv_s("RECOMP_D3D_FRAME_DUMP", "");
+    std::filesystem::remove_all(root, error);
+    if (passed) std::puts("PASS pipelines of an earlier run are built before the first draw");
     return passed;
 }
 #endif

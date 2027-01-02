@@ -187,7 +187,7 @@ def adapt_skeleton(model, host, target_offsets):
         if a in ends:
             child = ends[a]
             axis = old[child] - old[a]
-            t = np.clip(xyz @ axis / (axis @ axis), 0, 1)
+            t = np.clip((xyz * axis).sum(1) / (axis * axis).sum(), 0, 1)
             return t[:, None] * errors[child]
         if a == 0:
             y = np.clip(xyz[:, 1] / (old[1] - old[0])[1], 0, 1)

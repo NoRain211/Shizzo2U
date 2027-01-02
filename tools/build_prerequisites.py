@@ -3,9 +3,11 @@
 downloading each when missing."""
 # Adapted from committed DOAXBV tools/build_prerequisites.py at 5761e89.
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import ssl
 import subprocess
@@ -54,7 +56,7 @@ CMAKE_COMMON_DOWNLOADS = (
     ("opus-1.6.1.tar.gz",
      "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
      "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1"),
-    ("xbrz/xbrz.cpp",
+    ("xbrz_upstream.cpp",
      "https://raw.githubusercontent.com/hrydgard/ppsspp/9f286ee4ca1093ba7ad3541d9c66b68fbeda0f23/ext/xbrz/xbrz.cpp",
      "35283301d48ff518c8394c674195d086325697a51bf4d72213e636f1df213c7e"),
     ("xbrz/config.h",
@@ -84,6 +86,11 @@ CMAKE_WINDOWS_DOWNLOADS = (
      "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip",
      "a1e89031421cf3c1fca6627766ab3020ca4f962ac7e2caa7fab2b33a8436151e"),
 )
+CMAKE_NON_WINDOWS_DOWNLOADS = (
+    ("_deps/miniaudio/miniaudio.h",
+     "https://raw.githubusercontent.com/mackron/miniaudio/0.11.22/miniaudio.h",
+     "9019743287e443c55e5737a7297f38e5e358561701d6db2d905afb114390c410"),
+)
 CMAKE_LINUX_SDL3_DOWNLOAD = (
     ("SDL3-3.4.12.tar.gz",
      "https://github.com/libsdl-org/SDL/releases/download/release-3.4.12/SDL3-3.4.12.tar.gz",
@@ -111,6 +118,24 @@ LINUX_SDL3_CMAKE_ARGS = (
     "-DSDL_ROCKCHIP=OFF",
     "-DSDL_RPI=OFF",
 )
+# Trimmed Windows SDL3 build options matching recomp-runtime/CMakeLists.txt for the
+# persistent Windows SDL3 cache (%LOCALAPPDATA%\doa2u-re\sdl3-3.4.16-win64-*).
+WINDOWS_SDL3_CMAKE_ARGS = (
+    "-DSDL_SHARED=ON",
+    "-DSDL_STATIC=OFF",
+    "-DSDL_INSTALL=ON",
+    "-DSDL_TEST_LIBRARY=OFF",
+    "-DSDL_TESTS=OFF",
+    "-DSDL_EXAMPLES=OFF",
+    "-DSDL_CAMERA=OFF",
+    "-DSDL_SENSOR=OFF",
+    "-DSDL_TRAY=OFF",
+    "-DSDL_OPENGL=OFF",
+    "-DSDL_OPENGLES=OFF",
+    "-DSDL_OPENVR=OFF",
+    "-DSDL_RENDER=OFF",
+    "-DSDL_DISKAUDIO=OFF",
+)
 CMAKE_DOWNLOADS = CMAKE_WINDOWS_DOWNLOADS + CMAKE_COMMON_DOWNLOADS
 
 
@@ -125,12 +150,26 @@ def runs_upstream_linux_binary():
         return False
 
 
-def fetch_verified(url, expected_sha256, archive, name, manual=""):
+def trust_system_roots():
     try:
         import truststore  # the Windows release bundles it; elsewhere Python's own CA store is used
         truststore.inject_into_ssl()
     except ImportError:
         pass
+
+
+def mediafire_link(page):
+    """The file link on a MediaFire page. It expires, so read it before each download."""
+    trust_system_roots()
+    with urllib.request.urlopen(page, timeout=60) as response:
+        link = re.search(r'href="(https://download[^"]+)"', response.read().decode("utf-8", "replace"))
+    if link is None:
+        raise ValueError(f"no download link on {page}")
+    return link.group(1)
+
+
+def fetch_verified(url, expected_sha256, archive, name, manual=""):
+    trust_system_roots()
     try:
         with urllib.request.urlopen(url, timeout=60) as response, archive.open("xb") as file:
             shutil.copyfileobj(response, file)
@@ -391,7 +430,166 @@ def ensure_linux_sdl3_cache(build_dir, compilers=None, jobs=None, cache_root=Non
         return None
 
 
-def prefetch_cmake_downloads(build_dir, platform_name=None):
+def _windows_clang_x64_id(compiler):
+    """Return a version+target identity string if compiler is an x86-64 Windows Clang, else None."""
+    if not compiler or platform.machine().lower() not in ("amd64", "x86_64", "x64"):
+        return None
+    try:
+        out = subprocess.check_output(
+            [str(compiler), "--version"], text=True, stderr=subprocess.STDOUT, timeout=15
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    head, target = lines[0], lines[1]
+    target_lower = target.lower()
+    if ("clang" not in head.lower() or "x86_64" not in target_lower
+            or not ("mingw" in target_lower or "windows-gnu" in target_lower)):
+        return None
+    return f"{head} | {target}"
+
+
+def _windows_sdl3_stamp(patch_cmake, probes_cmake, compiler_id):
+    _, _, digest = CMAKE_WINDOWS_DOWNLOADS[0]
+    patch_digest = sha256(Path(patch_cmake))
+    probes_digest = sha256(Path(probes_cmake))
+    return f"{digest}:{patch_digest}:{probes_digest}:{compiler_id}:{','.join(WINDOWS_SDL3_CMAKE_ARGS)}\n"
+
+
+def windows_sdl3_cache_dir(cache_root=None, stamp=None):
+    """Per-user persistent patched SDL3 install prefix on Windows (keyed by config digest)."""
+    base = Path(cache_root) if cache_root is not None else Path(
+        os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
+    )
+    suffix = f"-{hashlib.sha256(stamp.encode('utf-8')).hexdigest()[:12]}" if stamp else ""
+    return base / "doa2u-re" / f"sdl3-3.4.16-win64-llvm-mingw{suffix}"
+
+
+def _find_cached_windows_sdl3_cmake_dir(prefix, expected_stamp):
+    stamp = prefix / ".doa2u-sdl3-ready"
+    try:
+        if stamp.read_text(encoding="utf-8") != expected_stamp:
+            return None
+    except OSError:
+        return None
+    cmake_dir = prefix / "lib" / "cmake" / "SDL3"
+    if ((cmake_dir / "SDL3Config.cmake").is_file()
+            and (prefix / "lib" / "libSDL3.dll.a").is_file()
+            and (prefix / "bin" / "SDL3.dll").is_file()):
+        return cmake_dir
+    return None
+
+
+def find_windows_sdl3_cache(compiler, patch_cmake, probes_cmake=None, cache_root=None):
+    """Return an existing cached Windows SDL3 CMake dir without building, or None."""
+    patch_cmake = Path(patch_cmake)
+    probes_cmake = Path(probes_cmake) if probes_cmake is not None else patch_cmake.with_name("llvm_mingw_probes.cmake")
+    if not patch_cmake.is_file() or not probes_cmake.is_file():
+        return None
+    compiler_id = _windows_clang_x64_id(compiler)
+    if compiler_id is None:
+        return None
+    stamp = _windows_sdl3_stamp(patch_cmake, probes_cmake, compiler_id)
+    prefix = windows_sdl3_cache_dir(cache_root, stamp=stamp)
+    return _find_cached_windows_sdl3_cmake_dir(prefix, stamp)
+
+
+def ensure_windows_sdl3_cache(build_dir, compiler, ninja_exe, patch_cmake,
+                              probes_cmake=None, jobs=None, cache_root=None):
+    """Return a cached Windows patched SDL3 CMake dir, building it once into %LOCALAPPDATA%\\doa2u-re.
+
+    Returns None if the cache build cannot complete (the caller falls back to CMake's FetchContent).
+    """
+    patch_cmake = Path(patch_cmake)
+    probes_cmake = Path(probes_cmake) if probes_cmake is not None else patch_cmake.with_name("llvm_mingw_probes.cmake")
+    if not patch_cmake.is_file() or not probes_cmake.is_file():
+        return None
+    compiler_id = _windows_clang_x64_id(compiler)
+    if compiler_id is None:
+        return None
+    expected_stamp = _windows_sdl3_stamp(patch_cmake, probes_cmake, compiler_id)
+    prefix = windows_sdl3_cache_dir(cache_root, stamp=expected_stamp)
+    cached = _find_cached_windows_sdl3_cmake_dir(prefix, expected_stamp)
+    if cached is not None:
+        return cached
+    cmake_exe = shutil.which("cmake")
+    if not (cmake_exe and compiler and ninja_exe):
+        return None
+    rel, url, digest = CMAKE_WINDOWS_DOWNLOADS[0]
+    archive = Path(build_dir) / rel
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    staging = prefix.with_name(f"{prefix.name}.tmp-{os.getpid()}")
+    shutil.rmtree(staging, ignore_errors=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="doa2u-sdl3-", dir=prefix.parent) as work:
+            work_path = Path(work)
+            tarball = archive if (archive.is_file() and sha256(archive) == digest) else (work_path / rel)
+            if tarball != archive:
+                fetch_verified(url, digest, tarball, rel)
+            src_root = work_path / "src"
+            src_root.mkdir()
+            with tarfile.open(tarball, "r:gz") as tf:
+                tf.extractall(src_root, filter="data")
+            src_dir = src_root / "SDL3-3.4.16"
+            d3d12_c = src_dir / "src" / "gpu" / "d3d12" / "SDL_gpu_d3d12.c"
+            if not (src_dir / "CMakeLists.txt").is_file() or not d3d12_c.is_file():
+                return None
+            patch_script = work_path / "apply_patch.cmake"
+            patch_script.write_text(
+                f'include("{patch_cmake.as_posix()}")\n'
+                f'recomp_patch_sdl3_d3d12("{d3d12_c.as_posix()}")\n',
+                encoding="utf-8",
+            )
+            subprocess.run([cmake_exe, "-P", str(patch_script)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            sdl_build = work_path / "build"
+            compiler = Path(compiler)
+            ninja_exe = Path(ninja_exe)
+            cfg = [
+                cmake_exe, "-S", str(src_dir), "-B", str(sdl_build), "-G", "Ninja",
+                "-C", str(probes_cmake),
+                "-DCMAKE_BUILD_TYPE=Release",
+                f"-DCMAKE_MAKE_PROGRAM={ninja_exe.as_posix()}",
+                f"-DCMAKE_C_COMPILER={compiler.as_posix()}",
+                f"-DCMAKE_CXX_COMPILER={compiler.with_name('clang++.exe').as_posix()}",
+                f"-DCMAKE_INSTALL_PREFIX={staging.as_posix()}",
+                *WINDOWS_SDL3_CMAKE_ARGS,
+            ]
+            build_jobs = str(max(1, int(jobs or max(2, (os.cpu_count() or 4) // 2))))
+            subprocess.run(cfg, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([cmake_exe, "--build", str(sdl_build), "--parallel", build_jobs],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run([cmake_exe, "--install", str(sdl_build)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (staging / ".doa2u-sdl3-ready").write_text(expected_stamp, encoding="utf-8")
+            if prefix.exists():
+                cached = _find_cached_windows_sdl3_cmake_dir(prefix, expected_stamp)
+                if cached is not None:
+                    shutil.rmtree(staging, ignore_errors=True)
+                    return cached
+                shutil.rmtree(prefix, ignore_errors=True)
+            for attempt in range(30):
+                try:
+                    os.replace(staging, prefix)
+                    break
+                except PermissionError:
+                    # Another worktree with the same stamp may have won the race.
+                    cached = _find_cached_windows_sdl3_cmake_dir(prefix, expected_stamp)
+                    if cached is not None:
+                        shutil.rmtree(staging, ignore_errors=True)
+                        return cached
+                    if attempt == 29:
+                        raise
+                    time.sleep(0.5)
+            return _find_cached_windows_sdl3_cmake_dir(prefix, expected_stamp)
+    except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError):
+        shutil.rmtree(staging, ignore_errors=True)
+        return None
+
+
+def prefetch_cmake_downloads(build_dir, platform_name=None, need_sdl3=True):
     """Download missing CMake archives concurrently into build_dir.
 
     Best-effort: CMake's own download helper verifies the same hashes and retries any miss.
@@ -399,12 +597,16 @@ def prefetch_cmake_downloads(build_dir, platform_name=None):
     build_dir = Path(build_dir)
     target = sys.platform if platform_name is None else platform_name
     if target == "win32":
-        entries = CMAKE_DOWNLOADS
+        entries = CMAKE_DOWNLOADS if need_sdl3 else (CMAKE_WINDOWS_DOWNLOADS[1:] + CMAKE_COMMON_DOWNLOADS)
     elif target.startswith("linux"):
         need_sdl3 = not _has_system_sdl3() and _find_cached_sdl3_cmake_dir(linux_sdl3_cache_dir()) is None
-        entries = (CMAKE_LINUX_SDL3_DOWNLOAD if need_sdl3 else ()) + CMAKE_COMMON_DOWNLOADS
+        entries = (
+            (CMAKE_LINUX_SDL3_DOWNLOAD if need_sdl3 else ())
+            + CMAKE_NON_WINDOWS_DOWNLOADS
+            + CMAKE_COMMON_DOWNLOADS
+        )
     else:
-        entries = CMAKE_COMMON_DOWNLOADS
+        entries = CMAKE_NON_WINDOWS_DOWNLOADS + CMAKE_COMMON_DOWNLOADS
     missing = []
     mismatches = []
     for rel, url, digest in entries:

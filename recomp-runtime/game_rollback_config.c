@@ -22,7 +22,7 @@ static const char *const doa2u_live_page_names[] = {
    per-machine camera shakes that draw from it after fight logic, and 0xdb030
    reseeds it before fight logic on every frame from batch 10 on. */
 static const RecompRamRange doa2u_hash_kept[] = {
-    {0x00863a8cu, 0x0087d56cu}, /* up to g_game_mode_frame_counter, frames since boot */
+    {0x00875c10u, 0x0087d56cu}, /* g_spectator_view_mode up to g_game_mode_frame_counter; 0x855c10-0x875c0f is draw-only matrix scratch */
     {0x0087d570u, 0x0087f53cu},
     {0x008a3968u, 0x008a396cu}, /* g_battle_state */
     {0x00f09b88u, 0x00f09b8cu}, /* RNG reseed: lockstep token */
@@ -80,9 +80,16 @@ static const RecompRamRange doa2u_hash_kept[] = {
    is 1 online).
    Also per-player or never read by a Live fight: XGetLaunchInfo's result
    (0x877ca8), launch type (0x87d230) and 3 KB LAUNCH_DATA buffer
-   (0x879cf0-0x87a8f0); the dynamic XPhysicalAlloc / VirtualAlloc and
-   model-section pointer table (0x87cfc0-0x87d0c8, written by FUN_000d8500,
-   fighter_slot_model_setup and FUN_00282390); write-only round-end and
+   (0x879cf0-0x87a8f0); back-buffer size and aspect globals (0x877ea0 float,
+   0x8783b8 u16 width, 0x87d3b0 u16 height, written by FUN_000d86c0 and host
+   display settings; 0x8783ba/bb stay hashed); the dynamic XPhysicalAlloc /
+   VirtualAlloc and model-section pointer table (0x87cfc0-0x87d0c8, written by
+   FUN_000d8500, fighter_slot_model_setup and FUN_00282390); post-match win/draw
+   counts (g_match_result_counts 0x87cfb4-0x87cfb9, incremented by
+   battle_round_end 0xcbe80 and read only by the offline Versus scoreboard
+   0xbde80) and the post-match counter byte (0x87d49c, incremented by
+   battle_state_round_result 0xce8e0 with only an offline wrap in 0xc7c80,
+   never cleared on returning-winner/rematch paths); write-only round-end and
    offline 1P bytes (0x877c98-0x877c9a, 0x877cb5, 0x8783a0-0x8783a2, zero
    readers in the XBE); offline continue countdown (0x879c58), ladder check
    (0x87d3f0-0x87d3f2), score/win accumulators (0x87d3f8-0x87d400) and time
@@ -100,19 +107,20 @@ static const RecompRamRange doa2u_hash_own[] = {
     {0x00877ca4u, 0x00877ca6u}, /* last hit attack slot (0xd2e00; read only by 0x53680 draw) */
     {0x00877ca8u, 0x00877cacu}, /* g_launch_info_result */
     {0x00877cb5u, 0x00877cb6u}, /* battle_one_human_fight_setup write-only */
-    {0x00877e9cu, 0x00877ea0u}, /* g_view_half_tan_y */
-    {0x00877ea4u, 0x00877ea8u}, {0x00877eb0u, 0x00877ef0u}, /* the world matrix */
+    {0x00877e9cu, 0x00877ea8u}, /* g_view_half_tan_y, g_back_buffer_width_over_height */
+    {0x00877eb0u, 0x00877ef0u}, /* the world matrix */
     {0x00877ef4u, 0x00877ef8u}, {0x00878300u, 0x00878304u}, /* g_view_half_sin_y */
     {0x00878390u, 0x00878391u}, /* g_pause_menu_player */
     {0x00878393u, 0x00878394u}, /* g_language: only text and menus read it */
     {0x0087839cu, 0x008783a2u}, /* g_view_half_cos_y, battle_round_end write-only */
     {0x008783a4u, 0x008783a8u}, {0x008783a9u, 0x008783aau}, /* g_stage_slot */
     {0x008783b5u, 0x008783b6u}, /* the 2P stage rotation */
+    {0x008783b8u, 0x008783bau}, /* g_back_buffer_width (u16; 0x8783ba/bb stay hashed) */
     {0x008783e0u, 0x008783e1u}, {0x008783e8u, 0x008783ecu},
-    /* demo: copies of each fighter's position that stage effects read */
-    {0x008785f0u, 0x008786ecu}, {0x00878730u, 0x0087876cu}, {0x008787b0u, 0x008787ecu},
-    {0x008789f0u, 0x00878aecu}, {0x00878b30u, 0x00878b6cu}, {0x00878bb0u, 0x00878becu},
-    {0x008794f0u, 0x008795ecu}, {0x008796f0u, 0x008799f0u},
+    /* demo: unused bone position slots (including each final vec4 .w) */
+    {0x008785f0u, 0x008786f0u}, {0x00878730u, 0x00878770u}, {0x008787b0u, 0x008787f0u},
+    {0x008789f0u, 0x00878af0u}, {0x00878b30u, 0x00878b70u}, {0x00878bb0u, 0x00878bf0u},
+    {0x008794f0u, 0x008795f0u}, {0x008796f0u, 0x008799f0u},
     {0x00879bf0u, 0x00879bf2u}, /* the music rotation, g_player_pick_side */
     {0x00879bf4u, 0x00879bfcu}, /* g_view_half_tan_x, the field of view */
     {0x00879c00u, 0x00879c04u}, {0x00879c10u, 0x00879c50u}, /* the view matrix */
@@ -128,16 +136,19 @@ static const RecompRamRange doa2u_hash_own[] = {
     {0x0087bfa0u, 0x0087c7a0u}, /* fighter slot 2 second bone bank */
     {0x0087cfa4u, 0x0087cfa6u}, /* g_stage_ids */
     {0x0087cfacu, 0x0087cfb0u},
+    {0x0087cfb4u, 0x0087cfbau}, /* g_match_result_counts (u16[3]; 0x87cfba g_match_kept_side stays) */
     {0x0087cfc0u, 0x0087d0c8u}, /* dynamic allocator and fighter model-section pointers */
     {0x0087d0d8u, 0x0087d108u}, /* time per offline ladder opponent */
     {0x0087d214u, 0x0087d224u}, {0x0087d228u, 0x0087d22du}, /* g_view_half_cos_x, g_hud_stage_flash */
     {0x0087d230u, 0x0087d234u}, /* g_launch_data_type */
     {0x0087d360u, 0x0087d3a0u}, /* the projection matrix */
     {0x0087d3a4u, 0x0087d3a8u},
+    {0x0087d3b0u, 0x0087d3b2u}, /* g_back_buffer_height (u16) */
     {0x0087d3b4u, 0x0087d3b6u}, /* last hit hurtbox index (0xd2e00; leftover from earlier fights) */
     {0x0087d3ecu, 0x0087d3edu}, /* g_tag_stage_rotation_index */
     {0x0087d3f0u, 0x0087d400u}, /* offline ladder, view cone, offline score counters */
     {0x0087d488u, 0x0087d48du}, /* camera eye Y, g_team_stage_rotation_index */
+    {0x0087d49cu, 0x0087d49du}, /* post-match count (0xce8e0; offline wrap only, 0x87d49d stays) */
     {0x0087d49eu, 0x0087d49fu}, /* UI/demo flag (0x68250/0x682f0); 0x87d49f camera side stays hashed */
     {0x0087d578u, 0x0087d5a4u}, {0x0087d5a8u, 0x0087d5dcu}, /* demo: the scene manager */
     {0x0087d618u, 0x0087d63cu}, {0x0087d640u, 0x0087d644u}, /* demo */
@@ -212,6 +223,7 @@ const RecompGameRollbackConfig recomp_game_rollback_doa2u = {
         .match_exclude_value = 0u,
         .tasks_suspended_addr = 0x008783c9u,
         .round_timer_addr = 0x0087ae08u,
+        .round_timer_hundredths_addr = 0x0087d400u, /* g_round_timer_hundredths (round_timer_tick, 0x119320) */
         .fighter_life_addr = 0x0087ae54u,
         .fighter_life_stride = 0x94u,
         .round_live_battle_state_addr = 0u,
@@ -243,6 +255,7 @@ const RecompGameRollbackConfig recomp_game_rollback_doa2u = {
         .lockstep_flags = 0x00f0a548u,
         .lockstep_player0 = 0x00f1a190u,
         .lockstep_player1 = 0x00f1a198u,
+        .lockstep_player0_side = 0x00f1a1a4u,
         .online_host_task = 0x00f1c93cu,
         .frontend_active_pad = 0x00df57bcu,
 
@@ -266,6 +279,7 @@ const RecompGameRollbackConfig recomp_game_rollback_doa2u = {
         .hash_own = doa2u_hash_own,
         .hash_own_count = sizeof doa2u_hash_own / sizeof *doa2u_hash_own,
         .window_start_frame = 10u,
+        .desync_voids_ranking = true,
         .session_clear_ranges = doa2u_session_clear_ranges,
         .session_clear_range_count = sizeof doa2u_session_clear_ranges / sizeof *doa2u_session_clear_ranges,
         .round_start_clear_ranges = doa2u_round_start_clear_ranges,

@@ -38,6 +38,10 @@ bool recomp_costume_inject_draw(uint32_t vertex_data, const float world[16],
     const float *template_material /* D3DMATERIAL8, 17 floats, or NULL */,
     const RecompD3d8SceneLights *scene_lights /* or NULL */);
 
+/* Draws the last fighter pass's accessories; installed as
+   recomp_d3d8_intercept_flush_hook. */
+void recomp_costume_inject_flush(void);
+
 /* Free camera / photo mode integration: resolve a fighter bank to its swimsuit
    menu bank (identical outside Story cutscenes; Story cutscenes can put the
    player in the opposing slot's team), browse that bank's suit (0-3), and

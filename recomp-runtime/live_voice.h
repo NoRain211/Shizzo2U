@@ -28,7 +28,9 @@
    Receiving: each remote talker's frames go through a small jitter buffer
    (40-60 ms), lost frames are concealed from the next frame's FEC or Opus PLC
    for up to 60 ms, and the PCM plays on a host voice slot of its own, scaled
-   by RECOMP_VOICE_VOLUME (percent, 0..200, default 100). */
+   by PC SETTINGS' Voice Chat Volume or RECOMP_VOICE_VOLUME, which outranks it
+   (percent, 0..200, default 100). Players muted on this PC (live_mute.h) are
+   not heard; they still hear this one. */
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -41,6 +43,13 @@ extern "C" {
 void recomp_live_voice_pump(uint64_t now_ms);
 void recomp_live_voice_reset(void);
 bool recomp_live_voice_preview_active(void);
+void recomp_live_voice_set_volume(unsigned percent);
+/* Effective voice-chat gain (0.0..2.0, default 1.0): RECOMP_VOICE_VOLUME when
+   set, else PC SETTINGS' Voice Chat Volume. Shared by Opus and native XHV. */
+float recomp_live_voice_gain(void);
+/* Whether everyone at this virtual address is silenced, someone by this PC's
+   mute list: the transport then drops the game's own voice from it too. */
+bool recomp_live_voice_muted_from(uint32_t ina);
 /* voice_is_talking (0x2a6bd0) for one XUID: true with *talking set when the
    host answers for it (a registered, unmuted remote talker on an Opus peer:
    a frame played in the last 200 ms); false leaves the game's own answer,

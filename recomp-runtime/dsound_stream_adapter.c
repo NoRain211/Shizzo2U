@@ -278,10 +278,8 @@ static void stream_process(void)
            Only the XHV library (0x2c42d2) creates streams, so this is all voice. */
         if (vol > DSSTREAM_VOL_MIN && !recomp_live_voice_preview_active() && !recomp_voice_output_off()) {
             const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
-            recomp_dsound_output_lock();
-            recomp_audio_output_submit(audio_slot(s), pcm, pkt.max_size,
+            recomp_xvoice_submit_pcm(audio_slot(s), pcm, pkt.max_size,
                 s->queue.sample_rate, s->queue.channels, s->queue.bits_per_sample, vol);
-            recomp_dsound_output_unlock();
         }
     }
     kernel_return(3u, RECOMP_XMO_S_OK);

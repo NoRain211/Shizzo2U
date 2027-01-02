@@ -307,15 +307,49 @@ void test_combat_and_subtitles(const char *folder)
     const uint16_t want_inp[] = {'6', 'F', 0u};
     expect("command list relocates and swaps for Christie side",
         cmd_list_calls == 2u && her_pages >= RUNNER_MEMORY && her_counts >= RUNNER_MEMORY &&
-        cmd_list_seen[3] == 0u && *b(her_counts) == 1u && *b(her_counts + 1u) == 0u &&
+        cmd_list_seen[3] == 0u && *b(her_counts) == 2u && *b(her_counts + 1u) == 0u &&
         memcmp(b(her_title), want_title, sizeof want_title) == 0 &&
         en_ptr >= RUNNER_MEMORY && memcmp(b(en_ptr), want_en, sizeof want_en) == 0 &&
-        *u(page0 + 8u) == 0x31u &&
+        *u(page0 + 8u) == 0x31u && *u(page0 + 48u + 8u) == 0x39u &&
         inp_ptr >= RUNNER_MEMORY && memcmp(b(inp_ptr), want_inp, sizeof want_inp) == 0 &&
         mv_ptr >= RUNNER_MEMORY && *(uint16_t *)(void *)b(mv_ptr) == 0x0141u &&
         *(uint16_t *)(void *)b(mv_ptr - 2u) == 0xffffu &&
         *u(CMD_LIST_PAGES) == zack_pages && *u(CMD_LIST_COUNTS) == zack_counts &&
         *u(CMD_LIST_TITLES) == zack_title && *u(CMD_LIST_JP_WIDTHS) == zack_jp);
+    /* Exercise header (0x28cf30) swaps Christie's 6-language "While running" strings over
+       0x670bb8[0x3d2] and passes sit=0x31 only for her running (sit=0x39) entries. */
+    const uint32_t crouch_row = LOCALIZED_TEXT_TABLE + CMD_LIST_CROUCH_TEXT_ID * 6u * 4u;
+    for (unsigned lang = 0u; lang < 6u; ++lang) *u(crouch_row + lang * 4u) = 0x00500000u + lang * 0x10u;
+    const uint32_t entry_buf = BUFFER + 0x100u;
+    memset(b(entry_buf), 0, 48u);
+    *b(SPARRING_EXERCISE_SIDE) = 0u;
+    *u(entry_buf + 8u) = 0x39u;
+    cmd_list_header_calls = 0u;
+    call(0x0028cf30u, 2u, entry_buf, 0x26u, 0u);
+    bool running_texts_ok = true;
+    for (unsigned lang = 0u; lang < 6u; ++lang) {
+        const uint16_t want[3] = {'R', (uint16_t)('0' + lang), 0u};
+        if (cmd_list_header_texts[lang] < RUNNER_MEMORY ||
+            memcmp(b(cmd_list_header_texts[lang]), want, sizeof want) != 0 ||
+            *u(crouch_row + lang * 4u) != 0x00500000u + lang * 0x10u)
+            running_texts_ok = false;
+    }
+    expect("exercise header swaps and restores 6-language running label for Christie",
+        cmd_list_header_calls == 1u && cmd_list_header_sit == 0x31u &&
+        *u(entry_buf + 8u) == 0x39u && running_texts_ok);
+    *u(entry_buf + 8u) = 0x31u;
+    call(0x0028cf30u, 2u, entry_buf, 0x26u, 0u);
+    expect("exercise header keeps crouching label unchanged",
+        cmd_list_header_calls == 2u && cmd_list_header_sit == 0x31u &&
+        cmd_list_header_texts[1] == 0x00500010u);
+    *b(SPARRING_EXERCISE_SIDE) = 1u; /* KASUMI */
+    *u(entry_buf + 8u) = 0x39u;
+    call(0x0028cf30u, 2u, entry_buf, 0x26u, 0u);
+    expect("exercise header ignores non-Christie side",
+        cmd_list_header_calls == 3u && cmd_list_header_sit == 0x39u &&
+        cmd_list_header_texts[1] == 0x00500010u);
+    *b(SPARRING_EXERCISE_SIDE) = 0u;
+
     call(0x0028b590u, 3u, CHRISTIE, 0u, 0u);
     const bool next_todo_ok = cmd_list_seen[0] == her_pages && *u(CMD_LIST_PAGES) == zack_pages;
     call(0x0028b760u, 3u, KASUMI, 0u, 0u);
@@ -661,6 +695,30 @@ void test_combat_and_subtitles(const char *folder)
     call(0x11e640u, 1u, SPARRING, 0u, 0u);
     expect("bad subtitle offset rejects the whole file", *u(0x690348u + CHRISTIE * 4u) == 0x69032cu);
     expect("bad win camera duration rejects the whole file", *u(WIN_CAMERAS + CHRISTIE * 4u) == 0x0063c1f8u);
+    /* Legacy 40-byte command_list.bin (flags=0) loads without running labels;
+       unknown flags (>1) or invalid running-sit offsets reject the file. */
+    *b(her + 1u) = CHRISTIE;
+    *b(SPARRING_EXERCISE_SIDE) = 0u;
+    write_command_list(folder, 0u, false);
+    recomp_christie_install_assets();
+    cmd_list_calls = 0u;
+    call(0x0028d580u, 1u, 0u, 0u, 0u);
+    *u(entry_buf + 8u) = 0x39u;
+    call(0x0028cf30u, 2u, entry_buf, 0x26u, 0u);
+    expect("legacy 40-byte command_list.bin still loads and passes 0x28cf30 through",
+        cmd_list_calls == 1u && cmd_list_seen[0] >= RUNNER_MEMORY &&
+        cmd_list_header_sit == 0x39u && cmd_list_header_texts[1] == 0x00500010u);
+    write_command_list(folder, 2u, false);
+    recomp_christie_install_assets();
+    cmd_list_calls = 0u;
+    call(0x0028d580u, 1u, 0u, 0u, 0u);
+    expect("command_list.bin rejects unknown flags", cmd_list_calls == 1u && cmd_list_seen[0] == zack_pages);
+    write_command_list(folder, 1u, true);
+    recomp_christie_install_assets();
+    cmd_list_calls = 0u;
+    call(0x0028d580u, 1u, 0u, 0u, 0u);
+    expect("command_list.bin rejects bad running-sit offset", cmd_list_calls == 1u && cmd_list_seen[0] == zack_pages);
+    write_command_list(folder, 1u, false);
     write_subtitles(folder, false);
     expect("digest includes subtitles", before_subs != recomp_christie_digest());
     const uint64_t before_win_cams = recomp_christie_digest();

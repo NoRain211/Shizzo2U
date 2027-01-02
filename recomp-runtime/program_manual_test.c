@@ -153,23 +153,29 @@ RecompFunction recomp_dsound_api_lookup_manual(uint32_t address)
 
 static RecompFunction stub_live_fight_render_task;
 static RecompFunction stub_multi_cloth_render_task;
+static RecompFunction stub_multi_cloth_physics_init;
+static RecompFunction stub_fighter_props_physics_init;
 static bool stub_skip_hidden_draw;
 static int dummy_live_fight_calls, dummy_multi_cloth_calls;
+static int dummy_multi_cloth_phys_calls, dummy_fighter_props_phys_calls;
 static void dummy_live_fight_render_task(void) { ++dummy_live_fight_calls; }
 static void dummy_multi_cloth_render_task(void) { ++dummy_multi_cloth_calls; }
+static void dummy_multi_cloth_physics_init(void) { ++dummy_multi_cloth_phys_calls; }
+static void dummy_fighter_props_physics_init(void) { ++dummy_fighter_props_phys_calls; }
 
 static bool stub_accessory_item;
-static RecompFunction accessory_item_body;
+static RecompFunction accessory_item_body, view_test_body;
 static void dummy_live_accessory_item(void) {}
 static void dummy_decomp_accessory_item(void) {}
 
 RecompFunction recomp_live_fight_lookup(uint32_t address)
 {
-    if (stub_accessory_item && address == 0x00053680u) return dummy_live_accessory_item;
+    if (stub_accessory_item && (address == 0x00053680u || address == 0x00286790u)) return dummy_live_accessory_item;
     return address == 0x0005a740u ? stub_live_fight_render_task : NULL;
 }
 
 void recomp_live_set_accessory_item_body(RecompFunction body) { accessory_item_body = body; }
+void recomp_live_set_view_test_body(RecompFunction body) { view_test_body = body; }
 
 RecompFunction recomp_live_tv_lookup(uint32_t address)
 {
@@ -223,7 +229,8 @@ bool recomp_live_tv_spectating(void) { return false; }
 
 RecompFunction recomp_game_decomp_lookup_manual(uint32_t address)
 {
-    return stub_accessory_item && address == 0x00053680u ? dummy_decomp_accessory_item : NULL;
+    return stub_accessory_item && (address == 0x00053680u || address == 0x00286790u)
+        ? dummy_decomp_accessory_item : NULL;
 }
 
 RecompFunction recomp_fiber_lookup_manual(uint32_t address)
@@ -280,6 +287,10 @@ static void dummy_extra_start_read(void) { ++stub_extra_read_calls; }
 static void dummy_extra_unlocked(void) { ++stub_extra_unlocked_calls; }
 static void dummy_christie_start_read(void) { ++stub_christie_read_calls; }
 static void dummy_christie_unlocked(void) { ++stub_christie_unlocked_calls; }
+static void dummy_christie_award(void) { }
+static RecompFunction award_base;
+void sub_000DC640(void) { }
+void recomp_costume_unlocks_award(RecompFunction base) { award_base = base; }
 
 void recomp_extra_costumes_start_read_with_fallback(RecompFunction fallback)
 {
@@ -305,13 +316,24 @@ RecompFunction recomp_big_xpr_lookup_manual(uint32_t address)
 }
 RecompFunction recomp_multi_cloth_lookup_manual(uint32_t address)
 {
-    return address == 0x0005a740u ? stub_multi_cloth_render_task : NULL;
+    if (address == 0x000587f0u) return stub_multi_cloth_physics_init;
+    if (address == 0x0005a740u) return stub_multi_cloth_render_task;
+    return NULL;
+}
+void recomp_multi_cloth_physics_init_with_base(RecompFunction base)
+{
+    if (base != NULL) base();
+    if (stub_multi_cloth_physics_init != NULL) stub_multi_cloth_physics_init();
 }
 void recomp_multi_cloth_set_hidden_frame(bool hidden) { (void)hidden; }
 void recomp_multi_cloth_render_task_with_base(RecompFunction base)
 {
     if (base != NULL) base();
     if (stub_multi_cloth_render_task != NULL) stub_multi_cloth_render_task();
+}
+RecompFunction recomp_fighter_props_lookup_manual(uint32_t address)
+{
+    return address == 0x000587f0u ? stub_fighter_props_physics_init : NULL;
 }
 RecompFunction recomp_cpu_costume_lookup_manual(uint32_t address)
 {
@@ -388,6 +410,7 @@ RecompFunction recomp_christie_lookup_manual(uint32_t address)
     if (!stub_chain_hooks) return NULL;
     if (address == 0x000d6f60u) return dummy_christie_start_read;
     if (address == 0x0011e410u || address == 0x0011ed40u) return dummy_christie_unlocked;
+    if (address == 0x000dc640u) return dummy_christie_award;
     return NULL;
 }
 RecompFunction recomp_sparring_dummy_lookup_manual(uint32_t address)
@@ -405,6 +428,17 @@ uint32_t recomp_kernel_video_flags(void) { return video_flags; }
 float recomp_kernel_widescreen_aspect(void) { return screen_aspect; }
 void sub_00034280(void) {}
 void sub_000216E0(void) {}
+static bool frame_clock;
+static unsigned file_reads, blocks_left, stream_ticks;
+bool recomp_xapi_frame_clock_enabled(void) { return frame_clock; }
+unsigned recomp_kernel_file_reads(void) { return file_reads; }
+void sub_002FD990(void)
+{
+    ++stream_ticks;
+    if (blocks_left != 0u) --blocks_left, ++file_reads;
+    recomp_runtime.registers.eax = 0u;
+    recomp_runtime.registers.esp += 4u;
+}
 static unsigned guest_talk_calls;
 static uint64_t asked_xuid;
 static bool host_answers;
@@ -808,7 +842,21 @@ static int test_fighter_render_task_multi_cloth(void)
     stub_accessory_item = true;
     ok &= recomp_lookup_manual(0x00053680u) == dummy_live_accessory_item &&
         accessory_item_body == dummy_decomp_accessory_item;
+    ok &= recomp_lookup_manual(0x00286790u) == dummy_live_accessory_item &&
+        view_test_body == dummy_decomp_accessory_item;
     stub_accessory_item = false;
+
+    /* 0x587f0 chains fighter_props (base) into multi_cloth when both hook it. */
+    stub_multi_cloth_physics_init = dummy_multi_cloth_physics_init;
+    stub_fighter_props_physics_init = dummy_fighter_props_physics_init;
+    dummy_multi_cloth_phys_calls = dummy_fighter_props_phys_calls = 0;
+    RecompFunction phys_fn = recomp_lookup_manual(0x000587f0u);
+    ok &= phys_fn != NULL && phys_fn != dummy_multi_cloth_physics_init &&
+        phys_fn != dummy_fighter_props_physics_init;
+    phys_fn();
+    ok &= dummy_fighter_props_phys_calls == 1 && dummy_multi_cloth_phys_calls == 1;
+    stub_multi_cloth_physics_init = NULL;
+    stub_fighter_props_physics_init = NULL;
     return ok;
 }
 
@@ -841,8 +889,38 @@ static int test_extra_costumes_christie_chaining(void)
     unlocked_tail();
     ok &= stub_christie_unlocked_calls == 2u && stub_extra_unlocked_calls == 2u;
 
+    /* 0xdc640: costume_unlocks awards first, over christie's skip or the game's own award. */
+    recomp_lookup_manual(0x000dc640u)();
+    ok &= award_base == dummy_christie_award;
     stub_chain_hooks = false;
+    recomp_lookup_manual(0x000dc640u)();
+    ok &= award_base == sub_000DC640;
     return ok;
+}
+
+/* One vblank drains a file offline, one block on the frame clock, and a file
+   that never ends still hands the thread back. */
+static int test_stream_middleware_tick(void)
+{
+    const struct { bool clock; unsigned blocks, ticks, left; } cases[] = {
+        {false, 0u, 1u, 0u}, {false, 5u, 6u, 0u}, {true, 5u, 1u, 4u}, {false, 100u, 32u, 68u},
+    };
+    RecompFunction tick = recomp_lookup_manual(0x002fd990u);
+    if (tick == NULL) return 0;
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        frame_clock = cases[i].clock;
+        blocks_left = cases[i].blocks;
+        stream_ticks = 0u;
+        recomp_runtime.registers.esp = 0x1000u;
+        tick();
+        if (stream_ticks != cases[i].ticks || blocks_left != cases[i].left ||
+            recomp_runtime.registers.esp != 0x1004u) {
+            fprintf(stderr, "FAIL stream tick %u: %u ticks, %u left\n", i, stream_ticks, blocks_left);
+            return 0;
+        }
+    }
+    frame_clock = false;
+    return 1;
 }
 
 int main(void)
@@ -854,7 +932,7 @@ int main(void)
         !test_boot_opening_skip() || !test_launch_new_image() || !test_culling_shape() ||
         !test_voice_is_talking() || !test_lobby_voice_icon() || !test_voice_codec_cpu_probes() ||
         !test_observe_battle_bgm_select() || !test_fighter_render_task_multi_cloth() ||
-        !test_extra_costumes_christie_chaining()) return 1;
+        !test_extra_costumes_christie_chaining() || !test_stream_middleware_tick()) return 1;
     RecompFunction init_segment = recomp_lookup_manual(0x002bd531u);
     if (init_segment == NULL) return 1;
     recomp_runtime.registers.esp = 0x1000u;

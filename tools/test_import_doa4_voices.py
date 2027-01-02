@@ -3,7 +3,9 @@ import io
 import json
 import os
 import struct
+import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 from test_import_soundtrack import xdvdfs_image
@@ -108,6 +110,37 @@ class BankTests(unittest.TestCase):
             files = voices.decode_bank(afs, entries, "zac", out, "ffmpeg")
         self.assertEqual(files, {0: "zac_000_068_down.wav"})
         run.assert_called_once()
+
+    def test_clips_decode_together_and_are_listed_in_wave_order(self):
+        afs, entries = voice_entries(make_wave_bank([(1, 48000, 4)] * 3), sound_bank_image([("zac_hit", 0)]))
+        last_done = threading.Event()
+        sources = []
+
+        def run(command, **_kwargs):
+            source, target = command[command.index("-i") + 1], command[-1]
+            sources.append(source)
+            if "_000" in os.path.basename(target):
+                self.assertTrue(last_done.wait(10), "the clips decoded one at a time")
+            wav(target, [0] * 48000)
+            if "_002" in os.path.basename(target):
+                last_done.set()
+
+        rows = []
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(voices.os, "cpu_count", return_value=4), \
+                mock.patch.object(voices.subprocess, "run", side_effect=run):
+            files = voices.decode_bank(afs, entries, "zac", out, "ffmpeg", rows)
+            self.assertEqual(sorted(os.listdir(out)), sorted(files.values()))
+        self.assertEqual(list(files), [0, 1, 2])
+        self.assertEqual([row[1:4] for row in rows], [[n, files[n], "1.00"] for n in range(3)])
+        self.assertEqual(len(set(sources)), 3)
+
+    def test_a_failed_decode_is_raised_and_leaves_no_scratch(self):
+        afs, entries = voice_entries(make_wave_bank([(1, 48000, 4)] * 3), sound_bank_image([("zac_hit", 0)]))
+        error = subprocess.CalledProcessError(1, "ffmpeg")
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(voices.subprocess, "run", side_effect=error):
+            with self.assertRaises(subprocess.CalledProcessError):
+                voices.decode_bank(afs, entries, "zac", out, "ffmpeg")
+            self.assertEqual(os.listdir(out), [])
 
     def test_a_short_entry_table_is_reported_not_indexed(self):
         with self.assertRaises(ValueError):

@@ -35,31 +35,34 @@ at 60 fps, but at up to 4K, in widescreen, and with a few extras.
 
 ## Highlights
 
+- **Two games from one disc**: **DOA2 Ultimate** and **DOA1 Ultimate**.
 - **Up to 4K and widescreen**, including 21:9 and 32:9 ultrawide, with
-  anti-aliasing and sharpening.
+  anti-aliasing, sharpening and **120–240 fps interpolation** (the game still
+  runs at 60 Hz).
 - **Online play** through the game's own Xbox Live menus, with rollback
   netcode. See [Xbox Live](docs/xbox-live.md).
+- **48 kHz Opus voice chat, text chat and DOA TV spectating.**
 - **Any controller**: Xbox, PlayStation and others, or the keyboard. Rebind
   buttons from the game's Options menu.
 - **Everything unlocked** from the start, or earn it yourself if you prefer.
+- **Playable Christie**, imported from your own Japanese or European DOA3 disc.
+- **Imported costumes** from DOA1, DOA1 Ultimate, DOA2: Hardcore, DOA3 and
+  DOA4, plus **DOAXBV and Xtreme 2 swimsuits**, all built from your own discs.
+  See [DOAXBV swimsuits](docs/doaxbv-swimsuits.md).
 - **Jukebox** with the game's music, plus the soundtracks of the series' third and
   fourth games from your own discs, and the option to swap any track in the game.
 - **Hit voices** from your own copy of the series' fourth game, since this
   game's fighters are silent when hit.
-- **DOAXBV swimsuits**: the women can wear their Xtreme Beach Volleyball
-  swimsuits, switched live in a fight, built from your own disc. See
-  [DOAXBV swimsuits](docs/doaxbv-swimsuits.md).
+- **Training tools**: **Frame Data, Frame Meter and Hold Feedback**.
 - **Extras**: a dynamic KO replay, combo damage and stun readouts, life bar
   colours, a free camera for screenshots.
 - **Mods and texture packs**: drop files in a folder, no rebuild needed. See
   [how to use mods](docs/features.md#mods-custom-textures-and-prompts).
-  Moveset mods work too: put the `.bin` and `.mot` files together in
-  `mods/<mod>/DOA2/datahdd.afs/`, under their original names. Files left loose
-  in `mods/<mod>/` are ignored.
 - **Steam Deck** support.
 
 The full list, with every option explained, is in
-[Features and status](docs/features.md).
+[Features and status](docs/features.md). Not everything has been played through:
+see [what is verified and what is experimental](docs/features.md#status-and-known-issues).
 
 ## How to play
 
@@ -70,17 +73,20 @@ You need **Windows 10/11 (64-bit)**, **macOS**, or **Linux / Steam Deck**, about
    [latest release](https://github.com/NoRain211/Shizzo2U/releases/latest) and
    extract it to a short path, such as `C:\Shizzo2U`.
 2. On Windows, open `Launcher.exe` and drag your ISO onto it. Setup takes about 10
-   minutes and needs nothing else installed. On macOS, Linux, or Steam Deck, install
+   minutes, builds both **DOA2 Ultimate** and **DOA1 Ultimate** from the same disc, and
+   needs nothing else installed. If your disc has no **DOA1 Ultimate** or it cannot be
+   built, setup says so and still builds **DOA2 Ultimate**. On macOS, Linux, or Steam Deck, install
    the prerequisites in [building on macOS and Linux](docs/building.md) (or the ZIP's
    `README.txt`) and run `./launcher.sh` or `./build_game.sh`.
-3. Pick your settings and press **Start Game**.
+3. Choose **DOA2 Ultimate** or **DOA1 Ultimate** in **Title** on the **GAME**
+   page, pick your settings, and press **Start Game**.
 
 > [!NOTE]
 > For **online matchmaking across platforms**, download the release ZIP rather than
 > cloning `main`. Matchmaking only pairs players with the same build and mod set
 > (including the DOA3 Booster Pack costumes imported during setup).
 
-After that, `DOA2U.exe` starts the game straight away with your settings.
+After that, `DOA2U.exe` starts the last chosen game straight away with your settings.
 Press **F11** for fullscreen. Offline, hold **Back** for two seconds to quit.
 
 **Keyboard (player 1):** arrows move, Z/X are A/B, A/S are X/Y, Q/W are
@@ -96,10 +102,25 @@ upload game files, saves or whole logs.
 ## Decompilation progress
 
 The game runs as translated code today. The long-term goal is to rewrite it,
-function by function, into readable source.
+function by function, into readable source. So far about **1% of the game-owned
+functions** have been replaced by hand-written C, each built into the runner and
+covered by tests:
+
+<!-- replaced-code:start -->
+| Game-owned code replaced by hand-written C | Replaced | Total | Share |
+| --- | ---: | ---: | ---: |
+| Functions | 109 | 9,568 | 1.14% |
+| x86 code bytes | 45,106 | 2,948,339 | 1.53% |
+<!-- replaced-code:end -->
+
+The table below is something else: the reverse-engineering registry kept in
+Ghidra. It covers only the functions that have a name so far, not the whole
+game. **Annotated** means a function has been studied and commented, **not**
+rewritten, so its percentages are not the share of the game that is now source.
+**Bound / tested** also counts host replacements of library functions.
 
 <!-- function-status-grid:start -->
-| Area | Named | Decompiled | Bound / tested | Total | Progress |
+| Area | Named | Annotated | Bound / tested | Total | Past named |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Game | 728 | 617 | 111 | 1,456 | 50% |
 | CRI middleware | 68 | 82 | 15 | 165 | 59% |
@@ -109,13 +130,12 @@ function by function, into readable source.
 | **Total** | **1692** | **1338** | **140** | **3,170** | **47%** |
 <!-- function-status-grid:end -->
 
-Progress counts decompiled, bound and tested functions.
-
 ## For developers
 
 Building from source, tests, packaging and the decompilation registry are in
 [Development](docs/development.md). Read [bring-up](docs/bring-up.md) before
-changing the runtime.
+changing the runtime. The [docs index](docs/README.md) lists everything else,
+and [CONTRIBUTING](CONTRIBUTING.md) says how to help.
 
 ## AI assistance
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "fight_menu.h"
 #include "runner_assets.h"
+#include "xbox_memory_layout.h"
 #include "kernel_abi.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -300,8 +301,25 @@ static void setup(void)
     recomp_fight_menu_install(&host);
 }
 
+/* An optional asset may not take the memory a fight asks for later: running
+   out there stops the game. */
+static void test_optional_assets_leave_room(void)
+{
+    uint32_t colours;
+    recomp_runner_assets_reset();
+    expect("optional asset too big for the reserve",
+        recomp_runner_try_alloc(XBOX_RUNNER_ASSET_SIZE - RECOMP_RUNNER_LATE_RESERVE + 1u, 1u) == 0u);
+    expect("optional asset up to the reserve",
+        recomp_runner_try_alloc(XBOX_RUNNER_ASSET_SIZE - RECOMP_RUNNER_LATE_RESERVE, 1u) == XBOX_RUNNER_ASSET_BASE);
+    expect("nothing optional after it", recomp_runner_try_alloc(1u, 1u) == 0u);
+    expect("both life bar palettes still fit",
+        recomp_runner_palette(&colours) != 0u && recomp_runner_palette(&colours) != 0u);
+}
+
 int main(void)
 {
+    setup();
+    test_optional_assets_leave_room();
     setup();
     expect("clean list", rd32(LIST_POINTER) == 0u && rd8(COUNT) == 0u);
 

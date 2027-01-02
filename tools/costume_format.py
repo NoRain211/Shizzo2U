@@ -6,8 +6,10 @@ third-party packages; geometry converters import numpy lazily when converting.
 """
 from array import array
 from concurrent.futures import ProcessPoolExecutor
+import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import struct
@@ -60,6 +62,7 @@ XPR_DATA_LIMIT = 0x800000
 CAT_LIMIT = 0xC0000
 PHYSICS_POOL_LIMIT = 0xC800
 MAX_EXTRA_SLOTS = 160  # RECOMP_EXTRA_COSTUME_SLOTS
+DOA4_MANIFEST = "._doa4_manifest.json"  # in the costumes folder of each mod import_doa4_costumes.py wrote
 MAX_CHAIN_LINKS = 16
 SLOT_OBJECTS = 128  # g_fighter_slot_objects (0x00eb34a0) is u32[4][128]
 
@@ -80,6 +83,17 @@ def require_numpy():
     if np is None:
         raise ImportError("numpy is required to convert costumes; install it with: pip install numpy")
     return np
+
+
+def matmul(a, b):
+    """`a @ b` without the matrix library, whose last bit depends on the CPU.
+
+    Netplay takes costumes for the same only when their files are identical.
+    """
+    out = a[:, 0, None] * b[0]
+    for k in range(1, len(b)):
+        out = out + a[:, k, None] * b[k]
+    return out
 
 
 def remap_model_object(model, obj):
@@ -247,23 +261,17 @@ def _mt_keystream_bytes(seed, word_count, new=True):
     else:
         for i in range(1, 624):
             mt[i] = (69069 * mt[i - 1]) & 0xFFFFFFFF
-    out = array("I")
-    produced = 0
-    while produced < word_count:
-        for i in range(624):
-            y = (mt[i] & 0x80000000) | (mt[(i + 1) % 624] & 0x7FFFFFFF)
-            mt[i] = mt[(i + 397) % 624] ^ (y >> 1) ^ (0x9908B0DF if (y & 1) else 0)
-        take = min(624, word_count - produced)
-        block = [0] * take
-        for i in range(take):
-            v = mt[i]
-            v ^= v >> 11
-            v ^= (v << 7) & 0x9D2C5680
-            v ^= (v << 15) & 0xEFC60000
-            v ^= v >> 18
-            block[i] = (v + 0x31415926) & 0xFFFFFFFF
-        out.extend(block)
-        produced += take
+    # Only the seeding and the added constant are DOA2U's own; the twist and tempering
+    # are stock MT19937, which the stdlib runs in C.
+    generator = random.Random()
+    generator.setstate((3, (*mt, 624), None))
+    raw = generator.randbytes(4 * word_count)  # each word little-endian on every host
+    if np is not None:
+        return (np.frombuffer(raw, "<u4") + np.uint32(0x31415926)).astype("<u4", copy=False).tobytes()
+    words = array("I", raw)
+    if sys.byteorder != "little":
+        words.byteswap()
+    out = array("I", [(v + 0x31415926) & 0xFFFFFFFF for v in words])
     if sys.byteorder != "little":
         out.byteswap()
     return out.tobytes()
@@ -276,8 +284,12 @@ def doa2u_xor(buf, key, new=True):
         return bytes(buf)
     body_len = 4 * word_count
     stream = _mt_keystream_bytes(key, word_count, new=new)
-    xored = int.from_bytes(buf[:body_len], "little") ^ int.from_bytes(stream, "little")
-    return xored.to_bytes(body_len, "little") + bytes(buf[body_len:])
+    if np is not None:
+        body = (np.frombuffer(buf, "<u4", word_count) ^ np.frombuffer(stream, "<u4")).astype("<u4", copy=False).tobytes()
+    else:
+        xored = int.from_bytes(buf[:body_len], "little") ^ int.from_bytes(stream, "little")
+        body = xored.to_bytes(body_len, "little")
+    return body + bytes(buf[body_len:])
 
 
 def decrypt_doa2u_xpr(data):
@@ -845,28 +857,60 @@ def is_discoverable_extra_stem(stem):
     return False
 
 
+def doa4_listed_stems(costumes_dir):
+    """What import_doa4_costumes.py wrote in a mod's costumes folder, as costumes/<fighter>/<stem>; None without its manifest."""
+    try:
+        stems = json.loads((Path(costumes_dir) / DOA4_MANIFEST).read_text(encoding="utf-8"))["stems"]
+        return {str(stem).lower() for stem in stems.values()}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return set()
+
+
+def _rel_stem(path):
+    return path.relative_to(path.parents[2]).with_suffix("").as_posix().lower()
+
+
+def _is_doa4_hair(path):
+    """True for an extra hairstyle import_doa4_costumes.py added, not a player's own in the same folder."""
+    return path.stem[-2:-1].lower() == "h" and _rel_stem(path) in (doa4_listed_stems(path.parents[1]) or ())
+
+
+def _is_own_in_doa4_mod(path):
+    """True for a player's own file in a folder import_doa4_costumes.py made."""
+    listed = doa4_listed_stems(path.parents[1])
+    return listed is not None and _rel_stem(path) not in listed
+
+
 def active_costume_pairs_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Per fighter character ID -> set of complete runtime-discoverable extra stems across active mods."""
-    xprs_by_char = {}
-    cats_by_char = {}
-    for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr", ignore_mods, ignore_rel_by_mod):
-        if is_discoverable_extra_stem(stem):
-            xprs_by_char.setdefault(char_id, set()).add(stem)
-    for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".cat", ignore_mods, ignore_rel_by_mod):
-        if is_discoverable_extra_stem(stem):
-            cats_by_char.setdefault(char_id, set()).add(stem)
-    out = {}
-    for c, xprs in xprs_by_char.items():
-        both = xprs & cats_by_char.get(c, set())
-        if both:
-            out[c] = both
-    return out
+    """Per fighter character ID -> set of complete runtime-discoverable extra stems across active mods.
+
+    Leaves out DOA4 hairstyles and a player's own after one: the game gives them only the slots no costume needs.
+    """
+    found = {".xpr": {}, ".cat": {}}
+    counted = {}
+    for suffix, by_char in found.items():
+        for _mod, char_id, stem, path in _iter_active_costume_files(mods_dir, suffix, ignore_mods, ignore_rel_by_mod):
+            if is_discoverable_extra_stem(stem):
+                by_char.setdefault(char_id, set()).add(stem)
+                if not _is_doa4_hair(path):  # also where another mod has either file: its may be the one that loads
+                    counted.setdefault(char_id, set()).add(stem)
+    pairs = {}
+    for char_id, xprs in found[".xpr"].items():
+        complete = xprs & found[".cat"].get(char_id, set())
+        needed = complete & counted.get(char_id, set())
+        needed -= {stem for stem in needed if stem[-2:-1] == "h" and
+                   any(f"{stem[:-1]}{style}" in complete - needed for style in range(1, int(stem[-1])))}
+        if needed:
+            pairs[char_id] = needed
+    return pairs
 
 
-def active_costume_keys_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None):
-    """Set of `(char_id, stem)` keys present (.xpr or .cat) across active mods."""
+def active_costume_keys_in(mods_dir, ignore_mods=(), ignore_rel_by_mod=None, suffixes=(".xpr", ".cat")):
+    """Set of `(char_id, stem)` keys present with any of `suffixes` across active mods."""
     keys = set()
-    for suffix in (".xpr", ".cat"):
+    for suffix in suffixes:
         for _mod, char_id, stem, _p in _iter_active_costume_files(mods_dir, suffix, ignore_mods, ignore_rel_by_mod):
             keys.add((char_id, stem))
     return keys
@@ -907,8 +951,8 @@ def find_mod_primary_slots(mods_dir):
         if is_canonical_primary_stem(stem)
     }
     found = {}
-    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr"):
-        if mod_low in found or not is_canonical_primary_stem(stem):
+    for mod_low, char_id, stem, path in _iter_active_costume_files(mods_dir, ".xpr"):
+        if mod_low in found or not is_canonical_primary_stem(stem) or _is_own_in_doa4_mod(path):
             continue
         if (mod_low, char_id, stem) in cats:
             found[mod_low] = (char_id, int(stem))
@@ -923,8 +967,8 @@ def find_mod_stock_slots(mods_dir):
         if match is not None and match.group(3) is None and int(match.group(1)) < 24:
             cats.add((mod_low, char_id, stem))
     found = {}
-    for mod_low, char_id, stem, _p in _iter_active_costume_files(mods_dir, ".xpr"):
-        if mod_low in found:
+    for mod_low, char_id, stem, path in _iter_active_costume_files(mods_dir, ".xpr"):
+        if mod_low in found or _is_own_in_doa4_mod(path):
             continue
         match = _STOCK_EXTRA_RE.fullmatch(stem)
         if match is not None and match.group(3) is None and int(match.group(1)) < 24:

@@ -21,6 +21,10 @@ RecompFunction recomp_xvoice_doa2u_menu_lookup(uint32_t guest_address);
    communicator stays attached for VOICE OUTPUT OFF, so Online Settings
    stays usable. */
 bool recomp_voice_output_off(void);
+/* Submits native XHV voice PCM to an audio output slot, scaled by Voice Chat
+   Volume (recomp_live_voice_gain); drops the packet at 0%. */
+void recomp_xvoice_submit_pcm(uint32_t slot, const uint8_t *pcm, uint32_t bytes,
+    uint32_t rate, uint32_t channels, uint32_t bits, int32_t volume_db);
 void recomp_xvoice_pump(uint64_t now_ms);
 void recomp_xvoice_poll_mute_key(bool key_down, bool text_wanted);
 void recomp_xvoice_reset(void);

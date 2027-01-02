@@ -15,6 +15,8 @@ enum class OutfitSource : uint8_t {
     Doa4 = 3,
     Doa1u = 4,
     Doa5 = 5,
+    Doa1 = 6,
+    Doa2hc = 7,
 };
 
 struct OutfitEntry {
@@ -23,9 +25,10 @@ struct OutfitEntry {
     uint8_t rawId = 0u;
     OutfitSource source = OutfitSource::Unknown;
     char label[32] = {};
+    bool sharesPreviousTile = false;
 };
 
-/* Optional provider supplying verified DOA2U/DOA1U/DOA3/DOA4/DOA5/mod outfits and live
+/* Optional provider supplying verified DOA2U/DOA1/DOA1U/DOA2HC/DOA3/DOA4/DOA5/mod outfits and live
    offline preview switching (wired to extra_costumes when that stack is
    present). Without a provider their groups stay hidden, while the DOAXBV
    groups work in full. */
@@ -49,10 +52,11 @@ struct PadButtons {
 void setOutfitProvider(const OutfitProvider *provider);
 uint8_t selectedVariant(unsigned side);
 void reset();
-bool available(uint8_t character);
+bool available(uint8_t character, uint8_t side);
 bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &buttons,
     uint32_t menu, uint32_t record, uint8_t side);
 bool active(unsigned slot);
+bool hasSuits(unsigned slot);
 bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
     uint8_t baseGroup, uint8_t baseVariant);
 void leave(unsigned slot);

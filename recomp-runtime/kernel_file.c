@@ -88,7 +88,6 @@ static HostRead *reads_queued;
 static unsigned reads_running; /* taken off the queue, not yet done */
 static int read_worker_state; /* 0 not started, 1 running, -1 failed */
 #ifdef _WIN32
-void recomp_kernel_signal_host_wait(void);
 bool recomp_kernel_wait_host_signaled(bool (*done)(void *context), void *context);
 static SRWLOCK read_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE read_queued = CONDITION_VARIABLE_INIT;
@@ -222,6 +221,9 @@ static bool reads_finished(void *context)
 
 static uint32_t next_guest_handle = 1u;
 static bool synchronous_reads;
+static unsigned file_reads;
+
+unsigned recomp_kernel_file_reads(void) { return file_reads; }
 
 void recomp_kernel_file_set_synchronous_reads(bool enabled)
 {
@@ -2769,6 +2771,7 @@ static void bridge_nt_read_file(void)
         }
 
         bytes_read = read.bytes_read;
+        if (bytes_read != 0u) ++file_reads;
         if (file_handles[i].read_filter != NULL && bytes_read != 0u) {
             file_handles[i].read_filter(read_offset, host_buffer, bytes_read);
         }

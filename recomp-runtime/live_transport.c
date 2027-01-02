@@ -40,6 +40,7 @@
 
 #include "kernel_abi.h"
 #include "live_backend.h"
+#include "live_portmap.h"
 #include "live_session.h"
 #include "matchmaker_wire.h"
 #include "netplay_wire.h"
@@ -260,6 +261,14 @@ typedef struct LivePeer {
     bool relay_forced; /* matchmaker paired us with intro->relay (--relay-only): never probe direct */
     bool connected;   /* a token-checked punch set the direct path */
     RecompNetAddr address_now;
+    /* Alternate port on an introduced IP learned from an authenticated direct
+       punch request while relayed (symmetric NAT), preserved across identical
+       LPEER refreshes until confirmed, replaced, or expired. */
+    RecompNetAddr learned_address;
+    uint64_t learned_ms;       /* when learned_address was last heard */
+    uint64_t learned_probe_ms; /* when a reverse punch was last sent to learned_address (0 if unprobed) */
+    bool learned_logged;      /* logged once per pairing when an alternate port was learned */
+    bool different_ip_logged; /* logged once per pairing when a token-valid punch came from another IP */
     uint64_t punch_start; /* initial connect, relay fast-upgrade window, or active direct repunch (0 when idle) */
     uint64_t next_punch;
     uint64_t probe_ms; /* next reverse punch request allowed while relayed */
@@ -411,6 +420,7 @@ static bool replaying(void)
 }
 
 static RecompLiveContentHandler content_handler;
+static RecompLiveVoiceFilter voice_filter;
 static RecompLiveGuestFilter guest_filter;
 
 static LivePeer *peer_find(uint32_t virtual_ina)
@@ -501,6 +511,16 @@ static LivePeer *peer_claim(uint32_t virtual_ina, bool keep_heard)
     return free_slot;
 }
 
+/* The clock for punch, relay and send deadlines: the wall clock in production
+   (never a stale pump clock after a long stall), while honoring a synthetic
+   future pump clock in tests. Compare by adding to the stored time, never by
+   subtracting it: a test's clock may move back. */
+static uint64_t peer_clock_ms(void)
+{
+    const uint64_t wall = netplay_now_ms();
+    return live.clock_ms > wall ? live.clock_ms : wall;
+}
+
 /* A packet that passed the token or path check: the peer is alive. */
 static void peer_heard(LivePeer *peer)
 {
@@ -511,13 +531,10 @@ static void peer_heard(LivePeer *peer)
     if (!peer->relay) peer->punch_start = 0u;
 }
 
-/* The game, or the bound rollback session, sent to this peer. Uses the wall
-   clock in production (never a stale pump clock after a long stall), while
-   honoring a synthetic future pump clock in tests. */
+/* The game, or the bound rollback session, sent to this peer. */
 static void peer_note_send(LivePeer *peer)
 {
-    const uint64_t wall = netplay_now_ms();
-    peer->sent_ms = live.clock_ms > wall ? live.clock_ms : wall;
+    peer->sent_ms = peer_clock_ms();
     if (!peer->waiting) {
         peer->waiting = true;
         peer->waiting_ms = peer->sent_ms;
@@ -711,13 +728,13 @@ static void peer_arm_upgrade(LivePeer *peer, uint64_t now, bool immediate)
     peer->next_punch = immediate ? 0u : now + LIVE_UPGRADE_PUNCH_MS;
 }
 
-static void peer_relay_on(LivePeer *peer, const char *why, uint64_t now)
+static void peer_relay_on(LivePeer *peer, const char *why)
 {
     if (peer->relay) return;
     peer->relay = true;
     peer->probe_ms = 0u;
     /* A fallback mid-session gets a fresh fast direct-upgrade window. */
-    peer_arm_upgrade(peer, now, false);
+    peer_arm_upgrade(peer, peer_clock_ms(), false);
     fprintf(stderr, "recomp live: %s; relaying through the matchmaker\n", why);
     /* A relayed punch tells the other side to relay too; otherwise it may keep
        sending on a direct path this side never proved. */
@@ -898,6 +915,36 @@ static bool is_introduced_endpoint(const LivePeer *peer, const RecompNetAddr *fr
     return false;
 }
 
+static bool addr_same_ip(const RecompNetAddr *a, const RecompNetAddr *b)
+{
+    return a->family != 0u && a->family == b->family &&
+        memcmp(a->bytes, b->bytes, a->family == 6u ? 16u : 4u) == 0;
+}
+
+/* Whether a direct packet came from the same IP as one of the matchmaker's
+   introduced endpoints (any non-zero port). Used for symmetric-NAT peer port
+   learning while relayed. */
+static bool is_introduced_ip(const LivePeer *peer, const RecompNetAddr *from)
+{
+    if (from == NULL || from->port == 0u) return false;
+    for (unsigned i = 0u; i < 2u; ++i)
+        if (peer->address[i].port != 0u && addr_same_ip(&peer->address[i], from)) return true;
+    return false;
+}
+
+static void clear_learned(LivePeer *peer)
+{
+    memset(&peer->learned_address, 0, sizeof peer->learned_address);
+    peer->learned_ms = 0u;
+    peer->learned_probe_ms = 0u;
+}
+
+static bool is_learned_endpoint(const LivePeer *peer, const RecompNetAddr *from)
+{
+    return from != NULL && peer->learned_address.port != 0u &&
+        recomp_net_addr_equal(&peer->learned_address, from);
+}
+
 /* Whether a direct packet came by the path a checked punch set. */
 static bool on_path(const LivePeer *peer, const RecompNetAddr *from)
 {
@@ -927,6 +974,121 @@ static void answer_ended(LivePeer *peer, const uint8_t *payload, size_t size)
     live.ended_next_ms = now + 100u;
     if (live.ended_pads.size != 0u) peer_send(peer, live.guest_port, live.ended_pads.data, live.ended_pads.size);
     peer_send(peer, live.guest_port, live.ended_goodbye.data, live.ended_goodbye.size);
+}
+
+static void log_alternate_port(LivePeer *peer)
+{
+    if (peer->learned_logged) return;
+    char ina[16];
+    ina_text(peer->virtual_ina, ina);
+    fprintf(stderr, "recomp live: %s, learned alternate direct port (symmetric NAT)\n", ina);
+    peer->learned_logged = true;
+}
+
+static bool tokens_equal(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    volatile uint8_t diff = 0u;
+    for (size_t i = 0u; i < n; ++i) diff = (uint8_t)(diff | (uint8_t)(a[i] ^ b[i]));
+    return diff == 0u;
+}
+
+/* A punch from an introduced peer: the only datagram that sets or moves the
+   direct path, or upgrades a relayed peer back to it. */
+static void peer_handle_punch(LivePeer *peer, const RecompNetAddr *from, const uint8_t *payload,
+    size_t payload_size, bool relayed)
+{
+    if (relayed) {
+        /* The relayed punch a switch to the relay sends. The server vouches for
+           the sender, so its token need not match: it may be a re-pairing whose
+           LPEER this side has not got yet. */
+        peer_heard(peer);
+        if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
+        return;
+    }
+    if (from == NULL || peer->relay_forced) return;
+    const bool answer = payload_size == RECOMP_NETPLAY_TOKEN_BYTES + 1u &&
+        payload[RECOMP_NETPLAY_TOKEN_BYTES] == 1u;
+    if ((payload_size != RECOMP_NETPLAY_TOKEN_BYTES && !answer) ||
+        !tokens_equal(payload, peer->token, RECOMP_NETPLAY_TOKEN_BYTES))
+        return; /* another pairing's punch proves nothing */
+
+    const uint64_t now = peer_clock_ms();
+    if (now > peer->learned_ms + LIVE_UPGRADE_WINDOW_MS) clear_learned(peer);
+    const bool on_direct = on_path(peer, from);
+    const bool known = on_direct || is_introduced_endpoint(peer, from);
+    const bool learned = is_learned_endpoint(peer, from);
+    const bool new_port = !known && !learned && is_introduced_ip(peer, from);
+    const bool may_probe = now >= peer->probe_ms;
+
+    /* A relayed peer upgrades only on an introduced endpoint, its existing
+       direct path, or an alternate port on an introduced IP learned from an
+       authenticated punch request and recently reverse-probed (symmetric NAT).
+       Unsolicited answers, unprobed/stale candidates, and punches from other
+       IPs stay blocked. */
+    if (peer->relay && !known) {
+        if (answer) {
+            /* Require an outstanding recent reverse probe to this exact learned candidate. */
+            if (!learned || peer->learned_probe_ms == 0u ||
+                now > peer->learned_probe_ms + LIVE_UPGRADE_WINDOW_MS)
+                return;
+        } else if (!learned && !new_port) {
+            if (from->port != 0u && !peer->different_ip_logged) {
+                char ina[16];
+                ina_text(peer->virtual_ina, ina);
+                fprintf(stderr,
+                    "recomp live: %s, direct punch from a different IP while relayed (multi-IP CGNAT?)\n", ina);
+                peer->different_ip_logged = true;
+            }
+            return;
+        } else {
+            /* Rate-limit alternate-port replies and candidate churn while relayed. */
+            if (!may_probe) return;
+            if (new_port) {
+                peer->learned_address = *from;
+                log_alternate_port(peer);
+            }
+            peer->learned_ms = now;
+        }
+    }
+
+    /* It is this pairing's: only now is the peer seen to be alive. */
+    peer_heard(peer);
+    if (answer) {
+        /* One-way probes must not keep the return path in its grace period. */
+        peer->last_direct_ms = peer->last_ms;
+    } else {
+        /* Answer a punch, not an answer: the other side may have been
+           introduced after its own punches arrived here and were dropped. */
+        send_punch(from, peer->token, true);
+    }
+    /* A request only shows its packets reach this side. With one-way loss
+       (ours to it dead) upgrading on requests would bounce a relayed peer
+       back onto the dead direct path every few seconds; the answer to our
+       own request proves both ways. Probe back at once (rate-limited) so
+       two healthy relayed peers both upgrade within one round trip instead
+       of tripping LIVE_DIRECT_GRACE_MS against each other's timers. */
+    if (peer->relay && !answer) {
+        if (may_probe) {
+            peer->probe_ms = now + LIVE_DIRECT_GRACE_MS;
+            send_punch(from, peer->token, false);
+            if (!known) peer->learned_probe_ms = now;
+        }
+        return;
+    }
+
+    if (peer->relay) {
+        peer->relay = false;
+        peer->punch_start = 0u;
+        fprintf(stderr, "recomp live: upgraded to direct path\n");
+    } else if (on_direct) {
+        return;
+    } else if (!peer->connected) {
+        if (new_port) log_alternate_port(peer);
+        fprintf(stderr, "recomp live: reached the other player directly\n");
+    }
+    peer->connected = true;
+    peer->address_now = *from;
+    clear_learned(peer);
 }
 
 /* One guest datagram, from a direct source when from is set, or unwrapped from
@@ -1006,7 +1168,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
         if (payload_size != LIVE_QOS_BODY_BYTES) return;
         if (relayed) {
             peer_heard(peer);
-            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays", peer->last_ms);
+            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
         } else if (!on_path(peer, from)) {
             return;
         } else {
@@ -1017,61 +1179,13 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
         return;
     }
     if (raw[4] == GUEST_PUNCH) {
-        if (relayed) {
-            /* The relayed punch a switch to the relay sends. The server
-               vouches for the sender, so its token need not match: it may be
-               a re-pairing whose LPEER this side has not got yet. */
-            peer_heard(peer);
-            if (direct_stale(peer)) peer_relay_on(peer, "the other player relays", peer->last_ms);
-            return;
-        }
-        if (peer->relay_forced) return;
-        const bool answer = payload_size == RECOMP_NETPLAY_TOKEN_BYTES + 1u &&
-            payload[RECOMP_NETPLAY_TOKEN_BYTES] == 1u;
-        if ((payload_size != RECOMP_NETPLAY_TOKEN_BYTES && !answer) ||
-            memcmp(payload, peer->token, RECOMP_NETPLAY_TOKEN_BYTES) != 0)
-            return; /* another pairing's punch proves nothing */
-        /* A relayed peer only upgrades to a matchmaker-introduced endpoint or
-           its already-authenticated direct path (e.g. after a NAT rebind). */
-        const bool known_direct = on_path(peer, from);
-        if (peer->relay && !is_introduced_endpoint(peer, from) && !known_direct) return;
-        /* It is this pairing's: only now is the peer seen to be alive. */
-        peer_heard(peer);
-        /* One-way probes must not keep the return path in its grace period. */
-        if (answer) peer->last_direct_ms = peer->last_ms;
-        /* Answer a punch, not an answer: the other side may have been
-           introduced after its own punches arrived here and were dropped. */
-        if (!answer && from != NULL) send_punch(from, peer->token, true);
-        /* A request only shows its packets reach this side. With one-way loss
-           (ours to it dead) upgrading on requests would bounce a relayed peer
-           back onto the dead direct path every few seconds; the answer to our
-           own request proves both ways. Probe back at once (rate-limited) so
-           two healthy relayed peers both upgrade within one round trip instead
-           of tripping LIVE_DIRECT_GRACE_MS against each other's timers. */
-        if (peer->relay && !answer) {
-            if (from != NULL && peer->last_ms >= peer->probe_ms) {
-                peer->probe_ms = peer->last_ms + LIVE_DIRECT_GRACE_MS;
-                send_punch(from, peer->token, false);
-            }
-            return;
-        }
-        if (from != NULL && (!on_path(peer, from) || (peer->relay && !peer->relay_forced))) {
-            if (peer->relay && !peer->relay_forced) {
-                peer->relay = false;
-                peer->punch_start = 0u;
-                fprintf(stderr, "recomp live: upgraded to direct path\n");
-            } else if (!peer->connected) {
-                fprintf(stderr, "recomp live: reached the other player directly\n");
-            }
-            peer->connected = true;
-            peer->address_now = *from;
-        }
+        peer_handle_punch(peer, from, payload, payload_size, relayed);
         return;
     }
     if (payload_size == 0u) return; /* an empty game datagram carries nothing */
     if (relayed) {
         peer_heard(peer);
-        if (direct_stale(peer)) peer_relay_on(peer, "the other player relays", peer->last_ms);
+        if (direct_stale(peer)) peer_relay_on(peer, "the other player relays");
     } else if (!on_path(peer, from)) {
         return; /* not the path a checked punch made */
     } else {
@@ -1095,6 +1209,7 @@ static void peer_packet(const uint8_t *raw, size_t size, const RecompNetAddr *fr
             (peer->start.size != 0u && memcmp(payload + 3u, peer->start.data + 3u, 8u) == 0)))
         peer->start.size = 0u;
     if (peer_voice_replaced(peer, payload, payload_size)) return; /* its Opus voice plays instead */
+    if (voice_filter != NULL && payload_size >= 3u && payload[2] == 7u && voice_filter(virtual_ina)) return;
     queue_guest(virtual_ina, port, payload, payload_size);
 }
 
@@ -1184,7 +1299,7 @@ static void discard_socket(void)
     }
 }
 
-static void peer_send_punches(const LivePeer *peer)
+static void peer_send_punches(LivePeer *peer)
 {
     if (live.local_ina == 0u) return;
     for (unsigned i = 0u; i < 2u; ++i)
@@ -1192,6 +1307,17 @@ static void peer_send_punches(const LivePeer *peer)
     /* Also probe a previously authenticated NAT-rebound endpoint if distinct from LPEER. */
     if (peer->connected && peer->address_now.port != 0u && !is_introduced_endpoint(peer, &peer->address_now))
         send_punch(&peer->address_now, peer->token, false);
+    /* And any non-expired alternate port learned on an introduced IP while relayed (symmetric NAT). */
+    if (peer->learned_address.port != 0u) {
+        const uint64_t now = peer_clock_ms();
+        if (now > peer->learned_ms + LIVE_UPGRADE_WINDOW_MS) {
+            clear_learned(peer);
+        } else if (!is_introduced_endpoint(peer, &peer->learned_address) &&
+            (!peer->connected || !recomp_net_addr_equal(&peer->learned_address, &peer->address_now))) {
+            send_punch(&peer->learned_address, peer->token, false);
+            peer->learned_probe_ms = now;
+        }
+    }
 }
 
 static bool peer_relay_active(const LivePeer *peer, uint64_t now)
@@ -1273,14 +1399,13 @@ static void peer_tick(LivePeer *peer, uint64_t now)
         }
         return;
     } else if (peer->address[0].port == 0u && peer->address[1].port == 0u) {
-        peer_relay_on(peer, "matched without endpoints", now);
+        peer_relay_on(peer, "matched without endpoints");
         return;
     }
     if (now > peer->punch_start + punch_give_up_ms) {
         peer_relay_on(peer, peer->connected
             ? (fight_peer ? "no answer on the direct fight path for 3 s" : "no answer on the direct path for 10 s")
-            : "no direct path after 1.5 s",
-            now);
+            : "no direct path after 1.5 s");
         return;
     }
     if (now < peer->next_punch) return;
@@ -1590,6 +1715,18 @@ static bool literal_address(const char *host, RecompNetAddr *address)
     return false;
 }
 
+/* Optional fixed UDP port for players who manually port-forward on a router
+   that rejects UPnP/PCP/NAT-PMP; 0 lets the OS pick an ephemeral port. */
+static uint16_t preferred_local_port(void)
+{
+    const char *text = getenv("RECOMP_LIVE_PORT");
+    if (text == NULL || text[0] < '0' || text[0] > '9') return 0u;
+    char *end = NULL;
+    const unsigned long value = strtoul(text, &end, 10);
+    if (end == NULL || *end != '\0' || value == 0ul || value > 65535ul) return 0u;
+    return (uint16_t)value;
+}
+
 /* Looks the server up and opens the socket from the first request on, so a
    player who never logs on sends no lookup and meets no firewall prompt. The
    lookup never holds a request: it runs on its own thread, and the request
@@ -1621,7 +1758,12 @@ static bool live_socket_up(void)
             return false;
         }
     }
-    if (!recomp_netplay_listen(&live.net, 0u)) {
+    const uint16_t wanted_port = preferred_local_port();
+    bool bound = wanted_port != 0u && recomp_netplay_listen(&live.net, wanted_port);
+    if (wanted_port != 0u && !bound)
+        fprintf(stderr, "recomp live: cannot bind UDP port %u; falling back to an ephemeral port\n",
+            (unsigned)wanted_port);
+    if (!bound && !recomp_netplay_listen(&live.net, 0u)) {
         fprintf(stderr, "recomp live: cannot open the socket\n");
         return false;
     }
@@ -1630,11 +1772,25 @@ static bool live_socket_up(void)
     live.net.match.server = address;
     live.net.match.server.port = htons(live.server_port);
     live.open = true;
+    /* Ask the local router (PCP -> NAT-PMP -> UPnP IGD) to forward this UDP
+       port so Port-Restricted Cone home routers accept direct punches from
+       symmetric-NAT peers. Skipped on loopback servers and RECOMP_LIVE_UPNP=0. */
+    const char *upnp_env = getenv("RECOMP_LIVE_UPNP");
+    if ((upnp_env == NULL || strcmp(upnp_env, "0") != 0) && address.family == 4u) {
+        const uint32_t server_ip = recomp_net_addr_ipv4(&address);
+        uint32_t local_ip = 0u;
+        uint16_t local_port = 0u;
+        if ((ntohl(server_ip) >> 24) != 127u &&
+            recomp_live_transport_local_endpoint(&local_ip, &local_port)) {
+            recomp_live_portmap_start(local_ip, ntohs(local_port), server_ip);
+        }
+    }
     return true;
 }
 
 void recomp_live_transport_close(void)
 {
+    recomp_live_portmap_stop();
     recomp_live_transport_unbind_rollback();
     if (live.open) recomp_netplay_close(&live.net);
     /* A lookup still running is left to its thread, which frees it. */
@@ -1768,6 +1924,9 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         peer->connected = false;
         peer->relay = false;
         memset(&peer->address_now, 0, sizeof peer->address_now);
+        clear_learned(peer);
+        peer->learned_logged = false;
+        peer->different_ip_logged = false;
         peer->last_direct_ms = 0u;
         peer->opus = false; /* perhaps another runner: it must say so again */
         peer->hello_ms = 0u;
@@ -1789,8 +1948,11 @@ void recomp_live_transport_peer(const RecompLivePeerIntro *intro)
         /* Entering --relay-only closes any old direct path too. */
         peer->connected = false;
         memset(&peer->address_now, 0, sizeof peer->address_now);
+        clear_learned(peer);
+        peer->learned_logged = false;
+        peer->different_ip_logged = false;
         peer->last_direct_ms = 0u;
-        peer_relay_on(peer, "the matchmaker paired us on the relay", now);
+        peer_relay_on(peer, "the matchmaker paired us on the relay");
     }
     /* The datagrams that waited for a route go out once the peer answers the
        punch; an unchanged introduction keeps what the old path flushed. */
@@ -1883,6 +2045,8 @@ int recomp_live_transport_voice_receive(uint32_t *virtual_ina, uint8_t *data, si
     --live.voice_count;
     return (int)copied;
 }
+
+void recomp_live_transport_set_voice_filter(RecompLiveVoiceFilter filter) { voice_filter = filter; }
 
 void recomp_live_transport_set_content_handler(RecompLiveContentHandler handler) { content_handler = handler; }
 void recomp_live_transport_set_guest_filter(RecompLiveGuestFilter filter) { guest_filter = filter; }

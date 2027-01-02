@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "costume_select.h"
 
+#include "costume_accessory.h"
 #include "costume_menu.h"
 #include "costume_picture.h"
 #include "input_host_win32.h"
@@ -20,6 +21,7 @@ namespace {
 enum class ItemKind : uint8_t {
     Costume,
     Suit,
+    Accessory, /* worn over either, so picking one leaves the costume and the browser as they are */
 };
 
 /* All is the compact row's scope; the browser shows the groups after it. */
@@ -27,7 +29,8 @@ enum class Filter : int {
     All = 0,
     Favorites,
     Doa2u,
-    Doa1u,
+    Doa1,
+    Doa2hc,
     Doa3,
     Doa4,
     Doa5,
@@ -40,6 +43,11 @@ enum class Filter : int {
     DoaxbvLeiFang,
     DoaxbvChristie,
     DoaxbvLisa,
+    Doax2,
+    Headwear,
+    Glasses,
+    Wristwear,
+    Footwear,
     Count,
 };
 
@@ -53,9 +61,12 @@ struct Item {
     ItemKind kind = ItemKind::Suit;
     int packIndex = -1;
     int origin = -1;
+    int accessoryKind = -1;
+    int16_t accessoryId = 0;
     uint8_t group = 0u, variant = 0u, rawId = 0u;
     OutfitSource source = OutfitSource::Unknown;
     std::string name;
+    int alternateVariant = -1;
     bool favorite = false;
 };
 
@@ -73,6 +84,7 @@ struct Picker {
     Filter beforeFavorites = Filter::All;
     bool selected = false, browsing = false, peeking = false, typing = false;
     bool previewingCostume = false, entryFailed = false;
+    bool hasSuits = false; /* without DOAXBV suits it is only a browser of the costume list */
     bool scrolling = false; /* the cursor moved on while the worn costume stayed */
     std::string search;
     std::vector<Item> items;
@@ -91,7 +103,8 @@ const char *filterLabel(Filter f)
     switch (f) {
     case Filter::Favorites: return "Favorites";
     case Filter::Doa2u: return "DOA2U";
-    case Filter::Doa1u: return "DOA1U";
+    case Filter::Doa1: return "DOA1/DOA1U";
+    case Filter::Doa2hc: return "DOA2 Hardcore";
     case Filter::Doa3: return "DOA3";
     case Filter::Doa4: return "DOA4";
     case Filter::Doa5: return "DOA5";
@@ -104,6 +117,12 @@ const char *filterLabel(Filter f)
     case Filter::DoaxbvLeiFang: return "Lei Fang's suits";
     case Filter::DoaxbvChristie: return "Christie's suits";
     case Filter::DoaxbvLisa: return "Lisa's suits";
+    case Filter::Doax2: return "DOAX2";
+    case Filter::Headwear:
+    case Filter::Glasses:
+    case Filter::Wristwear:
+    case Filter::Footwear:
+        return recomp_accessory_kind_name(static_cast<int>(f) - static_cast<int>(Filter::Headwear));
     default: return "DOAXBV";
     }
 }
@@ -116,12 +135,16 @@ int filterSuitOrigin(Filter f)
 
 Filter groupOf(const Item &item)
 {
+    if (item.kind == ItemKind::Accessory)
+        return static_cast<Filter>(static_cast<int>(Filter::Headwear) + item.accessoryKind);
     if (item.kind == ItemKind::Suit)
         return item.origin >= 0 && item.origin < RECOMP_SUIT_ORIGIN_COUNT
             ? static_cast<Filter>(static_cast<int>(Filter::DoaxbvKasumi) + item.origin) : Filter::Other;
     switch (item.source) {
     case OutfitSource::Doa2u: return Filter::Doa2u;
-    case OutfitSource::Doa1u: return Filter::Doa1u;
+    case OutfitSource::Doa1:
+    case OutfitSource::Doa1u: return Filter::Doa1;
+    case OutfitSource::Doa2hc: return Filter::Doa2hc;
     case OutfitSource::Doa3: return Filter::Doa3;
     case OutfitSource::Doa4: return Filter::Doa4;
     case OutfitSource::Doa5: return Filter::Doa5;
@@ -133,7 +156,7 @@ Filter groupOf(const Item &item)
 std::string fullName(const Item &item)
 {
     const Filter group = groupOf(item);
-    if (item.kind == ItemKind::Suit || group == Filter::Other) return item.name;
+    if (item.kind != ItemKind::Costume || group == Filter::Other) return item.name;
     return std::string(filterLabel(group)) + "  " + item.name;
 }
 
@@ -143,6 +166,12 @@ void syncPickerActive(unsigned team)
     for (unsigned s = team; s < RECOMP_COSTUME_BANKS; s += RECOMP_COSTUME_TEAMS)
         any |= pickers[s].selected;
     recomp_costume_menu_set_picker_active(team, any);
+}
+
+bool isWorn(const Picker &p, const Item &item)
+{
+    const auto team = static_cast<unsigned>(&p - pickers) % RECOMP_COSTUME_TEAMS;
+    return item.kind == ItemKind::Accessory && recomp_accessory_worn(team, p.girl, item.accessoryKind) == item.accessoryId;
 }
 
 bool syncFavorites(Picker &p)
@@ -234,7 +263,7 @@ bool matchesItem(const Picker &p, const Item &item)
         return std::search(label.begin(), label.end(), p.search.begin(), p.search.end(),
             [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); }) != label.end();
     }
-    if (p.filter == Filter::All) return item.kind == ItemKind::Suit;
+    if (p.filter == Filter::All) return item.kind == ItemKind::Suit || (!p.hasSuits && item.kind == ItemKind::Costume);
     if (p.filter == Filter::Favorites) return item.favorite;
     return groupOf(item) == p.filter;
 }
@@ -251,6 +280,11 @@ void filter(Picker &p)
         if (static_cast<int>(i) == p.activeItem) p.position = static_cast<int>(p.matches.size());
         p.matches.push_back(i);
     }
+}
+
+void clearSuit(unsigned slot)
+{
+    if (pickers[slot].girl >= 0) recomp_costume_menu_select(slot % 2, pickers[slot].girl, -1);
 }
 
 bool preview(unsigned slot, int offset, bool random, bool entering = false)
@@ -270,6 +304,10 @@ bool preview(unsigned slot, int offset, bool random, bool entering = false)
         const unsigned itemIndex = p.matches[pos];
         const auto &item = p.items[itemIndex];
         suit = item.kind == ItemKind::Suit;
+        if (item.kind == ItemKind::Accessory) { /* only Accept puts one on, and it cannot replace a failed suit */
+            p.position = pos;
+            return p.suitIndex >= 0 || p.previewingCostume;
+        }
         if (suit) {
             if (p.suitIndex == item.packIndex && !p.previewingCostume) {
                 p.position = pos;
@@ -296,9 +334,15 @@ bool preview(unsigned slot, int offset, bool random, bool entering = false)
                 p.position = pos;
                 return true;
             }
-            if (outfitProvider.preview != nullptr &&
-                outfitProvider.preview(p.menu, p.record, item.group, item.variant, kNativeHair, true, false)) {
-                recomp_costume_menu_select(slot % 2, p.girl, -1);
+            const auto tryVariant = [&](unsigned variant) {
+                return outfitProvider.preview != nullptr &&
+                    outfitProvider.preview(p.menu, p.record, item.group, variant, kNativeHair, true, false);
+            };
+            // Keep the worn variant on entry. A mirror opponent may have taken either one.
+            int first = item.variant, alternate = item.alternateVariant;
+            if (p.baseGroup == item.group && p.baseVariant == alternate) std::swap(first, alternate);
+            if (tryVariant(first) || (alternate >= 0 && tryVariant(alternate))) {
+                clearSuit(slot);
                 p.suitIndex = -1;
                 p.previewingCostume = true;
                 p.activeItem = static_cast<int>(itemIndex);
@@ -318,11 +362,11 @@ bool preview(unsigned slot, int offset, bool random, bool entering = false)
         if (p.position >= n) p.position = 0;
         // Entry runs on the game thread. Try one fallback for a broken suit,
         // then let the next visit continue instead of reading the whole disc.
-        if (entering && p.suitIndex < 0 && failures == 2) break;
+        if (entering && suit && p.suitIndex < 0 && failures == 2) break;
         if (offset < 0) pos = (pos - 1 + n) % n;
         else if (pos >= n) pos = 0;
     }
-    if (entering && p.suitIndex < 0) p.notice = "Check DOAXBV disc";
+    if (entering && suit && p.suitIndex < 0) p.notice = "Check DOAXBV disc";
     else p.notice = suit ? "Could not load suit" : "Costume unavailable";
     return false;
 }
@@ -343,6 +387,8 @@ bool refreshFavorites(unsigned slot)
 
 uint32_t pictureKey(const Picker &p, const Item &item)
 {
+    if (item.kind == ItemKind::Accessory)
+        return recomp_costume_picture_accessory_key(p.character, static_cast<unsigned>(item.packIndex));
     return item.kind == ItemKind::Suit
         ? recomp_costume_picture_suit_key(p.character, static_cast<unsigned>(item.packIndex))
         : recomp_costume_picture_costume_key(p.character, item.rawId);
@@ -450,7 +496,7 @@ std::string currentName(const Picker &p)
 {
     if (p.matches.empty()) return p.search.empty() && p.filter == Filter::Favorites ? "No favorites yet" : "No matches";
     const auto &item = p.items[p.matches[p.position]];
-    return fullName(item) + (item.favorite ? " *" : "");
+    return fullName(item) + (item.favorite ? " *" : isWorn(p, item) ? " (on)" : "");
 }
 
 } // namespace
@@ -481,12 +527,14 @@ void reset()
     recomp_costume_menu_reset_selection();
 }
 
-bool available(uint8_t character)
+bool available(uint8_t character, uint8_t side)
 {
-    return recomp_costume_menu_enabled() && recomp_costume_menu_girl(character) >= 0;
+    return (recomp_costume_menu_enabled() && recomp_costume_menu_girl(character) >= 0) ||
+        (outfitProvider.list != nullptr && outfitProvider.list(character, side, nullptr, 0u) != 0u);
 }
 
 bool active(unsigned slot) { return pickers[slot].selected; }
+bool hasSuits(unsigned slot) { return pickers[slot].hasSuits; }
 
 bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
     uint8_t baseGroup, uint8_t baseVariant)
@@ -504,13 +552,19 @@ bool enter(unsigned slot, uint32_t menu, uint32_t record, uint8_t side,
     p.notice = nullptr;
     p.peeking = false;
     p.browsing = true;
-    if (!p.entryFailed) {
+    if (!p.entryFailed || !p.hasSuits) {
         p.filter = Filter::All;
         p.search.clear();
         filter(p);
-        if (p.preferredItem >= 0) {
+        int start = p.preferredItem;
+        for (unsigned i = 0; !p.hasSuits && i < p.items.size(); ++i) {
+            const Item &item = p.items[i];
+            if (item.group == baseGroup && (item.variant == baseVariant || item.alternateVariant == baseVariant))
+                start = static_cast<int>(i);
+        }
+        if (start >= 0) {
             for (unsigned i = 0; i < p.matches.size(); ++i) {
-                if (static_cast<int>(p.matches[i]) == p.preferredItem) {
+                if (static_cast<int>(p.matches[i]) == start) {
                     p.position = static_cast<int>(i);
                     break;
                 }
@@ -540,7 +594,7 @@ void leave(unsigned slot)
     releaseHair(p);
     p.hair = 0u;
     p.previewingCostume = false;
-    recomp_costume_menu_select(slot % 2, p.girl, -1);
+    clearSuit(slot);
     p.selected = false;
     p.browsing = false;
     p.peeking = false;
@@ -558,13 +612,13 @@ void finish(unsigned slot, bool confirmed)
 {
     auto &p = pickers[slot];
     const unsigned team = slot % 2;
-    if (p.girl < 0) return;
+    if (p.character == 0xffu) return;
     if (p.selected && outfitProvider.setHairOverride != nullptr)
         outfitProvider.setHairOverride(p.side, kNativeHair);
     if (confirmed && p.selected && p.suitIndex >= 0) {
         recomp_costume_menu_select(team, p.girl, p.suitIndex);
         last[team][p.girl] = p.suitIndex + 1;
-    } else {
+    } else if (p.girl >= 0) {
         recomp_costume_menu_select(team, p.girl, confirmed ? -1 : RECOMP_COSTUME_UNSET);
     }
     stopTyping(p);
@@ -579,10 +633,8 @@ void cancelConfirmed(unsigned slot, uint8_t character)
 {
     if (slot >= RECOMP_COSTUME_BANKS) return;
     const int girl = recomp_costume_menu_girl(character);
-    if (girl < 0) return;
-    const unsigned team = slot % 2;
-    recomp_costume_menu_select(team, girl, RECOMP_COSTUME_UNSET);
-    if (pickers[slot].girl == girl) finish(slot, false);
+    if (girl >= 0) recomp_costume_menu_select(slot % 2, girl, RECOMP_COSTUME_UNSET);
+    if (girl >= 0 ? pickers[slot].girl == girl : pickers[slot].character == character) finish(slot, false);
 }
 
 void setNativeList(unsigned slot, bool visible)
@@ -603,7 +655,6 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
     uint32_t pressed = buttons.pressed;
     auto &p = pickers[slot];
     const int girl = recomp_costume_menu_girl(character);
-    if (girl < 0) return false;
     if (p.girl != girl || p.character != character) {
         finish(slot, false);
         p.girl = girl;
@@ -619,6 +670,11 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
                 const unsigned got = outfitProvider.list(character, side, entries.data(), costumeCount);
                 const unsigned n = std::min(got, costumeCount);
                 for (unsigned i = 0; i < n; ++i) {
+                    if (entries[i].sharesPreviousTile && !p.items.empty()) {
+                        p.items.back().alternateVariant = entries[i].variant;
+                        p.items.back().name += "+" + std::to_string(entries[i].variant + 1u);
+                        continue;
+                    }
                     Item item{};
                     item.kind = ItemKind::Costume;
                     item.group = entries[i].group;
@@ -631,10 +687,11 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
             }
         }
 
-        const int remembered = last[slot % 2][girl] - 1;
+        const bool suits = girl >= 0 && recomp_costume_menu_enabled();
+        const int remembered = suits ? last[slot % 2][girl] - 1 : -1;
         int firstSuit = -1;
         int preferred = -1;
-        for (unsigned i = 0;; ++i) {
+        for (unsigned i = 0; suits; ++i) {
             int owner;
             bool favorite;
             const char *name = recomp_costume_menu_item(i, &owner, &favorite);
@@ -652,12 +709,24 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
             item.favorite = favorite;
             p.items.push_back(std::move(item));
         }
+        for (unsigned i = 0; suits; ++i) {
+            int owner;
+            Item item{};
+            const char *name = recomp_accessory_item(i, &owner, &item.accessoryKind, &item.accessoryId);
+            if (!name) break;
+            if (owner != girl) continue;
+            item.kind = ItemKind::Accessory;
+            item.packIndex = static_cast<int>(i);
+            item.name = name;
+            p.items.push_back(std::move(item));
+        }
         p.preferredItem = preferred >= 0 ? preferred : firstSuit;
+        p.hasSuits = firstSuit >= 0;
         filter(p);
         /* Opening the costume list starts on a stock row; clear any worn
            swimsuit (from a cancelled pick or Start In Favorite) so regular
            costumes preview cleanly until the player enters DOAXBV. */
-        recomp_costume_menu_select(slot % 2, girl, -1);
+        if (girl >= 0) recomp_costume_menu_select(slot % 2, girl, -1);
     }
     p.menu = menu;
     p.record = record;
@@ -669,6 +738,18 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
     syncBaseVariant(p);
     constexpr unsigned accept = 0x110, back = 0x220, x = 0x400, y = 0x800, peek = 0x1000;
     constexpr unsigned prevFilter = 0x4000, nextFilter = 0x8000;
+    /* A suit that failed to build in the background: step on to the next match,
+       or back to stock without one. A press this frame was meant for the failed
+       suit, so only Back still counts. */
+    if (recomp_costume_menu_failed(p.suitIndex)) {
+        p.suitIndex = -1;
+        if (!preview(slot, 0, false)) {
+            stopTyping(p);
+            leave(slot);
+            p.notice = "Could not load suit";
+        }
+        if (!p.selected || !(pressed & back)) return true;
+    }
     bool refreshed = false;
     if (p.browsing && syncFavorites(p)) refreshed = refreshFavorites(slot);
     if (p.typing) {
@@ -689,7 +770,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
     if (p.scrolling && !(pressed & back) && (!(buttons.held & kDirections) || (pressed & ~kDirections))) {
         const int target = static_cast<int>(p.matches[p.position]);
         preview(slot, 0, false);
-        if (p.activeItem != target) return true; // never act on the stand-in for a broken one
+        if (p.activeItem != target && p.items[target].kind != ItemKind::Accessory) return true; // never act on the stand-in for a broken one
     }
     if (p.browsing) {
         // Keep the browser open when refresh changes the highlighted suit,
@@ -697,6 +778,8 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
         if (refreshed) pressed &= ~(accept | y);
         if (pressed) p.notice = nullptr;
         if (pressed & back) {
+            // The suit to go back to failed to build after all: keep the one worn.
+            if (recomp_costume_menu_failed(p.beforeBrowseSuit)) p.beforeBrowseSuit = p.suitIndex;
             if (p.previewingCostume || p.beforeBrowseSuit != p.suitIndex) {
                 if (!restoreBaseCostume(p)) {
                     p.notice = "Could not restore previous costume";
@@ -710,21 +793,32 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
                 p.suitIndex = p.beforeBrowseSuit;
                 p.activeItem = findSuitItem(p, p.suitIndex);
             }
+            if (p.suitIndex < 0) { // stock: no DOAXBV row to go back to
+                leave(slot);
+                return true;
+            }
             p.browsing = p.peeking = false;
             p.search.clear();
             p.filter = p.beforeBrowseFilter;
+            // A suit kept in place of a failed one can be outside that scope.
+            if (!matchesItem(p, p.items[p.activeItem])) p.filter = Filter::All;
             filter(p);
             return true;
         }
         if ((pressed & accept) && !p.matches.empty()) {
             const unsigned itemIdx = p.matches[p.position];
             const auto &item = p.items[itemIdx];
+            if (item.kind == ItemKind::Accessory) {
+                recomp_accessory_wear(slot % 2, p.girl, item.accessoryKind,
+                    isWorn(p, item) ? int16_t{0} : item.accessoryId);
+                return true;
+            }
             if (item.kind == ItemKind::Costume) {
                 if ((!p.previewingCostume || p.activeItem != static_cast<int>(itemIdx)) &&
                     !preview(slot, 0, false)) {
                     return true;
                 }
-                recomp_costume_menu_select(slot % 2, p.girl, -1);
+                clearSuit(slot);
                 if (outfitProvider.setHairOverride != nullptr)
                     outfitProvider.setHairOverride(p.side, kNativeHair);
                 p.selected = false;
@@ -765,7 +859,7 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
             if (!p.matches.empty()) preview(slot, 0, false);
         } else if (pressed & peek) {
             p.peeking = !p.peeking;
-        } else if (pressed & x) {
+        } else if ((pressed & x) && p.hasSuits) {
             const bool close = p.filter == Filter::Favorites && p.search.empty();
             if (!close && p.filter != Filter::Favorites) p.beforeFavorites = p.filter;
             p.filter = !close ? Filter::Favorites : p.beforeFavorites != Filter::All ? p.beforeFavorites
@@ -773,11 +867,11 @@ bool input(unsigned slot, uint8_t character, uint32_t pad, const PadButtons &but
             p.search.clear();
             filter(p);
             if (!p.matches.empty()) preview(slot, 0, false);
-        } else if ((pressed & y) && !p.matches.empty()) {
+        } else if ((pressed & y) && p.hasSuits && !p.matches.empty()) {
             syncFavorites(p);
             const auto &item = p.items[p.matches[p.position]];
             if (item.kind != ItemKind::Suit) {
-                p.notice = "Favorites are for DOAXBV suits";
+                p.notice = "Favorites are for swimsuits";
             } else if (!recomp_costume_menu_star(item.packIndex)) {
                 p.notice = "Could not save favorite";
             } else {
@@ -828,10 +922,21 @@ void draw(unsigned slot, unsigned group)
     out.visible = true;
     out.active = p.selected;
     out.browsing = p.browsing && !p.peeking;
+    out.costumes_only = !p.hasSuits;
     if (!out.browsing) recomp_costume_picture_want(slot % 2, nullptr, 0);
     if (!p.selected) {
-        std::snprintf(out.title, sizeof out.title, "%s", p.notice ? p.notice :
-            (group == 0 ? "DOAXBV   Up from COS. 1" : "DOAXBV   After last costume"));
+        if (p.notice) std::snprintf(out.title, sizeof out.title, "%s", p.notice);
+        else std::snprintf(out.title, sizeof out.title, "%s   %s", p.hasSuits ? "DOAXBV" : "All costumes",
+            group == 0 ? "Up from COS. 1" : "After last costume");
+        unsigned variants = 0u;
+        for (const auto &item : p.items)
+            if (item.kind == ItemKind::Costume && item.group == group) variants += item.alternateVariant >= 0 ? 2u : 1u;
+        if (variants > 1u) {
+            unsigned cur = outfitProvider.selectedVariant != nullptr ? outfitProvider.selectedVariant(p.side) : 0u;
+            if (cur >= variants) cur = 0u;
+            std::snprintf(out.hint, sizeof out.hint, "< Left/Right >   COS. %u   %u/%u",
+                group + 1u, cur + 1u, variants);
+        }
     } else if (!p.browsing) {
         const char *scope = filterLabel(p.filter);
         if (p.matches.empty() || p.position < 0 || p.position >= static_cast<int>(p.matches.size())) {
@@ -854,6 +959,9 @@ void draw(unsigned slot, unsigned group)
         formatHeaderTitle(p, header, sizeof header);
         std::snprintf(out.title, sizeof out.title, "%s   %s", header, currentName(p).c_str());
         if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
+        else if (!p.hasSuits) std::snprintf(out.hint, sizeof out.hint, "%s/%s Group  %s List  %s Pick  %s Back",
+            button(RECOMP_INPUT_BIND_LTRIG), button(RECOMP_INPUT_BIND_RTRIG),
+            button(RECOMP_INPUT_BIND_WHITE), button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B));
         else std::snprintf(out.hint, sizeof out.hint, "%s/%s Group  %s List  %s Pick  %s Back  %s Star  %s Fav",
             button(RECOMP_INPUT_BIND_LTRIG), button(RECOMP_INPUT_BIND_RTRIG),
             button(RECOMP_INPUT_BIND_WHITE), button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B),
@@ -869,11 +977,15 @@ void draw(unsigned slot, unsigned group)
             const auto &item = p.items[p.matches[i]];
             auto &tile = out.tiles[out.tile_count++];
             tile.picture = pictureKey(p, item);
-            std::snprintf(tile.label, sizeof tile.label, "%s%s", item.name.c_str(), item.favorite ? " *" : "");
+            std::snprintf(tile.label, sizeof tile.label, "%s%s", item.name.c_str(),
+                item.favorite ? " *" : isWorn(p, item) ? " (on)" : "");
         }
         wantPictures(slot, page);
         if (p.typing) std::snprintf(out.hint, sizeof out.hint, "Enter   Finish search     Esc   Clear");
         else if (p.notice) std::snprintf(out.hint, sizeof out.hint, "%s", p.notice);
+        else if (!p.hasSuits) std::snprintf(out.hint, sizeof out.hint, "%s/%s Group  %s Pick  %s Back  %s Hide  F2 Find",
+            button(RECOMP_INPUT_BIND_LTRIG), button(RECOMP_INPUT_BIND_RTRIG),
+            button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B), button(RECOMP_INPUT_BIND_WHITE));
         else std::snprintf(out.hint, sizeof out.hint, "%s/%s Group  %s Pick  %s Back  %s Star  %s Fav  %s Hide  F2 Find",
             button(RECOMP_INPUT_BIND_LTRIG), button(RECOMP_INPUT_BIND_RTRIG),
             button(RECOMP_INPUT_BIND_A), button(RECOMP_INPUT_BIND_B), button(RECOMP_INPUT_BIND_Y),

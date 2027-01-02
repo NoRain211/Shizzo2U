@@ -31,9 +31,16 @@ using System.Windows.Forms;
 static class Game
 {
     public const string Title = "Dead or Alive 2 Ultimate";
+    public const string Doa1uTitle = "Dead or Alive 1 Ultimate";
     public const string PythonMessage = "Install Python 3.12 or newer from https://www.python.org/downloads/windows/ and tick Add python.exe to PATH.";
     public static readonly string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
     public static readonly string Runner = Path.Combine(Root, @"build\recomp-program-mingw\recomp_program_runner.exe");
+    public static string TitleFor(string game) { return game == "doa1u" ? Doa1uTitle : Title; }
+    public static string RunnerFor(string game, bool sdlGpu = false)
+    {
+        string name = game == "doa1u" ? "recomp_doa1u_runner" : "recomp_program_runner";
+        return Path.Combine(Root, @"build\recomp-program-mingw", name + (sdlGpu ? "_vulkan.exe" : ".exe"));
+    }
     public static string Private(string name) { return Path.Combine(Root, "private", name); }
     // The Jukebox's albums and names.txt files, beside mods\; older builds kept them in private\jukebox.
     public static string Jukebox()
@@ -99,12 +106,12 @@ static class Game
     }
 
     // Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
-    // differs from private/program/receipt.json's version.
-    public static bool NeedsUpdateRebuild()
+    // differs from the selected game's receipt.json version.
+    public static bool NeedsUpdateRebuild(string game = "doa2u")
     {
         string version = InstalledVersion();
         if (string.IsNullOrEmpty(version)) return false;
-        string receiptPath = Private(@"program\receipt.json");
+        string receiptPath = Private(game == "doa1u" ? @"program-doa1u\receipt.json" : @"program\receipt.json");
         if (!File.Exists(receiptPath)) return false;
         try
         {
@@ -113,6 +120,52 @@ static class Game
             return Str(receipt, "version", null) != version;
         }
         catch (Exception) { return true; }
+    }
+
+    // True when a disc is already imported but has no Doa1.xbe.
+    public static bool DiscMissingDoa1u()
+    {
+        string targetPath = Private("target.json");
+        var dirs = new List<string>();
+        bool hasDisc = false;
+        if (File.Exists(targetPath))
+        {
+            hasDisc = true;
+            try
+            {
+                var target = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(targetPath, Encoding.UTF8));
+                if (target != null)
+                {
+                    string doa1uPath = Str(target, "doa1u_xbe_path", null);
+                    if (!string.IsNullOrEmpty(doa1uPath) && File.Exists(Path.Combine(Root, doa1uPath.Replace('/', Path.DirectorySeparatorChar))))
+                        return false;
+                    string xbePath = Str(target, "xbe_path", null);
+                    if (!string.IsNullOrEmpty(xbePath))
+                    {
+                        string dir = Path.GetDirectoryName(Path.Combine(Root, xbePath.Replace('/', Path.DirectorySeparatorChar)));
+                        if (!string.IsNullOrEmpty(dir)) dirs.Add(dir);
+                    }
+                }
+            }
+            catch (Exception) { }
+        }
+        dirs.Add(Private("play-disc"));
+        dirs.Add(Private(@"imported-disc\disc"));
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir)) continue;
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, "*.xbe"))
+                {
+                    hasDisc = true;
+                    if (string.Equals(Path.GetFileName(file), "doa1.xbe", StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+            catch (Exception) { }
+        }
+        return hasDisc;
     }
 
     // Writes private\launcher.json atomically (temp file + replace/move) without a UTF-8 BOM.
@@ -138,6 +191,18 @@ static class Game
         {
             try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception) { }
         }
+    }
+
+    // tools/launcher_settings_schema.json, shared by the three launchers; empty when missing or unreadable.
+    public static Dictionary<string, object> LoadSchema()
+    {
+        try
+        {
+            return new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                File.ReadAllText(Path.Combine(Root, "tools", "launcher_settings_schema.json"), Encoding.UTF8))
+                ?? new Dictionary<string, object>();
+        }
+        catch (Exception) { return new Dictionary<string, object>(); }
     }
 
     public static int Int(Dictionary<string, object> s, string key, int fallback)
@@ -266,7 +331,13 @@ static class Game
     // Plays with the saved settings and waits for the game to exit; returns why it failed, or null.
     public static string Play()
     {
-        if (!File.Exists(Runner)) return "The game is not built yet. Build it in Launcher.exe first.";
+        var saved = LoadSettings();
+        string title = Str(saved, "game", "doa2u") == "doa1u" ? "doa1u" : "doa2u";
+        bool sdlGpu = Bool(saved, "vulkan", false);
+        if (title == "doa1u" && DiscMissingDoa1u())
+            return "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe was found on the imported disc.";
+        if (!File.Exists(RunnerFor(title, sdlGpu)))
+            return TitleFor(title) + " is not built yet. Build it in Launcher.exe first.";
         if (Python == null) return PythonMessage;
         string logs = Private("play-logs");
         Directory.CreateDirectory(logs);
@@ -489,6 +560,13 @@ class LauncherForm : Form
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
+    static readonly string[] Games = { "doa2u", "doa1u" };
+    // launcher.json's voiceChat and textChat, as recomp-runtime/pc_settings_store.cpp reads them.
+    static readonly string[] VoiceChats = { "muted", "on", "off" };
+    static readonly string[] TextChats = { "left", "stretch", "float", "off" };
+    // DOA1U has no PC SETTINGS page, so only DOA2U shows these.
+    const string PlayHint = "Frame Data, Hold Feedback, Life Bar, Input Delay, Netplay Stats, KO Replay and more: in-game SETTINGS > PC SETTINGS";
+    const string GameplayHint = "Training, HUD and online options are in-game: SETTINGS > PC SETTINGS";
     const int GamePage = 0, VideoPage = 1, AudioPage = 2, GameplayPage = 3, JukeboxPage = 4, UpdatePage = 5;
     const string DiscordUrl = "https://discord.gg/56TGGxZnE3";
     // The Discord mark in a 24-unit box: one outline of cubic Bezier segments, the eyes cut out below.
@@ -508,7 +586,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, intro, unlock, cpuCostumes, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, importCostumes, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, earnAdded, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -524,13 +602,15 @@ class LauncherForm : Form
     // taskProgress is shown in its own strip so setting descriptions stay readable during builds.
     string notice, taskProgress;
     string gameSource;
+    string importedDiscsSummary;
     int savedScreenIndex;
     string savedShape;
-    bool built = File.Exists(Game.Runner);
-    bool needsRebuild = File.Exists(Game.Runner) && Game.NeedsUpdateRebuild();
+    int savedVoiceChatIndex, savedTextChatIndex, savedCpuCostumesIndex;
+    bool voiceChatEdited, textChatEdited, cpuCostumesEdited;
+    bool built, needsRebuild, discMissingDoa1u;
     bool updateBuild;
     Process build, detectProcess;
-    string task = "build"; // "build", soundtrack "import", "voices", "christie", or "costumes"
+    string task = "build"; // "build" or "import"
     bool detecting, planningOptional;
     readonly object planLock = new object();
     int planToken;
@@ -624,21 +704,194 @@ class LauncherForm : Form
         }
         catch (Exception) { return null; }
     }
-    // Status for Gameplay > Import Costumes, showing the saved DOAXBV swimsuit disc when set.
-    string CostumeImportInfo()
+    static bool IsDiscArchiveFile(string path)
     {
-        string file = Game.Private("doaxbv-path.txt");
-        string path = null;
-        try { path = File.Exists(file) ? File.ReadLines(file).FirstOrDefault() : null; }
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+        string name = Path.GetFileName(path);
+        return string.Equals(name, "bgm.afs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "snd.afs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "datahdd.afs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "datadvd.afs", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(name, "bgm.ssw", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string NormalizeDiscPick(string path)
+    {
+        if (!IsDiscArchiveFile(path)) return path;
+        string dir = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(dir)) return path;
+        if (string.Equals(Path.GetFileName(path), "bgm.ssw", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetFileName(dir), "sound", StringComparison.OrdinalIgnoreCase))
+        {
+            string romfs = Path.GetDirectoryName(dir);
+            return string.IsNullOrEmpty(romfs) ? dir : romfs;
+        }
+        return dir;
+    }
+
+    // Compact summary of optional discs with imported content, shown beside Game > Import Disc.
+    static string ImportedDiscsSummary()
+    {
+        var imported = new List<string>();
+        string jukebox = Game.Jukebox();
+        if (File.Exists(Path.Combine(Game.Root, "mods", "doa1ps1-costumes", "costumes", "._doa1ps1_manifest.json")))
+            imported.Add("DOA1");
+        if (File.Exists(Path.Combine(Game.Root, "mods", "doa2hc-costumes", "costumes", "._doa2hc_manifest.json")))
+            imported.Add("DOA2HC");
+        if (File.Exists(Path.Combine(jukebox, "doa3", "tracks.txt"))
+            || File.Exists(Path.Combine(Game.Root, "mods", ".doa3-costumes.json"))
+            || File.Exists(Path.Combine(Game.Private("christie"), "christie.bin")))
+            imported.Add("DOA3");
+        if (File.Exists(Path.Combine(jukebox, "doa4", "tracks.txt"))
+            || File.Exists(VoiceReceiptPath)
+            || File.Exists(Path.Combine(Game.Root, "mods", ".doa4-costumes.json")))
+            imported.Add("DOA4");
+        bool hasDoaxbvPath = false;
+        try
+        {
+            string file = Game.Private("doaxbv-path.txt");
+            hasDoaxbvPath = File.Exists(file) && !string.IsNullOrWhiteSpace(File.ReadLines(file).FirstOrDefault());
+        }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        return !string.IsNullOrWhiteSpace(path)
-            ? "Choose a DOA3, DOA4, or DOAXBV disc, or DOA5LR's game.exe (DOAXBV: " + Path.GetFileName(path.Trim().TrimEnd('\\', '/')) + ")"
-            : "Choose a DOA3, DOA4, or DOAXBV disc, or DOA5LR's game.exe, for costumes or swimsuits";
+        bool hasDoa5 = false;
+        try
+        {
+            string modsDir = Path.Combine(Game.Root, "mods");
+            hasDoa5 = Directory.Exists(modsDir) && Directory.GetDirectories(modsDir, "doa5-*")
+                .Any(d => File.Exists(Path.Combine(d, "costumes", "._doa5_manifest.json")));
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        if (hasDoa5)
+            imported.Add("DOA5");
+        if (File.Exists(Path.Combine(jukebox, "doaxbv", "tracks.txt")) || hasDoaxbvPath)
+            imported.Add("DOAX");
+        if (File.Exists(Game.Private("doax2-suits.pack")))
+            imported.Add("DOAX2");
+        if (File.Exists(Path.Combine(jukebox, "doad", "tracks.txt")))
+            imported.Add("DOAD");
+        return imported.Count > 0 ? string.Join(", ", imported.ToArray()) : "Optional discs";
     }
     static Row Choice(string label, string info, string[] names, bool second, int fallback, bool isToggle = false, string section = null, bool advanced = false)
     {
         return new Row { Label = label, Info = info, Names = names, Index = second ? 1 : 0, Default = fallback, IsToggle = isToggle, Section = section, Advanced = advanced };
+    }
+
+    static bool ChoiceMatches(Dictionary<string, object> choice, object expectedValue, Dictionary<string, object> expectedAlso)
+    {
+        object value;
+        if (!choice.TryGetValue("value", out value) || !Equals(value, expectedValue)) return false;
+        object rawAlso;
+        bool hasAlso = choice.TryGetValue("also", out rawAlso) && rawAlso != null;
+        if (expectedAlso == null)
+        {
+            if (!hasAlso) return true;
+            var empty = rawAlso as Dictionary<string, object>;
+            return empty != null && empty.Count == 0;
+        }
+        var also = rawAlso as Dictionary<string, object>;
+        if (also == null || also.Count != expectedAlso.Count) return false;
+        foreach (var kv in expectedAlso)
+        {
+            object actual;
+            if (!also.TryGetValue(kv.Key, out actual) || !Equals(actual, kv.Value)) return false;
+        }
+        return true;
+    }
+
+    static bool SchemaChoicesMatch(string key, Dictionary<string, object>[] choices)
+    {
+        object[] expectedValues;
+        switch (key)
+        {
+            case "game": expectedValues = Games.Cast<object>().ToArray(); break;
+            case "height": expectedValues = Heights.Cast<object>().ToArray(); break;
+            case "displayMode": expectedValues = DisplayModes.Cast<object>().ToArray(); break;
+            case "screen": expectedValues = Screens.Cast<object>().ToArray(); break;
+            case "fps": expectedValues = FpsValues.Cast<object>().ToArray(); break;
+            case "msaa": expectedValues = Samples.Cast<object>().ToArray(); break;
+            case "sharpen": expectedValues = Sharpens.Cast<object>().ToArray(); break;
+            case "lighting": expectedValues = new object[] { "original", "per-pixel" }; break;
+            case "vulkan":
+            case "randomCpuCostumes": expectedValues = new object[] { false, true, true }; break;
+            case "hitVoiceVolume": expectedValues = new object[] { null, "quiet", "normal", "loud" }; break;
+            case "voiceChat": expectedValues = VoiceChats.Cast<object>().ToArray(); break;
+            case "textChat": expectedValues = TextChats.Cast<object>().ToArray(); break;
+            case "textureDump": expectedValues = Dumps.Cast<object>().ToArray(); break;
+            case "keyboardPort": expectedValues = new object[] { 0, 1, 2, 3 }; break;
+            case "menuCategories":
+            case "unlockAll":
+            case "dedicationCard":
+                expectedValues = new object[] { true, false }; break;
+            case "smaa":
+            case "ambientOcclusion":
+            case "uiUpscale":
+            case "vrr":
+            case "surround":
+            case "skipIntro":
+            case "classicStageSelect":
+            case "freeCamera":
+            case "addedCostumes":
+            case "earnAddedCostumes":
+            case "christie":
+            case "swimsuits":
+            case "swimsuit_start_favorite":
+            case "checkUpdates":
+                expectedValues = new object[] { false, true }; break;
+            default: return false;
+        }
+        if (choices.Length != expectedValues.Length) return false;
+        for (int i = 0; i < choices.Length; i++)
+        {
+            Dictionary<string, object> also = null;
+            if (key == "screen") also = new Dictionary<string, object> { { "widescreen", i != 0 } };
+            else if (key == "vulkan") also = new Dictionary<string, object> { { "d3d12", i == 2 } };
+            else if (key == "randomCpuCostumes") also = new Dictionary<string, object> { { "cpuDoa1Costumes", i != 2 } };
+            else if (key == "hitVoiceVolume") also = new Dictionary<string, object> { { "hitVoices", i != 0 } };
+            if (!ChoiceMatches(choices[i], expectedValues[i], also)) return false;
+        }
+        return true;
+    }
+
+    // Text and defaults from the shared schema; a missing or mismatched entry keeps the built-in ones.
+    static void ApplySchema(Dictionary<string, object> schema, string key, Row row, Dictionary<string, object> saved)
+    {
+        object value;
+        var entry = schema.TryGetValue(key, out value) ? value as Dictionary<string, object> : null;
+        if (entry == null) return;
+        if (row.Action != null)
+        {
+            if (entry.ContainsKey("choices")) return;
+            row.Label = Game.Str(entry, "label", row.Label);
+            row.Section = Game.Str(entry, "section", row.Section);
+            return;
+        }
+        if (row.Names == null) return;
+        Dictionary<string, object>[] choices = null;
+        if (entry.TryGetValue("choices", out value))
+        {
+            var list = value as System.Collections.IList;
+            if (list == null || list.Count != row.Names.Length) return;
+            choices = list.OfType<Dictionary<string, object>>().ToArray();
+            if (choices.Length != row.Names.Length || !SchemaChoicesMatch(key, choices)) return;
+        }
+        row.Label = Game.Str(entry, "label", row.Label);
+        row.Info = Game.Str(entry, "description", row.Info);
+        row.Section = Game.Str(entry, "section", row.Section);
+        if (choices == null) return;
+        row.Names = choices.Select((c, i) => {
+            string label = Game.Str(c, "label", "");
+            return string.IsNullOrWhiteSpace(label) ? row.Names[i] : label;
+        }).ToArray();
+        object fallback;
+        if (!entry.TryGetValue("default", out fallback) || fallback == null) return;
+        int index = Array.FindIndex(choices, c => c.ContainsKey("value") && Equals(c["value"], fallback));
+        if (index < 0) return;
+        row.Default = index;
+        var others = choices.Where(c => c.ContainsKey("also") && c["also"] is Dictionary<string, object>)
+            .SelectMany(c => ((Dictionary<string, object>)c["also"]).Keys);
+        if (!saved.ContainsKey(key) && !others.Any(saved.ContainsKey)) row.Index = index;
     }
 
     public LauncherForm(string disc)
@@ -678,20 +931,30 @@ class LauncherForm : Form
             Index = Math.Max(0, Array.IndexOf(FpsValues, Game.Int(settings, "fps", 60))) };
 
         surround = Choice("Output", "5.1 plays the game's native surround mix", new[] { "Stereo", "5.1" }, Game.Bool(settings, "surround", false), 0, false, "Sound");
-        voiceSetting = new Row { Label = "Hit Voices", Section = "DOA4 Hit Voices", Info = "Imported DOA4 hit grunts and KO voices in offline fights",
+        voiceSetting = new Row { Label = "Hit Voices", Section = "DOA4 Hit Voices", Info = "Imported DOA4 hit grunts and KO voices in offline fights (import your DOA4 disc on the Game page)",
             Names = new[] { "Off", "Quiet", "Normal", "Loud" }, Default = 2,
             Index = HitVoicesIndex(settings) };
+        voiceChat = new Row { Label = "Voice Chat", Section = "Online Chat", Info = "Muted starts your mic muted (F7 unmutes); Off disables voice chat and the microphone",
+            Names = new[] { "Muted", "On", "Off" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(VoiceChats, Game.Str(settings, "voiceChat", "muted"))) };
+        textChat = new Row { Label = "Text Chat", Info = "Where Live text chat shows: left corner, stretched or floating along the bottom, or off",
+            Names = new[] { "Left", "Stretch", "Float", "Off" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(TextChats, Game.Str(settings, "textChat", "left"))) };
 
         intro = Choice("Intro Movies", "Skip jumps straight to the title screen at boot", new[] { "Play", "Skip" }, Game.Bool(settings, "skipIntro", false), 0, false, "Experience");
         mainMenu = Choice("Main Menu", "Grouped puts modes such as Sparring and Time Attack in categories; Original lists every mode in one row", new[] { "Grouped", "Original" }, !Game.Bool(settings, "menuCategories", true), 0);
         unlock = Choice("Unlocks", "Earn offers only profile-earned items; Everything never overwrites your save", new[] { "Everything", "Earn" }, !Game.Bool(settings, "unlockAll", true), 0);
-        cpuCostumes = Choice("CPU Costumes", "Random dresses CPU opponents in any unlocked costume; offline only", new[] { "Default", "Random" }, Game.Bool(settings, "randomCpuCostumes", false), 0);
+        earnAdded = Choice("Earn Added Costumes", "On, with Unlocks on Earn: each Story or single Time Attack clear opens one costume, added ones too; offline only", new[] { "Off", "On" }, Game.Bool(settings, "earnAddedCostumes", false), 0, true);
+        cpuCostumes = new Row { Label = "CPU Costumes", Info = "Random dresses CPU opponents in any unlocked costume, and No DOA1 leaves out the DOA1 ones; offline only",
+            Names = new[] { "Default", "Random", "No DOA1" }, Default = 0,
+            Index = !Game.Bool(settings, "randomCpuCostumes", false) ? 0 : Game.Bool(settings, "cpuDoa1Costumes", true) ? 1 : 2 };
+        addedCostumes = Choice("Added Costumes", "Off hides costumes imported from other DOA games and stops importing more; your own mods stay", new[] { "Off", "On" }, Game.Bool(settings, "addedCostumes", true), 1, true);
+        christie = Choice("Christie", "Off takes Christie off the roster, gives Random its slot back and stops importing her", new[] { "Off", "On" }, Game.Bool(settings, "christie", true), 1, true);
         dedication = Choice("Dedication Card", "Tomonobu Itagaki memorial card before the Story Mode credits", new[] { "Show", "Hide" }, !Game.Bool(settings, "dedicationCard", true), 0);
         stageSelect = Choice("Stage Select", "Wide Hero shows a large live preview and every stage; Original keeps the game's strip", new[] { "Wide Hero", "Original" }, Game.Bool(settings, "classicStageSelect", false), 0);
         freeCamera = Choice("Free Camera", "Press F1 or click the right stick to fly the camera and take screenshots", new[] { "Off", "On" }, Game.Bool(settings, "freeCamera", false), 0, true, "Tools");
-        swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
+        swimsuits = Choice("Swimsuits", "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV or DOAX2 disc", new[] { "Off", "On" }, Game.Bool(settings, "swimsuits", true), 1, true);
         startFavorite = Choice("Start In Favorite", "Each fighter starts in her first favorite swimsuit (L3 + X / B)", new[] { "Off", "On" }, Game.Bool(settings, "swimsuit_start_favorite", false), 0, true);
-        importCostumes = new Row { Label = "Import Costumes", Info = CostumeImportInfo(), Action = "costumes" };
         textureDump = new Row { Label = "Texture Dump", Info = "Writes each texture once to textures/dumps for editing; may stutter while writing",
             Names = new[] { "Off", "PNG", "DDS" }, Default = 0,
             Index = Math.Max(0, Array.IndexOf(Dumps, Game.Str(settings, "textureDump", "off"))) };
@@ -700,35 +963,53 @@ class LauncherForm : Form
             Names = new[] { "P1", "P2", "P3", "P4" }, Default = 0,
             Index = savedKeyboardPort >= 0 && savedKeyboardPort < 4 ? savedKeyboardPort : 0 };
 
+        gameRow = new Row { Label = "Title", Info = "Choose which Dead or Alive Ultimate game to launch",
+            Names = new[] { "DOA2 Ultimate", "DOA1 Ultimate" }, Default = 0,
+            Index = Game.Str(settings, "game", "doa2u") == "doa1u" ? 1 : 0 };
         gameSource = Game.Str(settings, "game_source", null);
+        importedDiscsSummary = ImportedDiscsSummary();
         chooseGame = new Row { Label = "Disc 2 ISO", Info = SourceName(), Action = "game" };
         updateRow = new Row { Label = "Release Check", Section = "Release Updates", Info = UpdateStatus(), Action = "update" };
         checkAtStart = Choice("Check at Startup", "Looks for a newer release automatically when the launcher opens", new[] { "Off", "On" }, Game.Bool(settings, "checkUpdates", true), 1, true);
-        importRow = new Row { Label = "Import Disc", Section = "Custom Soundtracks", Info = "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 adds costumes, DOA4 costumes and hit voices, and DOAXBV sets up swimsuits", Action = "import" };
+        importRow = new Row { Label = "Import Disc", Info = "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, DOAX2, or Dimensions disc to import its music and extras", Action = "import" };
 
         pages = new[] {
-            new Page { Name = "Game", Info = BuildStatus(), Rows = new[] {
+            new Page { Name = "Game", Info = "", Rows = new[] {
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
-                chooseGame } },
+                gameRow, chooseGame, importRow } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
                 Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, uiUpscale, advancedRow, renderer, vrr } },
-            new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voice volume, and voice clip customization",
+            new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voices, voice clips and online chat",
                 Rows = new[] { surround, voiceSetting,
-                    new Row { Label = "Import DOA4 Voices", Info = "Choose your Dead or Alive 4 ISO; existing clip selections are kept", Action = "voices" },
-                    new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" } } },
-            new Page { Name = "Gameplay", HasDefaults = true, Info = "Boot behavior, unlocks, costumes, swimsuits, free camera, texture dumping, and keyboard controls",
-                Rows = new[] { intro, mainMenu, unlock, cpuCostumes, dedication, stageSelect, freeCamera, swimsuits, startFavorite, importCostumes, textureDump, keyboardPort,
-                    new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" },
-                    new Row { Label = "Import DOA3 Christie", Info = "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws; build the game first", Action = "christie" } } },
+                    new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" },
+                    voiceChat, textChat } },
+            new Page { Name = "Gameplay", HasDefaults = true, Info = GameplayHint,
+                Rows = new[] { intro, mainMenu, unlock, earnAdded, cpuCostumes, addedCostumes, christie, dedication, stageSelect, freeCamera, swimsuits, startFavorite, textureDump, keyboardPort,
+                    new Row { Label = "Key Bindings", Info = "View and change the keyboard keys bound to each controller button", Action = "key-bindings" } } },
             new Page { Name = "Jukebox", Info = JukeboxStatus(), Rows = new[] {
-                importRow,
-                new Row { Label = "Music Folder", Info = "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER", Action = "music" },
+                new Row { Label = "Music Folder", Section = "Custom Music", Info = "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER", Action = "music" },
                 new Row { Label = "Track Editor", Info = "Open the Jukebox Editor to preview, rename, and assign tracks", Action = "names" } } },
-            new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart } },
+            new Page { Name = "Updates", HasDefaults = true, Info = UpdateStatus(), Rows = new[] { updateRow, checkAtStart,
+                new Row { Label = "Backup Account", Section = "Support", Info = "Saves your online account to a file you keep. Never share it: whoever has it can play as you", Action = "backup-account" },
+                new Row { Label = "Restore Account", Info = "Makes a backup file your online account again; the current one is kept as live-identity.bin.bak", Action = "restore-account" },
+                new Row { Label = "Create Bug Report", Info = "Makes a ZIP of settings and recent logs to attach to an issue; it holds no account, saves or game files", Action = "bug-report" } } },
         };
-        row = built ? 0 : 1;
-
-        Text = Game.Title;
+        var schema = Game.LoadSchema();
+        foreach (var pair in new Dictionary<string, Row> {
+            { "game", gameRow }, { "game_source", chooseGame }, { "height", resolution }, { "displayMode", displayModeRow }, { "screen", screen }, { "fps", fps },
+            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "ambientOcclusion", ao }, { "lighting", lighting },
+            { "uiUpscale", uiUpscale }, { "vulkan", renderer }, { "vrr", vrr }, { "surround", surround },
+            { "hitVoiceVolume", voiceSetting }, { "voiceChat", voiceChat }, { "textChat", textChat },
+            { "skipIntro", intro }, { "menuCategories", mainMenu }, { "unlockAll", unlock },
+            { "earnAddedCostumes", earnAdded }, { "randomCpuCostumes", cpuCostumes }, { "addedCostumes", addedCostumes }, { "christie", christie }, { "dedicationCard", dedication }, { "classicStageSelect", stageSelect },
+            { "freeCamera", freeCamera }, { "swimsuits", swimsuits }, { "swimsuit_start_favorite", startFavorite },
+            { "textureDump", textureDump }, { "keyboardPort", keyboardPort }, { "checkUpdates", checkAtStart } })
+            ApplySchema(schema, pair.Key, pair.Value, settings);
+        savedVoiceChatIndex = voiceChat.Index;
+        savedTextChatIndex = textChat.Index;
+        savedCpuCostumesIndex = cpuCostumes.Index;
+        RefreshGameState();
+        row = built ? 0 : 2;
         // The exe's own icon, when the build embedded private\launcher-icon.ico, also marks the window and taskbar.
         // .NET Framework refuses a network-share path; the window then keeps the default icon.
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
@@ -791,6 +1072,58 @@ class LauncherForm : Form
         base.Dispose(disposing);
     }
 
+    bool Doa1uSelected { get { return gameRow != null && gameRow.Index == 1; } }
+    string SelectedGame { get { return Games[gameRow != null ? gameRow.Index : 0]; } }
+    bool SelectedSdlGpu { get { return renderer != null && renderer.Index != 0; } }
+
+    bool IsPageVisible(int pageIndex)
+    {
+        return !(Doa1uSelected && pageIndex == JukeboxPage);
+    }
+
+    // Settings honoured only by DOA2U (runner.cpp / pc_settings_store.cpp) stay hidden while DOA1U is selected.
+    bool IsRowVisibleForTitle(Row r)
+    {
+        if (!Doa1uSelected || r == null) return true;
+        if (r == voiceSetting || r == intro || r == mainMenu || r == unlock || r == earnAdded || r == cpuCostumes || r == addedCostumes || r == christie
+            || r == dedication || r == stageSelect || r == freeCamera || r == swimsuits || r == startFavorite
+            || r == textureDump || r == importRow)
+            return false;
+        return r.Action != "voice-editor" && r.Action != "music" && r.Action != "names";
+    }
+
+    bool PageHasVisibleDefaults(int pageIndex)
+    {
+        return pages[pageIndex].HasDefaults && pages[pageIndex].Rows.Any(r => IsRowVisibleForTitle(r) && r.Names != null);
+    }
+
+    string RowInfo(Row r) { return r.Action == "play" && !Doa1uSelected ? PlayHint : r.Info; }
+
+    string PageSubtitle(int pageIndex)
+    {
+        if (Doa1uSelected)
+        {
+            if (pageIndex == AudioPage) return "Surround output and online chat";
+            if (pageIndex == GameplayPage) return "Keyboard controls";
+        }
+        return pages[pageIndex].Info;
+    }
+
+    void RefreshGameState()
+    {
+        string game = SelectedGame;
+        discMissingDoa1u = game == "doa1u" && Game.DiscMissingDoa1u();
+        built = !discMissingDoa1u && File.Exists(Game.RunnerFor(game, SelectedSdlGpu));
+        needsRebuild = built && Game.NeedsUpdateRebuild(game);
+        Text = Game.TitleFor(game);
+        if (pages != null)
+        {
+            pages[GamePage].Info = BuildStatus();
+            if (!IsPageVisible(menu)) { menu = GamePage; row = 0; scroll = 0; scrollPx = 0; }
+            ClampScroll();
+        }
+    }
+
     bool HasTaskBar { get { return build != null || detecting || installing; } }
     bool CanCancelTask { get { return build != null || planningOptional; } }
     int ListStartY { get { return menu == GamePage ? GameListTopY : ListTopY; } }
@@ -846,7 +1179,9 @@ class LauncherForm : Form
     {
         if (updateBuild) return "Rebuilding after update to " + (Game.InstalledVersion() ?? "the new version") + "...";
         if (needsRebuild) return "Updated to " + (Game.InstalledVersion() ?? "a new version") + ". Choose Start Game to rebuild";
-        return built ? (Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually") : "Not built yet: choose or drop your Disc 2 ISO";
+        if (discMissingDoa1u) return "No Doa1.xbe found on the imported disc";
+        if (built) return Updater.Available ? "Built. Updates build again when the game starts" : "Built. Source checkouts rebuild manually";
+        return Doa1uSelected ? "DOA1 Ultimate is not built yet: choose or drop your Disc 2 ISO" : "Not built yet: choose or drop your Disc 2 ISO";
     }
 
     // The albums tools\import_soundtrack.py has put in jukebox\ for the game's Jukebox.
@@ -854,8 +1189,8 @@ class LauncherForm : Form
     {
         var albums = new[] { "doa3", "doa4", "doaxbv", "doad" }.Where(a => File.Exists(Path.Combine(Game.Jukebox(), a, "tracks.txt")))
             .Select(a => a == "doaxbv" ? "DOAX" : a.ToUpperInvariant()).ToArray();
-        return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import another disc to add its soundtrack"
-            : "Import your DOA3, DOA4, DOAXBV or DOA Dimensions disc to add its soundtrack to the in-game Jukebox";
+        return albums.Length > 0 ? "In the Jukebox: DOA2U, " + string.Join(", ", albums) + ". Import more discs on the Game page"
+            : "Import a DOA3, DOA4, DOAXBV, or Dimensions disc on the Game page to add its soundtrack";
     }
 
     string UpdateStatus()
@@ -914,10 +1249,15 @@ class LauncherForm : Form
         Invalidate();
     }
 
+    static int DecodeHitVoiceVolume(string volume, int fallback)
+    {
+        return volume == "quiet" ? 1 : volume == "normal" ? 2 : volume == "loud" ? 3 : fallback;
+    }
+
     static int HitVoicesIndex(Dictionary<string, object> settings)
     {
         string volume = Game.Str(settings, "hitVoiceVolume", "normal");
-        return !Game.Bool(settings, "hitVoices", true) ? 0 : volume == "quiet" ? 1 : volume == "loud" ? 3 : 2;
+        return !Game.Bool(settings, "hitVoices", true) ? 0 : DecodeHitVoiceVolume(volume, 2);
     }
 
     // The game can update shared settings while this window is open.
@@ -931,6 +1271,7 @@ class LauncherForm : Form
         bool readable;
         var merged = Game.LoadSettings(out readable);
         if (!readable) throw new IOException("Cannot read launcher.json.");
+        merged["game"] = SelectedGame;
         merged["height"] = Heights[resolution.Index];
         merged["displayMode"] = DisplayModes[displayModeRow.Index];
         merged["msaa"] = Samples[msaa.Index];
@@ -955,13 +1296,31 @@ class LauncherForm : Form
         merged["surround"] = surround.Index == 1;
         merged["unlockAll"] = unlock.Index == 0;
         merged["freeCamera"] = freeCamera.Index == 1;
-        merged["randomCpuCostumes"] = cpuCostumes.Index == 1;
+        merged["earnAddedCostumes"] = earnAdded.Index == 1;
+        // Keep newer in-game CPU costume settings unless this launcher row was edited or missing on disk.
+        if (cpuCostumesEdited || cpuCostumes.Index != savedCpuCostumesIndex ||
+            !merged.ContainsKey("randomCpuCostumes") || !merged.ContainsKey("cpuDoa1Costumes"))
+        {
+            merged["randomCpuCostumes"] = cpuCostumes.Index != 0;
+            merged["cpuDoa1Costumes"] = cpuCostumes.Index != 2;
+        }
+        merged["addedCostumes"] = addedCostumes.Index == 1;
+        merged["christie"] = christie.Index == 1;
         merged["swimsuits"] = swimsuits.Index == 1;
         merged["swimsuit_start_favorite"] = startFavorite.Index == 1;
         merged["dedicationCard"] = dedication.Index == 0;
         merged["classicStageSelect"] = stageSelect.Index == 1;
         merged["textureDump"] = Dumps[textureDump.Index];
         merged["keyboardPort"] = keyboardPort.Index;
+        // Keep newer in-game chat settings unless this launcher row was edited or missing on disk.
+        if (voiceChatEdited || voiceChat.Index != savedVoiceChatIndex || !merged.ContainsKey("voiceChat"))
+        {
+            merged["voiceChat"] = VoiceChats[voiceChat.Index];
+        }
+        if (textChatEdited || textChat.Index != savedTextChatIndex || !merged.ContainsKey("textChat"))
+        {
+            merged["textChat"] = TextChats[textChat.Index];
+        }
         merged["checkUpdates"] = checkAtStart.Index == 1;
         if (!string.IsNullOrEmpty(gameSource)) merged["game_source"] = gameSource;
         merged["hitVoices"] = voiceSetting.Index != 0;
@@ -981,6 +1340,9 @@ class LauncherForm : Form
             Game.SaveSettings(merged);
             if (screen.Index != savedScreenIndex) savedShape = Game.ScreenShape(merged);
             savedScreenIndex = screen.Index;
+            if (voiceChatEdited || voiceChat.Index != savedVoiceChatIndex) { savedVoiceChatIndex = voiceChat.Index; voiceChatEdited = false; }
+            if (textChatEdited || textChat.Index != savedTextChatIndex) { savedTextChatIndex = textChat.Index; textChatEdited = false; }
+            if (cpuCostumesEdited || cpuCostumes.Index != savedCpuCostumesIndex) { savedCpuCostumesIndex = cpuCostumes.Index; cpuCostumesEdited = false; }
             return true;
         }
         catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
@@ -997,14 +1359,18 @@ class LauncherForm : Form
         if (action == "play") return "Launch";
         if (action == "update") return updating ? "Working..." : pending != null ? "Install" : "Check";
         if (action == "names" || action == "voice-editor" || action == "key-bindings") return "Open Editor";
-        if (action == "game" || action == "import" || action == "voices" || action == "christie") return "Choose ISO";
-        if (action == "costumes") return "Choose Disc";
+        if (action == "game") return "Choose ISO";
+        if (action == "import") return "Choose Disc";
+        if (action == "backup-account") return "Backup";
+        if (action == "restore-account") return "Restore";
+        if (action == "bug-report") return "Create";
         return "Open";
     }
 
     string RowDetail(Row r)
     {
         if (r.Action == "game") return Game.IsIso(gameSource) ? Path.GetFileName(gameSource) : "No ISO selected";
+        if (r.Action == "import") return importedDiscsSummary;
         if (r.Action == "update") return pending != null ? "v" + pending + " available" : (Updater.Available ? "Up to date" : "Source checkout");
         return null;
     }
@@ -1130,13 +1496,13 @@ class LauncherForm : Form
             g.DrawLine(hairline, 0, TopH, W, TopH);
 
             // Quiet brand wordmark + status indicator on the left of the header bar.
-            string brand = "DEAD OR ALIVE 2 ULTIMATE";
+            string brand = Doa1uSelected ? "DEAD OR ALIVE 1 ULTIMATE" : "DEAD OR ALIVE 2 ULTIMATE";
             float brandW = g.MeasureString(brand, smallFont).Width;
             g.DrawString(brand, smallFont, softBrush, new RectangleF(18, 0, brandW + 4, TopH), near);
             float dotX = 18 + brandW + 14;
-            using (var dotBrush = new SolidBrush(pending != null || needsRebuild || updateBuild || !built ? gold : readyDot))
+            using (var dotBrush = new SolidBrush(pending != null || needsRebuild || updateBuild || !built || discMissingDoa1u ? gold : readyDot))
                 g.FillEllipse(dotBrush, dotX, TopH / 2f - 3.5f, 7, 7);
-            string statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
+            string statusLabel = updateBuild ? "Rebuilding..." : needsRebuild ? "Rebuild needed" : discMissingDoa1u ? "Doa1.xbe missing on disc" : pending != null ? "Update available" : (built ? "Ready to play" : "Not built yet");
             g.DrawString(statusLabel, metaFont, mutedBrush, new RectangleF(dotX + 12, 0, 220, TopH), near);
 
             // Minimal ghost window controls (minimize, fullscreen/restore, close).
@@ -1174,6 +1540,7 @@ class LauncherForm : Form
             float ny = TopH + 16;
             for (int m = 0; m < pages.Length; m++)
             {
+                if (!IsPageVisible(m)) { newTabs[m] = RectangleF.Empty; continue; }
                 var nr = new RectangleF(12, ny, RailW - 24, 38);
                 newTabs[m] = nr;
                 bool active = m == menu;
@@ -1259,18 +1626,23 @@ class LauncherForm : Form
                         g.FillRectangle(shade, hero);
                     }
                     // Iconic brushed-silver title emblem in the upper-right of the hero card.
-                    float logoRight = hero.Right - 22, two = g.MeasureString("2", bigFont).Width;
-                    using (var c2 = Chrome(hero.Y + 14, 58)) Shadowed(g, "2", bigFont, c2, new RectangleF(hero.X, hero.Y + 14, logoRight - hero.X, 58), far, 2);
+                    string numeral = Doa1uSelected ? "1" : "2";
+                    float logoRight = hero.Right - 22, two = g.MeasureString(numeral, bigFont).Width;
+                    using (var c2 = Chrome(hero.Y + 14, 58)) Shadowed(g, numeral, bigFont, c2, new RectangleF(hero.X, hero.Y + 14, logoRight - hero.X, 58), far, 2);
                     using (var c1 = Chrome(hero.Y + 28, 36)) Shadowed(g, "DEAD OR ALIVE", logoFont, c1, new RectangleF(hero.X, hero.Y + 28, logoRight - hero.X - two + 4, 36), far, 2);
                     using (var c3 = Chrome(hero.Y + 66, 24)) Shadowed(g, "ULTIMATE", ultimateFont, c3, new RectangleF(hero.X, hero.Y + 66, logoRight - hero.X - 4, 24), far, 2);
 
                     // Bottom-left hero status + compact current config summary.
-                    string heroTitle = built ? "Ready to Fight" : "Build Required";
+                    string heroTitle = discMissingDoa1u ? "DOA1U Unavailable" : (built ? "Ready to Fight" : "Build Required");
                     string configSummary = string.Format("{0}  \u00B7  {1}  \u00B7  {2}  \u00B7  {3}",
-                        resolution.Names[resolution.Index], displayModeRow.Names[displayModeRow.Index],
-                        renderer.Names[renderer.Index], surround.Names[surround.Index]);
+                            resolution.Names[resolution.Index], displayModeRow.Names[displayModeRow.Index],
+                            renderer.Names[renderer.Index], surround.Names[surround.Index]);
+                    string heroSub = built ? configSummary
+                        : discMissingDoa1u ? "No Doa1.xbe found on the imported disc"
+                        : Doa1uSelected ? "DOA1 Ultimate is not built yet. Choose or drop your Disc 2 ISO"
+                        : SourceName();
                     g.DrawString(heroTitle, titleFont, inkBrush, new RectangleF(hero.X + 20, hero.Bottom - 56, hero.Width - 40, 26), near);
-                    g.DrawString(built ? configSummary : SourceName(), metaFont, softBrush, new RectangleF(hero.X + 20, hero.Bottom - 28, hero.Width - 40, 20), near);
+                    g.DrawString(heroSub, metaFont, softBrush, new RectangleF(hero.X + 20, hero.Bottom - 28, hero.Width - 40, 20), near);
                     g.Restore(saved);
                     using (var border = new Pen(Rgb(255, 255, 255, 28))) g.DrawPath(border, heroPath);
                 }
@@ -1278,10 +1650,11 @@ class LauncherForm : Form
             else
             {
                 // Clean page title, subtitle, and optional header Reset Defaults button.
-                float headTextW = page.HasDefaults ? ContentW - 140 : ContentW;
+                bool showDefaults = PageHasVisibleDefaults(menu);
+                float headTextW = showDefaults ? ContentW - 140 : ContentW;
                 g.DrawString(page.Name, titleFont, inkBrush, new RectangleF(ContentX, HeaderY - 2, headTextW, 26), near);
-                g.DrawString(page.Info, metaFont, mutedBrush, new RectangleF(ContentX, HeaderY + 25, headTextW, 18), near);
-                if (page.HasDefaults)
+                g.DrawString(PageSubtitle(menu), metaFont, mutedBrush, new RectangleF(ContentX, HeaderY + 25, headTextW, 18), near);
+                if (showDefaults)
                 {
                     bool armed = resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil;
                     string resetLabel = armed ? "Confirm Reset?" : "Reset Defaults";
@@ -1391,7 +1764,10 @@ class LauncherForm : Form
                     float tw = 42, th = 22;
                     var track = new RectangleF(rr.Right - tw - 10, rr.Y + (rr.Height - th) / 2f, tw, th);
                     newSegRects[i] = new[] { track };
-                    g.DrawString(on ? "On" : "Off", metaFont, on ? goldBrush : mutedBrush, new RectangleF(track.X - 46, rr.Y, 38, rr.Height), far);
+                    string state = r.Names != null && r.Index >= 0 && r.Index < r.Names.Length ? r.Names[r.Index] : (on ? "On" : "Off");
+                    float maxStateW = Math.Max(38f, track.X - 8f - (rr.X + 226f));
+                    float stateW = Math.Min(maxStateW, Math.Max(38f, g.MeasureString(state, metaFont).Width + 4f));
+                    g.DrawString(state, metaFont, on ? goldBrush : mutedBrush, new RectangleF(track.X - stateW - 8f, rr.Y, stateW, rr.Height), far);
                     using (var tp = Pill(track.X, track.Y, track.Width, track.Height))
                     using (var tb = new SolidBrush(on ? gold : Rgb(255, 255, 255, 20)))
                     using (var tpen = new Pen(on ? gold : Rgb(255, 255, 255, 42)))
@@ -1502,7 +1878,7 @@ class LauncherForm : Form
             g.DrawLine(hairline, RailW + 1, FooterY, W, FooterY);
 
             int infoRow = hoverRow >= 0 && hoverRow < rows.Length ? hoverRow : row;
-            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? rows[infoRow].Info : page.Info);
+            string info = notice ?? (inPage && infoRow >= 0 && infoRow < rows.Length ? RowInfo(rows[infoRow]) : PageSubtitle(menu));
             string hint = CanCancelTask
                 ? (gamepadMode
                     ? (playstationPad ? "L1/R1 Tab  \u00B7  D-Pad Adjust  \u00B7  Square Cancel" : "LB/RB Tab  \u00B7  D-Pad Adjust  \u00B7  X Cancel")
@@ -1616,6 +1992,7 @@ class LauncherForm : Form
     {
         if (build != null || planningOptional || installing || detecting) return;
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
+        if (!TrySaveSettings(false)) return;
         voiceReceiptBeforeBuild = ReadVoiceReceiptStamp();
         lock (buildLines) buildLines.Clear();
         hitVoicesEditedDuringTask = false;
@@ -1760,58 +2137,54 @@ class LauncherForm : Form
         // The stopped task may already have saved Hit Voices On over the player's Off.
         if (hitVoicesEditedDuringTask && voiceSetting.Index == 0) TrySaveSettings(false);
         pages[GamePage].Info = BuildStatus();
+        pages[JukeboxPage].Info = JukeboxStatus();
+        importedDiscsSummary = ImportedDiscsSummary();
         notice = task == "build" ? "Build cancelled" : "Import cancelled";
         task = "build";
         Invalidate();
     }
 
-    // A DOA3, DOAXBV, DOA4 or Dimensions disc gives the Jukebox its music and any optional extras.
-    void ImportDisc(string iso, string game = null)
+    // A DOA3, DOAXBV, DOA4 or Dimensions disc imports its music and all supported extras.
+    void ImportDisc(string path, string game = null)
     {
-        if (game == null) { DetectDiscAsync(iso, result => ImportDisc(iso, result)); return; }
-        if (game != "doa3" && game != "doa4" && game != "doaxbv" && game != "doad") { notice = "Choose a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc to import."; return; }
-        StartImport(iso, "import");
+        if (game == null) { DetectDiscAsync(path, result => ImportDisc(path, result)); return; }
+        if (game == "doa2u")
+        {
+            notice = Directory.Exists(path)
+                ? "That is a Disc 2 folder; choose your Disc 2 .iso or .xiso on the Game page to build."
+                : "That is your Disc 2 ISO; choose Disc 2 ISO above to build the game.";
+            return;
+        }
+        if (game != "doa3" && game != "doa4" && game != "doa5" && game != "doaxbv" && game != "doax2" && game != "doad" && game != "playstation") { notice = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, 5 Last Round (game.exe), Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc to import."; return; }
+        StartImport(path);
     }
 
-    // Imports a disc as a build runs: kind "import" puts a DOA3, DOAXBV, DOA4 or Dimensions disc's
-    // music and extras (DOA3/DOA4 costumes, DOA4 hit voices and slope throws, DOAXBV swimsuits) into
-    // place, "voices" a DOA4 disc's hit voices, "christie" a DOA3 disc's Christie, and "costumes"
-    // DOA3/DOA4 costumes or a DOAXBV swimsuit disc.
-    void StartImport(string iso, string kind = "import", string extraArgs = null)
+    // Runs tools\import_soundtrack.py for any DOA3, DOA4, DOAXBV, DOAX2 or Dimensions disc or folder,
+    // importing soundtracks along with DOA3/DOA4 costumes, DOA3 Christie, DOA4 hit voices/slope throws,
+    // and DOAXBV or DOAX2 swimsuits.
+    void StartImport(string path)
     {
         if (build != null) { notice = "Wait for the " + (task != "build" ? "import" : "build") + " to finish"; return; }
         if (installing || detecting) { notice = "Wait for the current task to finish"; return; }
         if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return; }
-        // tools\import_christie.py reads the built disc.
-        if (kind == "christie" && !built) { notice = "Build the game first, then import Christie"; return; }
+        if (!TrySaveSettings(false)) return; // the import reads Added Costumes and Christie
         lock (buildLines) buildLines.Clear();
         hitVoicesEditedDuringTask = false;
         buildStart = DateTime.Now;
-        string script = kind == "voices" ? @"tools\import_doa4_voices.py"
-            : kind == "christie" ? @"tools\import_christie.py"
-            : kind == "costumes" ? @"tools\optional_discs.py"
-            : @"tools\import_soundtrack.py";
-        string args = kind == "costumes" ? "--import-costumes " + Game.QuoteArg(iso)
-            : extraArgs != null ? Game.QuoteArg(iso) + " " + extraArgs
-            : Game.QuoteArg(iso);
-        build = Game.StartPython(script, args, line => { lock (buildLines) buildLines.Add(line); });
-        task = kind;
-        menu = kind == "voices" ? AudioPage : (kind == "christie" || kind == "costumes") ? GameplayPage : JukeboxPage; inPage = true;
-        row = kind == "voices" ? 2
-            : kind == "christie" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "christie")
-            : kind == "costumes" ? Array.FindIndex(pages[GameplayPage].Rows, r => r.Action == "costumes")
-            : 0;
+        build = Game.StartPython(@"tools\import_soundtrack.py", "--refresh " + Game.QuoteArg(path), line => { lock (buildLines) buildLines.Add(line); });
+        task = "import";
+        menu = GamePage; inPage = true;
+        row = Array.FindIndex(pages[GamePage].Rows, r => r.Action == "import");
         ClampScroll();
-        taskProgress = kind == "voices" ? "Importing DOA4 hit voices..."
-            : kind == "christie" ? "Importing Christie..."
-            : kind == "costumes" ? iso.EndsWith("game.exe", StringComparison.OrdinalIgnoreCase)
-                ? "Importing DOA5 costumes (this can take 15 minutes)..." : "Importing costumes..."
-            : "Importing soundtrack...";
+        taskProgress = path.EndsWith("game.exe", StringComparison.OrdinalIgnoreCase)
+            || (Directory.Exists(path) && File.Exists(Path.Combine(path, "game.exe")))
+            ? "Importing DOA5 costumes (this can take 15 minutes)..."
+            : "Importing disc...";
         notice = null;
         timer.Start();
     }
 
-    // doa2u, doa3, doa4, doaxbv, doad or unknown, from the disc's files.
+    // doa2u, doa3, doa4, doaxbv, doad, playstation or unknown, from the disc's files.
     string DetectDisc(string iso)
     {
         if (Game.Python == null) return "unknown";
@@ -1883,93 +2256,104 @@ class LauncherForm : Form
         lock (buildLines) lines = buildLines.ToArray();
         if (task != "build")
         {
-            bool voices = task == "voices", christie = task == "christie", costumes = task == "costumes";
-            string kind = task;
             task = "build";
-            string importLog = Game.Private(voices ? "voice-import.log" : christie ? "christie-import.log" : costumes ? "costume-import.log" : "import.log");
+            string importLog = Game.Private("import.log");
             try { File.WriteAllLines(importLog, lines); } catch (IOException) { }
-            if (christie)
+            pages[JukeboxPage].Info = JukeboxStatus();
+            importedDiscsSummary = ImportedDiscsSummary();
+            bool doa4Voices = lines.Any(l => l.Trim() == "DOA4 hit voices imported.");
+            if (code == 0 && !hitVoicesEditedDuringTask &&
+                lines.Any(l => l.Trim() == "Kept the Hit Voices setting saved during the import."))
             {
-                if (code == 0) { notice = "Christie imported. Pick her at the end of the second row on Character Select"; return; }
-                notice = @"Christie import failed; see private\christie-import.log";
+                // The game or another launcher saved it, so it is newer than this row.
+                bool readable;
+                var latest = Game.LoadSettings(out readable);
+                if (readable) voiceSetting.Index = HitVoicesIndex(latest);
             }
-            else if (costumes)
+            else if (code == 0 && doa4Voices && voiceSetting.Index == 0)
             {
-                importCostumes.Info = CostumeImportInfo();
-                if (code == 0)
-                {
-                    string lastLine = lines.LastOrDefault(l => !string.IsNullOrWhiteSpace(l));
-                    notice = lastLine != null ? lastLine.Trim() : "Costumes imported.";
-                    return;
-                }
-                notice = @"Costume import failed; see private\costume-import.log";
+                // Turn Hit Voices on after import unless the player switched it off mid-task; save either way.
+                if (!hitVoicesEditedDuringTask) voiceSetting.Index = voiceSetting.Default;
+                TrySaveSettings(false);
             }
-            else
+            if (code == 0)
             {
-                pages[JukeboxPage].Info = JukeboxStatus();
-                importCostumes.Info = CostumeImportInfo();
-                bool doa4Voices = lines.Any(l => l.Trim() == "DOA4 hit voices imported.");
-                if (code == 0 && !hitVoicesEditedDuringTask &&
-                    lines.Any(l => l.Trim() == "Kept the Hit Voices setting saved during the import."))
+                string doaxSuitsOnly = lines.Select(l => l.Trim()).LastOrDefault(l => l.StartsWith("DOAXBV swimsuits disc set to "));
+                string doa3Status = lines.Select(l => l.Trim()).LastOrDefault(l =>
+                    l.StartsWith("DOA3 soundtrack imported; restart the game") ||
+                    l.StartsWith("DOA3 soundtrack imported; build the game"));
+                string doa4Status = lines.Select(l => l.Trim()).LastOrDefault(l =>
+                    l.StartsWith("DOA4 soundtrack imported; restart the game") ||
+                    l.StartsWith("DOA4 soundtrack imported; build the game"));
+                bool christieRegionNote = lines.Any(l => l.Trim() == "Note: playable Christie requires a DOA3 Japan (3.1) or Europe (3.2) disc.");
+                string playstation = lines.Select(l => l.Trim()).LastOrDefault(l => l.EndsWith("costumes imported. Open Character Select to wear them."));
+                if (doaxSuitsOnly != null) notice = doaxSuitsOnly;
+                else if (playstation != null) notice = playstation;
+                else if (lines.Any(l => l.Contains("Warning: DOA4 soundtrack and hit voices need FFmpeg")))
                 {
-                    // The game or another launcher saved it, so it is newer than this row.
-                    bool readable;
-                    var latest = Game.LoadSettings(out readable);
-                    if (readable) voiceSetting.Index = HitVoicesIndex(latest);
+                    var failed = new List<string>();
+                    if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
+                    if (lines.Any(l => l.Contains("Warning: DOA4 slope throws"))) failed.Add("slope throws");
+                    notice = failed.Count > 0
+                        ? "DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed, and soundtrack/voices need FFmpeg; see private\import.log"
+                        : @"DOA4 extras imported, but soundtrack and hit voices need FFmpeg; see private\import.log";
                 }
-                else if (code == 0 && (voices || (kind == "import" && doa4Voices)) && voiceSetting.Index == 0)
+                else if (lines.Any(l => l.Contains("Warning: DOA3")))
                 {
-                    // Turn Hit Voices on after import unless the player switched it off mid-task; save either way.
-                    if (!hitVoicesEditedDuringTask) voiceSetting.Index = voiceSetting.Default;
-                    TrySaveSettings(false);
+                    var failed = new List<string>();
+                    if (lines.Any(l => l.Contains("Warning: DOA3 Christie") || l.Contains("Warning: DOA3 costumes and Christie"))) failed.Add("Christie");
+                    if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) failed.Add("costumes");
+                    notice = failed.Count > 0
+                        ? "Soundtrack imported, but DOA3 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
+                        : @"Soundtrack imported, but a DOA3 extra failed; see private\import.log";
+                    if (doa3Status != null) notice += ". " + doa3Status;
                 }
-                if (code == 0)
+                else if (lines.Any(l => l.Contains("Warning: DOAXBV disc path could not be saved"))) notice = @"Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private\import.log";
+                else if (lines.Any(l => l.Contains("DOAXBV soundtrack imported (music only)"))) notice = "DOAXBV soundtrack imported (music only); disc is missing readable swimsuit archives";
+                else if (lines.Any(l => l.Contains("Warning: DOA4")))
                 {
-                    string doa4Status = lines.Select(l => l.Trim()).FirstOrDefault(l =>
-                        l.StartsWith("DOA4 soundtrack imported; restart the game") ||
-                        l.StartsWith("DOA4 soundtrack imported; build the game"));
-                    if (voices) notice = "Voices imported. Choose Edit Voices to customize your clips";
-                    else if (lines.Any(l => l.Contains("Warning: DOA3 costumes"))) notice = @"Soundtrack imported, but DOA3 costumes failed; see private\import.log";
-                    else if (lines.Any(l => l.Contains("Warning: DOAXBV disc path could not be saved"))) notice = @"Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private\import.log";
-                    else if (lines.Any(l => l.Contains("DOAXBV soundtrack imported (music only)"))) notice = "DOAXBV soundtrack imported (music only); disc is missing readable swimsuit archives";
-                    else if (lines.Any(l => l.Contains("Warning: DOA4")))
-                    {
-                        var failed = new List<string>();
-                        if (lines.Any(l => l.Contains("Warning: DOA4 hit voices"))) failed.Add("hit voices");
-                        if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
-                        if (lines.Any(l => l.Contains("Warning: DOA4 slope throws") || l.Contains("Warning: DOA4 costumes and slope throws"))) failed.Add("slope throws");
-                        notice = failed.Count > 0
-                            ? "Soundtrack imported, but DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
-                            : @"Soundtrack imported, but a DOA4 extra failed; see private\import.log";
-                        if (doa4Status != null) notice += ". " + doa4Status;
-                    }
-                    else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported.")) notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
-                    else if (lines.Any(l => l.Trim() == "DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.")) notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
-                    else if (doa4Status != null) notice = doa4Status;
-                    else
-                    {
-                        var extras = new List<string>();
-                        if (doa4Voices) extras.Add("hit voices");
-                        if (lines.Any(l => l.Trim() == "DOA4 costumes imported.")) extras.Add("costumes");
-                        if (lines.Any(l => l.Trim() == "Christie DOA4 slope throws imported.")) extras.Add("slope throws");
-                        notice = extras.Count > 0
-                            ? "DOA4 soundtrack imported with " + string.Join(", ", extras.ToArray()) + ". Open JUKEBOX in the game's main menu"
-                            : "Imported. Open JUKEBOX in the game's main menu";
-                    }
-                    return;
+                    var failed = new List<string>();
+                    if (lines.Any(l => l.Contains("Warning: DOA4 hit voices"))) failed.Add("hit voices");
+                    if (lines.Any(l => l.Contains("Warning: DOA4 costumes"))) failed.Add("costumes");
+                    if (lines.Any(l => l.Contains("Warning: DOA4 slope throws") || l.Contains("Warning: DOA4 costumes and slope throws"))) failed.Add("slope throws");
+                    notice = failed.Count > 0
+                        ? "Soundtrack imported, but DOA4 " + string.Join(" and ", failed.ToArray()) + @" failed; see private\import.log"
+                        : @"Soundtrack imported, but a DOA4 extra failed; see private\import.log";
+                    if (doa4Status != null) notice += ". " + doa4Status;
                 }
-                notice = voices ? @"Voice import failed; see private\voice-import.log" : @"Import failed; see private\import.log";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack, costumes, and playable Christie imported.")) notice = "DOA3 imported with soundtrack, costumes, and playable Christie";
+                else if (doa3Status != null)
+                    notice = christieRegionNote ? doa3Status + " (Christie needs DOA3 Japan 3.1/Europe 3.2)" : doa3Status;
+                else if (lines.Any(l => l.Trim() == "Playable Christie imported.")) notice = "DOA3 soundtrack and playable Christie imported";
+                else if (lines.Any(l => l.Trim() == "DOA3 soundtrack and costumes imported."))
+                    notice = christieRegionNote
+                        ? "DOA3 soundtrack and costumes imported (Christie needs DOA3 Japan 3.1/Europe 3.2)"
+                        : "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
+                else if (christieRegionNote) notice = "DOA3 imported (Christie needs DOA3 Japan 3.1/Europe 3.2)";
+                else if (doa4Status != null) notice = doa4Status;
+                else
+                {
+                    var extras = new List<string>();
+                    if (doa4Voices || lines.Any(l => l.Trim() == "DOA4 hit voices refreshed.")) extras.Add("hit voices");
+                    if (lines.Any(l => l.Trim() == "DOA4 costumes imported.")) extras.Add("costumes");
+                    if (lines.Any(l => l.Trim() == "Christie DOA4 slope throws imported.")) extras.Add("slope throws");
+                    notice = extras.Count > 0
+                        ? "DOA4 soundtrack imported with " + string.Join(", ", extras.ToArray())
+                        : "Disc imported. Open JUKEBOX in the game's main menu";
+                }
+                return;
             }
+            notice = @"Import failed; see private\import.log";
             MessageBox.Show(this, "The import failed:\n\n" + string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 8))) + "\n\nFull output: " + Game.RedactPrivate(importLog), Game.Title);
             return;
         }
         try { File.WriteAllLines(buildLog, lines); } catch (IOException) { }
         updateBuild = false;
-        built = File.Exists(Game.Runner);
-        needsRebuild = built && (code == 0 ? Game.NeedsUpdateRebuild() : needsRebuild || Game.NeedsUpdateRebuild());
-        pages[GamePage].Info = BuildStatus();
+        bool hadNeedsRebuild = needsRebuild;
+        RefreshGameState();
+        if (code != 0) needsRebuild = built && (hadNeedsRebuild || Game.NeedsUpdateRebuild(SelectedGame));
         pages[JukeboxPage].Info = JukeboxStatus();
-        importCostumes.Info = CostumeImportInfo();
+        importedDiscsSummary = ImportedDiscsSummary();
         if (code == 0)
         {
             bool readable;
@@ -1981,8 +2365,9 @@ class LauncherForm : Form
                 {
                     if (!hitVoicesEditedDuringTask)
                     {
-                        string vol = Game.Str(latest, "hitVoiceVolume", "normal");
-                        voiceSetting.Index = vol == "quiet" ? 1 : vol == "loud" ? 3 : voiceSetting.Default;
+                        object rawVol;
+                        string vol = latest.TryGetValue("hitVoiceVolume", out rawVol) ? rawVol as string : null;
+                        voiceSetting.Index = DecodeHitVoiceVolume(vol, voiceSetting.Default);
                     }
                     else
                     {
@@ -1990,10 +2375,13 @@ class LauncherForm : Form
                     }
                 }
             }
+            // A missing or failed DOA1U does not fail the build; build_game.py says so near the end of its output.
+            bool withoutDoa1u = lines.Any(l => l.StartsWith("Built without DOA1 Ultimate"));
             bool christieSkipped = lines.Any(l => l.Contains("Skipping playable Christie"));
-            notice = christieSkipped
-                ? "Build complete. Christie skipped (needs DOA3 Japan 3.1/Europe 3.2)"
-                : "Build complete. Choose Start Game (or press F5) to play";
+            notice = (withoutDoa1u ? "Built without DOA1 Ultimate" : "Build complete")
+                + (christieSkipped ? ". Christie skipped (needs DOA3 Japan 3.1/Europe 3.2)"
+                    : withoutDoa1u ? @"; see private\build.log"
+                    : ". Choose Start Game (or press F5) to play");
             // Only move the cursor if the player is still on the GAME page; never yank them out of settings.
             if (menu == GamePage) { inPage = true; row = 0; ClampScroll(); }
             return;
@@ -2039,9 +2427,9 @@ class LauncherForm : Form
     {
         get
         {
-            Row[] all = pages[menu].Rows;
-            if (menu == VideoPage && !videoAdvancedOpen) return all.Where(r => !r.Advanced).ToArray();
-            return all;
+            IEnumerable<Row> visible = pages[menu].Rows.Where(IsRowVisibleForTitle);
+            if (menu == VideoPage && !videoAdvancedOpen) visible = visible.Where(r => !r.Advanced);
+            return visible.ToArray();
         }
     }
 
@@ -2054,21 +2442,30 @@ class LauncherForm : Form
     // Switches page with wrap-around; keeps focus state and resets row/scroll to top.
     void SwitchPage(int delta)
     {
-        int m = Wrap(menu + delta, pages.Length);
+        int m = menu;
+        for (int step = 0; step < pages.Length; step++)
+        {
+            m = Wrap(m + delta, pages.Length);
+            if (IsPageVisible(m)) break;
+        }
         if (m != menu) { menu = m; row = 0; scroll = 0; scrollPx = 0; hoverRow = -1; hoverSeg = -1; resetArmedPage = -1; }
     }
 
     void ResetCurrentPageDefaults()
     {
         Page page = pages[menu];
-        if (!page.HasDefaults) return;
+        if (!PageHasVisibleDefaults(menu)) return;
         if (resetArmedPage == menu && DateTime.UtcNow < resetArmedUntil)
         {
-            foreach (Row each in page.Rows) if (each.Names != null)
+            foreach (Row each in page.Rows) if (IsRowVisibleForTitle(each) && each.Names != null)
             {
                 each.Index = each.Default;
                 if (each == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
+                if (each == voiceChat) voiceChatEdited = true;
+                if (each == textChat) textChatEdited = true;
+                if (each == cpuCostumes) cpuCostumesEdited = true;
             }
+            RefreshGameState();
             resetArmedPage = -1;
             notice = "Defaults restored on " + page.Name;
         }
@@ -2096,6 +2493,10 @@ class LauncherForm : Form
         {
             r.Index = Wrap(r.Index + delta, r.Names.Length);
             if (r == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
+            if (r == voiceChat) voiceChatEdited = true;
+            if (r == textChat) textChatEdited = true;
+            if (r == cpuCostumes) cpuCostumesEdited = true;
+            if (r == gameRow || r == renderer) RefreshGameState();
             return true;
         }
         return false;
@@ -2122,16 +2523,38 @@ class LauncherForm : Form
     {
         if (installing) notice = "Wait for the update to finish";
         else if (build != null || detecting) notice = "Wait for the current task to finish";
-        else if (!built) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Choose or drop your Disc 2 ISO to build the game"; }
-        else if (needsRebuild || Game.NeedsUpdateRebuild()) { needsRebuild = true; StartUpdateBuild(); }
+        else if (discMissingDoa1u) { menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0; notice = "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe found on the imported disc"; }
+        else if (!built) { menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0; notice = Doa1uSelected ? "Dead or Alive 1 Ultimate is not built yet. Choose or drop your Disc 2 ISO to build it" : "Choose or drop your Disc 2 ISO to build the game"; }
+        else if (needsRebuild || Game.NeedsUpdateRebuild(SelectedGame)) { needsRebuild = true; StartUpdateBuild(); }
         else { Tag = "play"; Close(); }
+    }
+
+    // Runs a short tools\support_tools.py command, shows its last line and returns that line, or null when it failed.
+    string RunSupport(string arguments)
+    {
+        if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return null; }
+        if (Game.Python == null) { MessageBox.Show(this, Game.PythonMessage, Game.Title); return null; }
+        string last = null;
+        Cursor = Cursors.WaitCursor;
+        try
+        {
+            // The report's own path must come back whole, and the tool redacts its errors itself.
+            using (Process support = Game.StartPython(@"tools\support_tools.py", arguments, line => last = line, false))
+            {
+                support.WaitForExit();
+                notice = last ?? "support_tools.py failed";
+                return support.ExitCode == 0 ? last : null;
+            }
+        }
+        catch (Exception error) { notice = "Cannot run support_tools.py: " + error.Message; return null; }
+        finally { Cursor = Cursors.Default; }
     }
 
     void PressPrimaryCta()
     {
         if (installing || build != null || detecting) { notice = "Wait for the current task to finish"; return; }
         if (built) { PlayGame(); return; }
-        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
         Accept();
     }
 
@@ -2153,48 +2576,11 @@ class LauncherForm : Form
             using (var dialog = new OpenFileDialog { Title = "Dead or Alive Ultimate Disc 2 ISO", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
                 if (dialog.ShowDialog(this) == DialogResult.OK) UseDisc(dialog.FileName);
         }
-        else if (r.Action == "costumes")
-        {
-            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "DOA3, DOA4, or DOAXBV disc (.iso), datahdd.afs in an extracted DOAXBV folder, or game.exe in your DOA5 Last Round folder", Filter = "DOA3 / DOA4 / DOAXBV disc, DOA5LR game.exe|*.iso;*.xiso;datahdd.afs;game.exe|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "costumes");
-        }
         else if (r.Action == "import")
         {
             if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc image", Filter = "Disc images|*.iso;*.xiso;*.cci;*.3ds|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(dialog.FileName);
-        }
-        else if (r.Action == "voices")
-        {
-            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Import voices from your Dead or Alive 4 ISO", Filter = "Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
-                if (dialog.ShowDialog(this) == DialogResult.OK) StartImport(dialog.FileName, "voices");
-        }
-        else if (r.Action == "christie")
-        {
-            if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
-            if (!built) { notice = "Build the game first, then import Christie"; return; }
-            using (var dialog = new OpenFileDialog { Title = "Import Christie from your Dead or Alive 3 ISO (Japan or Europe)", Filter = "Xbox ISO|*.iso;*.xiso|All files|*.*" })
-            {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                string extra = null;
-                DialogResult addDoa4 = MessageBox.Show(
-                    this,
-                    "Also choose a Dead or Alive 4 ISO to add Christie's slope throws?\n\nYes: pick your DOA4 ISO\nNo: import from DOA3 only",
-                    Game.Title,
-                    MessageBoxButtons.YesNoCancel);
-                if (addDoa4 == DialogResult.Cancel) return;
-                if (addDoa4 == DialogResult.Yes)
-                {
-                    using (var doa4Dialog = new OpenFileDialog { Title = "Optional: choose your Dead or Alive 4 ISO for Christie's slope throws", Filter = "Xbox 360 ISO|*.iso;*.xiso|All files|*.*" })
-                    {
-                        if (doa4Dialog.ShowDialog(this) != DialogResult.OK) return;
-                        extra = "--doa4 " + Game.QuoteArg(doa4Dialog.FileName);
-                    }
-                }
-                StartImport(dialog.FileName, "christie", extra);
-            }
+            using (var dialog = new OpenFileDialog { Title = "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, 5 Last Round (game.exe), Xtreme Beach Volleyball, Xtreme 2, or Dimensions", Filter = "DOA discs and DOA5LR game.exe|*.iso;*.xiso;*.cue;*.cci;*.3ds;datahdd.afs;datadvd.afs;bgm.afs;snd.afs;bgm.ssw;game.exe|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) ImportDisc(NormalizeDiscPick(dialog.FileName));
         }
         else if (r.Action == "voice-editor")
         {
@@ -2205,6 +2591,27 @@ class LauncherForm : Form
             catch (Exception error) { notice = "Could not open Voice Editor: " + error.Message; }
         }
         else if (r.Action == "update") Update(false);
+        else if (r.Action == "backup-account")
+        {
+            using (var dialog = new SaveFileDialog { Title = "Backup your online account", FileName = "live-identity.bin", Filter = "Account file|*.bin|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK) RunSupport("backup-identity --overwrite " + Game.QuoteArg(dialog.FileName));
+        }
+        else if (r.Action == "restore-account")
+        {
+            using (var dialog = new OpenFileDialog { Title = "Restore your online account from a backup", Filter = "Account file|*.bin;*.bak|All files|*.*" })
+                if (dialog.ShowDialog(this) == DialogResult.OK &&
+                    MessageBox.Show(this, "Replace the online account on this PC with this backup?", Game.Title,
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK)
+                    RunSupport("restore-identity " + Game.QuoteArg(dialog.FileName));
+        }
+        else if (r.Action == "bug-report")
+        {
+            string report = RunSupport("bug-report");
+            if (report == null) return;
+            notice = "Created " + Path.GetFileName(report) + ". Attach it to your issue";
+            try { Process.Start("explorer.exe", "/select," + Game.QuoteArg(report)); }
+            catch (Exception) { notice = "Created " + report; }
+        }
         else if (r.Action == "music")
         {
             string folder = Game.UserMusic();
@@ -2319,23 +2726,30 @@ class LauncherForm : Form
         if (build != null || installing || detecting) { notice = "Wait for the current task to finish"; return; }
         gameSource = path;
         chooseGame.Info = SourceName();
-        menu = GamePage; inPage = true; row = 1; scroll = 0; scrollPx = 0;
+        menu = GamePage; inPage = true; row = 2; scroll = 0; scrollPx = 0;
         StartBuild();
     }
 
     static string Dropped(DragEventArgs e)
     {
         var files = e.Data.GetData(DataFormats.FileDrop) as string[];
-        return files != null && files.Length > 0 && (Game.IsIso(files[0]) || Game.IsCardImage(files[0])) ? files[0] : null;
+        return files != null && files.Length > 0 && (Game.IsIso(files[0]) || Game.IsCardImage(files[0]) || files[0].EndsWith(".cue", StringComparison.OrdinalIgnoreCase) || Directory.Exists(files[0]) || IsDiscArchiveFile(files[0])) ? files[0] : null;
     }
     protected override void OnDragEnter(DragEventArgs e) { if (Dropped(e) != null) e.Effect = DragDropEffects.Copy; }
     protected override void OnDragDrop(DragEventArgs e)
     {
-        string path = Dropped(e);
-        if (path == null) return;
+        string rawPath = Dropped(e);
+        if (rawPath == null) return;
+        string path = NormalizeDiscPick(rawPath);
         DetectDiscAsync(path, delegate (string game)
         {
-            if (game == "doa3" || game == "doa4" || game == "doaxbv" || game == "doad") ImportDisc(path, game);
+            if (game == "doa3" || game == "doa4" || game == "doa5" || game == "doaxbv" || game == "doax2" || game == "doad" || game == "playstation")
+            {
+                if (Doa1uSelected) notice = "Soundtrack and costume imports are for DOA2 Ultimate; switch Title to DOA2 Ultimate first";
+                else ImportDisc(path, game);
+            }
+            else if (game == "doa2u" && Directory.Exists(path)) notice = "That is a Disc 2 folder; choose your Disc 2 .iso or .xiso on the Game page to build.";
+            else if (Directory.Exists(path)) notice = Path.GetFileName(path.TrimEnd('\\', '/')) + " is not a recognized Dead or Alive 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions folder.";
             else if (Game.IsCardImage(path)) notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
             // Unknown (no Python, or detection failed) keeps the old behaviour: build it.
             else UseDisc(path);
@@ -2470,7 +2884,7 @@ class LauncherForm : Form
     int HitTab(float x, float y)
     {
         if (tabs == null) return -1;
-        for (int m = 0; m < tabs.Length; m++) if (tabs[m].Contains(x, y)) return m;
+        for (int m = 0; m < tabs.Length; m++) if (!tabs[m].IsEmpty && tabs[m].Contains(x, y)) return m;
         return -1;
     }
 
@@ -2599,6 +3013,10 @@ class LauncherForm : Form
         {
             r.Index = seg;
             if (r == voiceSetting && build != null) hitVoicesEditedDuringTask = true;
+            if (r == voiceChat) voiceChatEdited = true;
+            if (r == textChat) textChatEdited = true;
+            if (r == cpuCostumes) cpuCostumesEdited = true;
+            if (r == gameRow || r == renderer) RefreshGameState();
         }
         else ChangeValue(1);
         Invalidate();
@@ -2895,7 +3313,7 @@ class OptionalDiscsDialog : Form
     readonly string[] found;
     readonly Label[] statusLabels;
     readonly Button[] pickButtons;
-    const string HintText = "You can also import soundtracks later from the Jukebox.";
+    const string HintText = "You can also import optional discs later from the Game page.";
     readonly Label hint;
     readonly Button useAllBtn;
     readonly Timer padTimer = new Timer { Interval = 16 };
@@ -3158,7 +3576,14 @@ static class Program
         try
         {
 #if PLAY_ONLY
-            if (!File.Exists(Game.Runner) || Game.NeedsUpdateRebuild()) { Process.Start(Path.Combine(Game.Root, "Launcher.exe")); return; }
+            var saved = Game.LoadSettings();
+            string game = Game.Str(saved, "game", "doa2u") == "doa1u" ? "doa1u" : "doa2u";
+            bool sdlGpu = Game.Bool(saved, "vulkan", false);
+            if ((game == "doa1u" && Game.DiscMissingDoa1u()) || !File.Exists(Game.RunnerFor(game, sdlGpu)) || Game.NeedsUpdateRebuild(game))
+            {
+                Process.Start(Path.Combine(Game.Root, "Launcher.exe"));
+                return;
+            }
 #else
             using (var form = new LauncherForm(args.Length > 0 && Game.IsIso(args[0]) ? args[0] : null))
             {

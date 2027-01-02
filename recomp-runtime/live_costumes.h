@@ -15,7 +15,9 @@ extern "C" {
    have (never the files), and at Character Select both fighters build the same
    costume list from both players' outfits (recomp_extra_costumes_share).
    Christie is on the grid only when both have the same files for her, since
-   she changes the fight. Everything runs on the game thread. */
+   she changes the fight. DOAXBV swimsuits go the same way: each player's runner
+   says which one their fighter wears, and the others draw it from their own
+   disc, or the costume under it. Everything runs on the game thread. */
 
 /* After recomp_extra_costumes_install and recomp_christie_install_assets. */
 void recomp_live_costumes_install(void);

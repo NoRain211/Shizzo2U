@@ -17,6 +17,10 @@ bool recomp_input_host_sample(uint32_t port, RecompInputGamepad *gamepad);
    any thread. For tests, RECOMP_TEST_UNPLUG=<file> stands in a pad on port 0
    that is unplugged while the file exists. */
 bool recomp_input_host_pad_connected(uint32_t port);
+/* True while a host gamepad on `port` is connected and supplying that port's
+   input (false when no pad is connected on `port`, or when the keyboard shares
+   `port` and was pressed more recently than that pad). Safe from any thread. */
+bool recomp_input_host_pad_in_use(uint32_t port);
 /* Copies the host's name for the pad on a port as of the last sample (SDL's,
    as the system reports it; cut to fit) into name. False, leaving name empty,
    for no pad. Safe from any thread. */
@@ -43,6 +47,29 @@ void recomp_input_host_keyboard_buttons(RecompInputGamepad *pressed_buttons);
 /* The player port (0..3, default 0) that the keyboard drives. */
 void recomp_input_host_set_keyboard_port(uint32_t port);
 uint32_t recomp_input_host_keyboard_port(void);
+/* Gives a port the next (or previous) device: each connected pad, the keyboard
+   alone, then nothing. What the port had goes where that device was, so none is
+   lost or on two ports. What is held then stays silent until released. Returns
+   the keyboard's port, which a move can change. Call where pads are sampled. */
+uint32_t recomp_input_host_step_port(uint32_t port, bool forward);
+
+/* What opposite directions held together on one port's keyboard keys and D-pad
+   send (private/launcher.json's "socd", in this order). */
+typedef enum RecompInputSocd {
+    RECOMP_INPUT_SOCD_NEUTRAL, /* neither */
+    RECOMP_INPUT_SOCD_UP,      /* Up over Down; Left and Right send neither */
+    RECOMP_INPUT_SOCD_LAST,    /* the one pressed last, the other again once it is released */
+    RECOMP_INPUT_SOCD_OFF,     /* both */
+    RECOMP_INPUT_SOCD_MODES
+} RecompInputSocd;
+void recomp_input_host_set_socd(unsigned mode);
+/* Both sticks' radial deadzone, in percent of full deflection; 0 (the default) is off. */
+void recomp_input_host_set_stick_deadzone(unsigned percent);
+/* The deadzone itself: 0 inside it, then from 0 at its edge to full at full deflection. */
+void recomp_input_host_apply_deadzone(unsigned percent, int16_t *x, int16_t *y);
+/* An SDL mapping file (gamecontrollerdb.txt) to read when pads start, if it
+   exists. Call before the first sample. */
+void recomp_input_host_set_mapping_file(const char *path);
 
 /* The pad buttons the keyboard and host pads press, in the Rebind screen's
    order. private/keyboard.json and private/controller.json replace the
@@ -190,6 +217,9 @@ typedef enum RecompInputHostKey {
     RECOMP_INPUT_HOST_KEY_F,
     RECOMP_INPUT_HOST_KEY_G,
     RECOMP_INPUT_HOST_KEY_TAB,
+    /* Sparring dummy playback and record (sparring_record.c). */
+    RECOMP_INPUT_HOST_KEY_F2,
+    RECOMP_INPUT_HOST_KEY_F9,
     RECOMP_INPUT_HOST_KEY_COUNT
 } RecompInputHostKey;
 

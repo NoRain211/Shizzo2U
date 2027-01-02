@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -61,7 +62,10 @@ int main()
         c[RECOMP_PC_JUKEBOX_TOAST] == 1u && c[RECOMP_PC_NETPLAY_DELAY] == 0u &&
         c[RECOMP_PC_REMEMBER_PICKS] == 0u && c[RECOMP_PC_KEYBOARD_PORT] == 0u &&
         c[RECOMP_PC_FPS] == 0u && c[RECOMP_PC_VOICE_CHAT] == 0u && c[RECOMP_PC_TEXT_CHAT] == 0u &&
-        c[RECOMP_PC_SPARRING_DUMMY] == 0u && c[RECOMP_PC_STAGE_SELECT] == 0u);
+        c[RECOMP_PC_SPARRING_DUMMY] == 0u && c[RECOMP_PC_STAGE_SELECT] == 0u &&
+        c[RECOMP_PC_VERSUS_CPU] == 0u && c[RECOMP_PC_DUMMY_PLAYBACK] == 0u &&
+        c[RECOMP_PC_CHAT_VOLUME] == 4u && c[RECOMP_PC_MICROPHONE] == 0u &&
+        c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -100,6 +104,13 @@ int main()
         again[RECOMP_PC_SHARPEN] == 2u && again[RECOMP_PC_AO] == 1u &&
         again[RECOMP_PC_SCREEN] == 3u && again[RECOMP_PC_UNLOCKS] == 1u && again[RECOMP_PC_DEDICATION] == 1u &&
         again[RECOMP_PC_FRAME_DATA] == RECOMP_PC_HUD_ALWAYS);
+
+    // CPU Costumes: No DOA1 is Random with a second key, so an older build still reads Random.
+    c[RECOMP_PC_CPU_COSTUMES] = 2u;
+    expect("no DOA1 saved", recomp_pc_settings_write(path, store, c) &&
+        read(path).find("\"randomCpuCostumes\":true") != std::string::npos &&
+        read(path).find("\"cpuDoa1Costumes\":false") != std::string::npos);
+    expect("no DOA1 read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_CPU_COSTUMES] == 2u);
 
     // Hold Feedback is off unless the launcher's file asked for it.
     expect("hold feedback default", c[RECOMP_PC_HOLD_FEEDBACK] == 0u);
@@ -147,6 +158,10 @@ int main()
     expect("fullscreen read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 2u);
     write(path, "{\"displayMode\":\"bogus\"}");
     expect("unknown display mode", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DISPLAY_MODE] == 1u);
+    // What a launcher saves for DOA1U, which doa1u_runner.cpp applies.
+    write(path, "{\"game\":\"doa1u\",\"displayMode\":\"windowed\",\"voiceChat\":\"on\",\"textChat\":\"float\"}");
+    expect("doa1u launcher choices", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_DISPLAY_MODE] == 0u && again[RECOMP_PC_VOICE_CHAT] == 1u && again[RECOMP_PC_TEXT_CHAT] == 2u);
     // Netplay Stats is a boolean beside the other flags and off unless saved on.
     write(path, "{\"netplayStats\":true}");
     expect("netplay stats read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_NETPLAY_STATS] == 1u);
@@ -232,6 +247,14 @@ int main()
     expect("sparring dummy saved", read(path).find("\"sparringDummy2P\":false") != std::string::npos);
     expect("sparring dummy read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SPARRING_DUMMY] == 0u);
 
+    // Dummy Playback is Once unless the file asks for the loop, and it round trips.
+    write(path, "{\"dummyPlaybackLoop\":true}");
+    expect("dummy playback loop read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DUMMY_PLAYBACK] == 1u);
+    again[RECOMP_PC_DUMMY_PLAYBACK] = 0u;
+    recomp_pc_settings_write(path, store, again);
+    expect("dummy playback saved", read(path).find("\"dummyPlaybackLoop\":false") != std::string::npos);
+    expect("dummy playback read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_DUMMY_PLAYBACK] == 0u);
+
     // Stage Select is Wide Hero unless the file asks for the game's own, and it round trips.
     write(path, "{\"classicStageSelect\":true}");
     expect("stage select original read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_STAGE_SELECT] == 1u);
@@ -239,6 +262,32 @@ int main()
     recomp_pc_settings_write(path, store, again);
     expect("stage select saved", read(path).find("\"classicStageSelect\":false") != std::string::npos);
     expect("stage select read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_STAGE_SELECT] == 0u);
+
+    // Versus CPU is Options (0) unless the file asks for Level 1..8, saved as that integer.
+    write(path, "{\"versusCpuLevel\":\"options\"}");
+    expect("versus cpu options read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_VERSUS_CPU] == 0u);
+    for (std::uint8_t level = 1u; level <= 8u; ++level) {
+        write(path, "{\"versusCpuLevel\":" + std::to_string(level) + "}");
+        expect("versus cpu level read", recomp_pc_settings_read(path, store, again) &&
+            again[RECOMP_PC_VERSUS_CPU] == level);
+    }
+    for (const char *other : {"{\"versusCpuLevel\":0}", "{\"versusCpuLevel\":-1}",
+             "{\"versusCpuLevel\":9}", "{\"versusCpuLevel\":\"bogus\"}", "{\"versusCpuLevel\":true}"}) {
+        write(path, other);
+        again[RECOMP_PC_VERSUS_CPU] = 5u;
+        expect("versus cpu invalid is options", recomp_pc_settings_read(path, store, again) &&
+            again[RECOMP_PC_VERSUS_CPU] == 0u);
+    }
+    again[RECOMP_PC_VERSUS_CPU] = 7u;
+    recomp_pc_settings_write(path, store, again);
+    expect("versus cpu level written", read(path).find("\"versusCpuLevel\":7") != std::string::npos);
+    expect("versus cpu level round trip", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_VERSUS_CPU] == 7u);
+    again[RECOMP_PC_VERSUS_CPU] = 0u;
+    recomp_pc_settings_write(path, store, again);
+    expect("versus cpu options written", read(path).find("\"versusCpuLevel\":\"options\"") != std::string::npos);
+    expect("versus cpu options round trip", recomp_pc_settings_read(path, store, again) &&
+        again[RECOMP_PC_VERSUS_CPU] == 0u);
 
     // Frame rate round trips each value exactly; any other saved value is 60 fps.
     for (unsigned choice = 0u; choice < RECOMP_PC_FPS_COUNT; ++choice) {
@@ -273,6 +322,49 @@ int main()
         expect("other voice chat is muted", recomp_pc_settings_read(path, store, again) &&
             again[RECOMP_PC_VOICE_CHAT] == 0u);
     }
+
+    // Voice Chat Volume round trips 0% to 200%; a missing or unknown one is 100%, any other the nearest.
+    for (unsigned choice = 0u; choice < RECOMP_PC_CHAT_VOLUMES; ++choice) {
+        write(path, "{}");
+        again[RECOMP_PC_CHAT_VOLUME] = static_cast<uint8_t>(choice);
+        recomp_pc_settings_write(path, store, again);
+        expect("chat volume saved",
+            read(path).find("\"voiceVolume\":" + std::to_string(choice * 25u) + ",") != std::string::npos ||
+            read(path).find("\"voiceVolume\":" + std::to_string(choice * 25u) + "}") != std::string::npos);
+        again[RECOMP_PC_CHAT_VOLUME] = 0xffu;
+        expect("chat volume read", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_CHAT_VOLUME] == choice);
+    }
+    for (const auto &[text, choice] : {std::pair{"{}", 4u}, {"{\"voiceVolume\":\"loud\"}", 4u},
+             {"{\"voiceVolume\":130}", 5u}, {"{\"voiceVolume\":-20}", 0u}, {"{\"voiceVolume\":999}", 8u}}) {
+        write(path, text);
+        expect("other chat volumes", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_CHAT_VOLUME] == choice);
+    }
+
+    // The microphone is saved by name, whatever its letters, and read however a launcher escaped them.
+    RecompPcSettingsStore devices = store;
+    devices.microphones = {"Line In", "Bob's \"Mic\" \\ \xc3\xa9"};
+    write(path, "{}");
+    recomp_pc_settings_read(path, devices, again);
+    recomp_pc_settings_write(path, devices, again);
+    expect("an unchosen microphone is not saved", read(path).find("voiceMic") == std::string::npos &&
+        recomp_pc_settings_microphone(path).empty());
+    again[RECOMP_PC_MICROPHONE] = 2u;
+    recomp_pc_settings_write(path, devices, again);
+    expect("microphone saved", recomp_pc_settings_microphone(path) == devices.microphones[1]);
+    expect("microphone read", recomp_pc_settings_read(path, devices, again) && again[RECOMP_PC_MICROPHONE] == 2u);
+    write(path, "{\"voiceMic\":\"Bob\\u0027s \\\"Mic\\\" \\\\ \\u00e9\"}");
+    expect("escaped microphone read", recomp_pc_settings_read(path, devices, again) && again[RECOMP_PC_MICROPHONE] == 2u);
+    write(path, "{\"voiceMic\":\"\\ud83c\\udfa4 \\u20ac\\/\"}");
+    expect("emoji and slash", recomp_pc_settings_microphone(path) == "\xf0\x9f\x8e\xa4 \xe2\x82\xac/");
+    write(path, "{\"voiceMic\":\"Unplugged\"}");
+    expect("an unlisted microphone shows Default and stays", recomp_pc_settings_read(path, devices, again) &&
+        again[RECOMP_PC_MICROPHONE] == 0u && recomp_pc_settings_write(path, devices, again) &&
+        recomp_pc_settings_microphone(path) == "Unplugged");
+    write(path, "{\"voiceMic\":\"Line In\"}");
+    recomp_pc_settings_read(path, devices, again);
+    again[RECOMP_PC_MICROPHONE] = 0u;
+    recomp_pc_settings_write(path, devices, again);
+    expect("back to Default", recomp_pc_settings_microphone(path).empty());
 
     // Text Chat round trips Left, Stretch, Float and Off; a missing or unknown value is Left.
     static const char *const textChats[4] = {"\"textChat\":\"left\"", "\"textChat\":\"stretch\"",
@@ -345,6 +437,24 @@ int main()
     expect("keyboard port written", saved.find("\"keyboardPort\":3") != std::string::npos);
     expect("keyboard port round trip", recomp_pc_settings_read(path, store, again) &&
         again[RECOMP_PC_KEYBOARD_PORT] == 3u);
+    // SOCD Cleaning by name and Stick Deadzone in percent; anything else is the default.
+    static const char *const SOCDS[] = {"neutral", "up", "last", "off"};
+    for (std::uint8_t i = 0u; i < 4u; ++i) {
+        c[RECOMP_PC_SOCD] = i;
+        recomp_pc_settings_write(path, store, c);
+        expect("socd round trip", read(path).find(std::string("\"socd\":\"") + SOCDS[i] + "\"") != std::string::npos &&
+            recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SOCD] == i);
+    }
+    static const int DEADZONES[] = {0, 10, 15, 20, 25, 30};
+    for (std::uint8_t i = 0u; i < 6u; ++i) {
+        c[RECOMP_PC_STICK_DEADZONE] = i;
+        recomp_pc_settings_write(path, store, c);
+        expect("deadzone round trip", read(path).find("\"stickDeadzone\":" + std::to_string(DEADZONES[i])) != std::string::npos &&
+            recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_STICK_DEADZONE] == i);
+    }
+    write(path, "{\"socd\":\"bogus\",\"stickDeadzone\":12}");
+    expect("unknown socd and deadzone", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SOCD] == 0u &&
+        again[RECOMP_PC_STICK_DEADZONE] == 0u);
     std::filesystem::remove_all(folder);
     return fails == 0 ? 0 : 1;
 }

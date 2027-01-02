@@ -2,11 +2,15 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE /* _SC_NPROCESSORS_ONLN */
+#endif
 #include "mod_loader.h"
 #include "adx_encoder.h"
 #include "adx_decoder.h"
 #include "atomic_file.h"
 #include "big_xpr.h"
+#include "costume_manifest.h"
 #include "costume_pair.h"
 #include "extra_costumes.h"
 #include "host_spinlock.h"
@@ -28,6 +32,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <strings.h>
 #include <unistd.h>
 #endif
@@ -388,6 +393,7 @@ typedef struct Walk {
     bool *failed;
     char folder[PATH_SIZE];   /* host path of the folder being walked */
     char relative[PATH_SIZE]; /* its key */
+    const RecompCostumeClaims *hidden; /* costumes left out below costumes/, or NULL */
 } Walk;
 
 /* A fighter model larger than the game's 2 MiB load slot is served as its
@@ -489,6 +495,27 @@ static bool disc_has_file(const char *disc_root, const char *key)
     return disc_path(disc_root, key, path, sizeof path) && is_file(path, NULL, NULL);
 }
 
+/* The launchers' Added Costumes: Off (RECOMP_ADDED_COSTUMES=0) leaves out the costumes an
+   importer owns, not the player's own, even beside them. */
+static bool added_costumes_off(void)
+{
+    const char *setting = getenv("RECOMP_ADDED_COSTUMES");
+    return setting != NULL && strcmp(setting, "0") == 0;
+}
+
+/* Only costumes/<cc>/<stem>.<ext> is a costume file. */
+static bool hidden_costume(const Walk *w, const char *key)
+{
+    if (w->hidden == NULL) return false;
+    char stem[PATH_SIZE];
+    snprintf(stem, sizeof stem, "%s", key);
+    char *file = strchr(stem + strlen("costumes/"), '/');
+    char *extension = file != NULL && strchr(file + 1, '/') == NULL ? strrchr(file, '.') : NULL;
+    if (extension == NULL) return false;
+    *extension = '\0';
+    return recomp_costume_claims_has(w->hidden, stem);
+}
+
 static void walk_entry(void *context, const char *name, bool directory);
 
 static void walk(Walk *w)
@@ -538,6 +565,14 @@ static void walk_entry(void *context, const char *name, bool directory)
         Walk inner = *w;
         snprintf(inner.folder, sizeof inner.folder, "%s", path);
         snprintf(inner.relative, sizeof inner.relative, "%s", key);
+        if (strcmp(key, "costumes") == 0 && added_costumes_off()) {
+            RecompCostumeClaims claims;
+            if (!recomp_costume_claims_load(path, &claims) && w->failed != NULL) *w->failed = true;
+            inner.hidden = &claims;
+            walk(&inner);
+            recomp_costume_claims_free(&claims);
+            return;
+        }
         walk(&inner);
         return;
     }
@@ -545,7 +580,7 @@ static void walk_entry(void *context, const char *name, bool directory)
         add_change(w->relative, lower_name, path, w->mod_index);
         return;
     }
-    add_change(key, "", path, w->mod_index);
+    if (!hidden_costume(w, key)) add_change(key, "", path, w->mod_index);
 }
 
 typedef struct ModList { char **names; unsigned count; bool failed; } ModList;
@@ -908,23 +943,19 @@ static int by_overlay_key(const void *a, const void *b)
     return strcmp((*(RecompModOverlay *const *)a)->key, (*(RecompModOverlay *const *)b)->key);
 }
 
-/* FNV over eight bytes at a time: imported costumes run to gigabytes. The shift
-   carries high bytes down, which the multiply never does. */
-static uint64_t fnv_words(uint64_t hash, const uint8_t *p, size_t size)
-{
-    for (; size >= 8u; p += 8u, size -= 8u) {
-        uint64_t word;
-        memcpy(&word, p, sizeof word);
-        hash = (hash ^ word) * 0x100000001b3ull;
-        hash ^= hash >> 32;
-    }
-    return fnv(hash, p, size);
-}
-
 /* Contents hashed on an earlier start, kept in mods/.cache by path, size and
    time, so only new and changed files are read again. */
 typedef struct Digested { uint64_t id, content; } Digested;
-static struct { Digested *known, *used; size_t known_count, used_count, next; bool changed; } digested;
+typedef struct PendingDigest { uint64_t id, content; uint8_t state; } PendingDigest;
+static struct { Digested *known, *used; size_t known_count, used_count; bool changed; } digested;
+static PendingDigest *hash_pending;
+static const uint64_t basis = 0xcbf29ce484222325ull;
+
+static int by_digested_id(const void *a, const void *b)
+{
+    const uint64_t la = ((const Digested *)a)->id, lb = ((const Digested *)b)->id;
+    return la < lb ? -1 : la > lb ? 1 : 0;
+}
 
 static void digested_open(char *path, size_t path_size)
 {
@@ -933,6 +964,8 @@ static void digested_open(char *path, size_t path_size)
     memset(&digested, 0, sizeof digested);
     digested.known = (Digested *)read_whole(path, &bytes);
     digested.known_count = bytes / sizeof *digested.known;
+    if (digested.known_count > 1u)
+        qsort(digested.known, digested.known_count, sizeof *digested.known, by_digested_id);
 }
 
 static void digested_close(const char *path)
@@ -960,49 +993,150 @@ static void digested_keep(uint64_t id, uint64_t content)
     digested.used[digested.used_count++] = (Digested){id, content};
 }
 
-/* False when the file cannot be read to its end. */
-static bool content_digest(const HostFile *file, uint64_t *content)
+static bool digested_find(uint64_t id, uint64_t *content)
 {
-    static uint8_t buffer[1u << 18];
-    uint64_t size = 0u, hash = 0xcbf29ce484222325ull;
-    long long modified = 0;
-    const bool dated = is_file(file->path, &size, &modified) && size == file->size;
-    uint64_t id = fnv(hash, file->path, strlen(file->path));
-    id = fnv(fnv(id, &size, sizeof size), &modified, sizeof modified);
-    for (size_t i = 0u; dated && i < digested.known_count; ++i) {
-        const Digested *d = &digested.known[(digested.next + i) % digested.known_count];
-        if (d->id != id) continue;
-        digested.next = (size_t)(d - digested.known) + 1u;
-        *content = d->content;
-        digested_keep(id, d->content);
-        return true;
-    }
-    for (uint64_t at = 0u; at < file->size;) {
-        uint32_t got = 0u;
-        if (!host_read(file, at, buffer, sizeof buffer, &got) || got == 0u) return false;
-        hash = fnv_words(hash, buffer, got);
-        at += got;
-    }
-    *content = hash;
-    /* A file this new could change again within the same second. */
-    if (dated && modified + 2 < (long long)time(NULL)) {
-        digested.changed = true;
-        digested_keep(id, hash);
-    }
+    if (digested.known_count == 0u) return false;
+    const Digested key = {id, 0u};
+    const Digested *hit = bsearch(&key, digested.known, digested.known_count, sizeof *digested.known, by_digested_id);
+    if (hit == NULL) return false;
+    *content = hit->content;
     return true;
 }
 
+/* Exact FNV-1a of size, bytes and read-whole flag. Thread-safe: only reads
+   digested.known, and reports cache status through *state_out (0 none, 1 hit, 2 new). */
+static uint64_t file_content_hash(const HostFile *file, uint64_t *id_out, uint8_t *state_out)
+{
+    uint8_t buffer[32768];
+    uint64_t size = 0u, content = 0u;
+    long long modified = 0;
+    *id_out = 0u;
+    *state_out = 0u;
+    const bool dated = is_file(file->path, &size, &modified) && size == file->size;
+    const uint64_t id = dated ? fnv(fnv(fnv(basis, file->path, strlen(file->path)),
+        &size, sizeof size), &modified, sizeof modified) : 0u;
+    if (dated && digested_find(id, &content)) {
+        *id_out = id;
+        *state_out = 1u;
+        return content;
+    }
+    uint64_t hash = fnv(basis, &file->size, sizeof file->size);
+    uint64_t at = 0u;
+    while (at < file->size) {
+        uint32_t got = 0u;
+        if (!host_read(file, at, buffer, sizeof buffer, &got) || got == 0u) break;
+        hash = fnv(hash, buffer, got);
+        at += got;
+    }
+    const bool whole = at == file->size;
+    hash = fnv(hash, &whole, sizeof whole);
+    /* A file this new could change again within the same second. */
+    if (whole && dated && modified + 2 < (long long)time(NULL)) {
+        *id_out = id;
+        *state_out = 2u;
+    }
+    return hash;
+}
+
 /* What a file adds to the digest: its key, size and every byte of it, so mod
-   sets that differ anywhere pair apart. */
+   sets that differ anywhere pair apart. Main thread only. */
 static uint64_t digest_file(uint64_t hash, const char *key, const char *entry, const HostFile *file)
 {
-    uint64_t content = 0u;
-    const bool whole = content_digest(file, &content);
+    uint64_t id = 0u;
+    uint8_t state = 0u;
+    const uint64_t content = file_content_hash(file, &id, &state);
+    if (state != 0u) {
+        digested_keep(id, content);
+        if (state == 2u) digested.changed = true;
+    }
     hash = fnv(hash, key, strlen(key));
     hash = fnv(hash, entry, strlen(entry));
-    hash = fnv(hash, &file->size, sizeof file->size);
-    hash = fnv(hash, &content, sizeof content);
-    return fnv(hash, &whole, sizeof whole);
+    return fnv(hash, &content, sizeof content);
+}
+
+/* Leaves the hash 0 if the file does not open. */
+static void hash_costume(unsigned r)
+{
+    HostFile file;
+    if (strncmp(replacements[r].key, "costumes/", 9u) != 0 || !host_open(&file, replacements[r].path)) return;
+    uint64_t id = 0u;
+    uint8_t state = 0u;
+    const uint64_t h = file_content_hash(&file, &id, &state);
+    replacements[r].hash = h;
+    if (hash_pending != NULL) hash_pending[r] = (PendingDigest){id, h, state};
+    host_close(&file);
+}
+
+/* Costume files are hashed on several host threads: each hash stands alone, and
+   the mods can hold hundreds of megabytes of them. A worker takes the next
+   replacement and writes only that one's hash. */
+#ifdef _WIN32
+static volatile LONG next_hash;
+static DWORD WINAPI hash_costumes(LPVOID unused)
+#else
+static unsigned next_hash;
+static void *hash_costumes(void *unused)
+#endif
+{
+    (void)unused;
+    for (;;) {
+#ifdef _WIN32
+        const unsigned r = (unsigned)InterlockedIncrement(&next_hash) - 1u;
+#else
+        const unsigned r = __atomic_fetch_add(&next_hash, 1u, __ATOMIC_RELAXED);
+#endif
+        if (r >= replacement_count) return 0;
+        hash_costume(r);
+    }
+}
+
+/* This thread works too, so a thread that fails to start only costs time. */
+static void hash_all_costumes(void)
+{
+    enum { MAX_THREADS = 8 };
+    unsigned started = 0u;
+    next_hash = 0;
+    hash_pending = replacement_count != 0u ? calloc(replacement_count, sizeof *hash_pending) : NULL;
+#ifdef _WIN32
+    HANDLE workers[MAX_THREADS];
+    SYSTEM_INFO system;
+    GetSystemInfo(&system);
+    const unsigned cpus = system.dwNumberOfProcessors;
+#else
+    pthread_t workers[MAX_THREADS];
+    const long online = sysconf(_SC_NPROCESSORS_ONLN);
+    const unsigned cpus = online > 0 ? (unsigned)online : 1u;
+#endif
+    while (started + 1u < MAX_THREADS && started + 1u < cpus && started + 1u < replacement_count) {
+#ifdef _WIN32
+        workers[started] = CreateThread(NULL, 0, hash_costumes, NULL, 0, NULL);
+        if (workers[started] == NULL) break;
+#else
+        if (pthread_create(&workers[started], NULL, hash_costumes, NULL) != 0) break;
+#endif
+        ++started;
+    }
+    (void)hash_costumes(NULL);
+    for (unsigned i = 0u; i < started; ++i) {
+#ifdef _WIN32
+        WaitForSingleObject(workers[i], INFINITE);
+        CloseHandle(workers[i]);
+#else
+        pthread_join(workers[i], NULL);
+#endif
+    }
+    /* The workers' open files can use up the process's limit; theirs are closed now. */
+    for (unsigned r = 0u; r < replacement_count; ++r)
+        if (replacements[r].hash == 0u) hash_costume(r);
+    if (hash_pending != NULL) {
+        for (unsigned r = 0u; r < replacement_count; ++r) {
+            if (hash_pending[r].state == 0u) continue;
+            digested_keep(hash_pending[r].id, hash_pending[r].content);
+            if (hash_pending[r].state == 2u) digested.changed = true;
+        }
+        free(hash_pending);
+        hash_pending = NULL;
+    }
 }
 
 /* A CAT's script section, 0 without one, and its i-th (value, tag) entry. */
@@ -1176,7 +1310,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         return false;
     }
     for (unsigned i = 0u; i < list.count && !list_failed; ++i) {
-        Walk w = {disc_root, i, &list_failed, "", ""};
+        Walk w = {disc_root, i, &list_failed, "", "", NULL};
         join(w.folder, sizeof w.folder, mods_root, list.names[i]);
         const unsigned before = change_count;
         walk(&w);
@@ -1191,7 +1325,6 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
     }
 
     /* Whole files: the last mod's wins. */
-    static const uint64_t basis = 0xcbf29ce484222325ull;
     digest = basis;
     char digests_path[PATH_SIZE];
     digested_open(digests_path, sizeof digests_path);
@@ -1230,7 +1363,6 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
         /* extra_costumes.c logs a per-fighter summary instead of one line per
            costume file, and offers each outfit online by its hash. */
         const bool costume_file = strncmp(replacements[r].key, "costumes/", 9u) == 0;
-        if (costume_file) replacements[r].hash = digest_file(basis, "", "", &file);
         host_close(&file);
         if (mod_applied != NULL) mod_applied[replacements[r].mod_index] = true;
         if (!costume_file) fprintf(stderr, "recomp mods: %s replaced\n", replacements[r].key);
@@ -1238,6 +1370,7 @@ bool recomp_mod_loader_install(const char *mods_root, const char *disc_root)
             fprintf(stderr, "recomp mods: %s hashed\n", replacements[r].key);
         ++r;
     }
+    hash_all_costumes(); /* the list is final, so no entry moves under a worker */
     /* Once the list is final: a costume counts by whether its other file stayed. */
     for (unsigned r = 0u; r < replacement_count; ++r) {
         HostFile file;

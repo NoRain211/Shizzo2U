@@ -7,6 +7,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "xbox_memory_layout.h"
+
 /* An XMM register is 128 bits wide. The union keeps both views because the
    bitwise ops implement sign-mask and select idioms that are only correct on
    the integer lanes, while the arithmetic ops need the float lanes. */
@@ -141,6 +143,9 @@ void recomp_runtime_set_lookup(RecompFunctionLookup lookup);
 /* Resolve a complete guest span through the normal checked memory path. */
 uint8_t *recomp_memory(uint32_t guest_address, size_t width);
 uint32_t *recomp_memory_u32_checked(uint32_t guest_address);
+/* For a host crash handler: stops the run as an undeclared guest access when
+   `host_address` is in the fixed RAM window but in no declared region. */
+void recomp_stop_at_window_fault(uintptr_t host_address);
 /* Env-gated diagnostic; see RECOMP_WATCHDOG_MS in runtime.c. */
 void recomp_watchdog_start(void);
 #if defined(__GNUC__) || defined(__clang__)
@@ -174,10 +179,29 @@ _Static_assert(
 /* Guest RAM while plain accesses need no watch, access log or pending device
    write; NULL otherwise. Owned by runtime.c. */
 extern uint8_t *recomp_fast_ram;
-/* Keep scalar and packed RAM accesses inline. The shared gate is disabled
-   for watches, access logging and pending device writes. Generated code builds
-   with -fno-inline-functions, where a plain inline made every access two calls;
-   inlining the accessors too gained no more and tripled the compile time. */
+/* Host code and tests check every address: the shared gate is disabled for
+   watches, access logging and pending device writes, and an address outside RAM
+   takes the translated path. Generated chunks define RECOMP_FIXED_RAM instead
+   and address the runners' fixed window (XBOX_RAM_HOST_BASE) directly, with
+   every accessor inline. That reaches no device model and no watch, so CMake
+   adds RECOMP_CHECKED_MEMORY to the chunks with SDK device code, and to all of
+   them with -DRECOMP_CHECKED_MEMORY=ON. Checked chunks build with
+   -fno-inline-functions, where a plain inline check made every access two
+   calls; inlining the accessors too gained no more and tripled the compile time. */
+#if defined(RECOMP_FIXED_RAM) && !defined(RECOMP_CHECKED_MEMORY)
+#define RECOMP_ACCESSOR_INLINE RECOMP_ALWAYS_INLINE
+static RECOMP_ALWAYS_INLINE uint8_t *recomp_memory_ram(uint32_t guest_address, size_t width)
+{
+    const uint32_t offset = guest_address & 0x0fffffffu;
+
+    /* The guard takes a small access that runs off the end; a string copy has its end checked. */
+    if (width > XBOX_RAM_HOST_GUARD && width > XBOX_RAM_HOST_WINDOW - offset) {
+        return NULL;
+    }
+    return (uint8_t *)(uintptr_t)(XBOX_RAM_HOST_BASE + offset);
+}
+#else
+#define RECOMP_ACCESSOR_INLINE inline
 static RECOMP_ALWAYS_INLINE uint8_t *recomp_memory_ram(uint32_t guest_address, size_t width)
 {
     const uint32_t offset = guest_address & (RECOMP_XBOX_RAM_SIZE - 1u);
@@ -190,14 +214,15 @@ static RECOMP_ALWAYS_INLINE uint8_t *recomp_memory_ram(uint32_t guest_address, s
     }
     return NULL;
 }
+#endif
 
-static inline uint8_t *recomp_memory_fast(uint32_t guest_address, size_t width)
+static RECOMP_ACCESSOR_INLINE uint8_t *recomp_memory_fast(uint32_t guest_address, size_t width)
 {
     uint8_t *memory = recomp_memory_ram(guest_address, width);
     return memory != NULL ? memory : recomp_memory(guest_address, width);
 }
 
-static inline uint32_t *recomp_memory_u32(uint32_t guest_address)
+static RECOMP_ACCESSOR_INLINE uint32_t *recomp_memory_u32(uint32_t guest_address)
 {
     uint8_t *memory = recomp_memory_ram(guest_address, sizeof(uint32_t));
     return memory != NULL ? (uint32_t *)(void *)memory
@@ -205,7 +230,7 @@ static inline uint32_t *recomp_memory_u32(uint32_t guest_address)
 }
 
 #define RECOMP_RAM_ACCESSOR(name, type) \
-    static inline type *name(uint32_t guest_address) \
+    static RECOMP_ACCESSOR_INLINE type *name(uint32_t guest_address) \
     { \
         uint8_t *memory = recomp_memory_ram(guest_address, sizeof(type)); \
         return (type *)(void *)(memory != NULL ? memory \
@@ -229,7 +254,7 @@ void recomp_guest_memset(
    side is a plain pointer because an XMM register is not guest memory. */
 void recomp_guest_load(void *destination, uint32_t source, size_t size);
 void recomp_guest_store(uint32_t destination, const void *source, size_t size);
-static inline void recomp_guest_memcpy_fast(
+static RECOMP_ACCESSOR_INLINE void recomp_guest_memcpy_fast(
     uint32_t destination,
     uint32_t source,
     size_t size)
@@ -240,12 +265,13 @@ static inline void recomp_guest_memcpy_fast(
     uint8_t *dst = recomp_memory_ram(destination, size);
     const uint8_t *src = recomp_memory_ram(source, size);
     if (RECOMP_LIKELY(dst != NULL && src != NULL)) {
-        (memcpy)(dst, src, size);
+        /* Guest copies may overlap, which an inlined memcpy would not allow for. */
+        (memmove)(dst, src, size);
         return;
     }
     recomp_guest_memcpy(destination, source, size);
 }
-static inline void recomp_guest_memset_fast(
+static RECOMP_ACCESSOR_INLINE void recomp_guest_memset_fast(
     uint32_t destination,
     int value,
     size_t size)
@@ -260,7 +286,7 @@ static inline void recomp_guest_memset_fast(
     }
     recomp_guest_memset(destination, value, size);
 }
-static inline void recomp_guest_load_fast(
+static RECOMP_ACCESSOR_INLINE void recomp_guest_load_fast(
     void *destination,
     uint32_t source,
     size_t size)
@@ -275,7 +301,7 @@ static inline void recomp_guest_load_fast(
     }
     recomp_guest_load(destination, source, size);
 }
-static inline void recomp_guest_store_fast(
+static RECOMP_ACCESSOR_INLINE void recomp_guest_store_fast(
     uint32_t destination,
     const void *source,
     size_t size)
@@ -318,12 +344,17 @@ bool recomp_dispatch_frame_at(
    knowing how the guest call was intercepted. */
 void recomp_fpu_context_save(RecompFpuContext *context);
 void recomp_fpu_context_restore(const RecompFpuContext *context);
+/* Compares the x87 slots in use, which run from top to 7. Popped ones hold
+   leftovers, such as the lens flares' brightness from GPU visibility counts.
+   shortcut: a full stack also has top 0; upgrade if a fiber ever switches or
+   a frame ever ends with eight values pushed. */
+bool recomp_fpu_stack_equal(const double left[8], const double right[8], uint32_t top);
 /* Whole guest CPU context for a frame snapshot. The pointer fields of
    RecompRuntime stay with the host. */
 size_t recomp_runtime_state_size(void);
 void recomp_runtime_state_save(void *state);
 void recomp_runtime_state_restore(const void *state);
-/* Compares the full saved CPU, x87, MMX, XMM, flag and dispatch state
+/* Compares the saved CPU, live x87, MMX, XMM, flag and dispatch state
    bit-for-bit across SyncTest passes from a common baseline. */
 bool recomp_runtime_state_equal(const void *left, const void *right, size_t size);
 
@@ -333,17 +364,26 @@ extern uint32_t recomp_last_dispatch_address;
    rounds every arithmetic result to float precision while keeping the double
    exponent range. Shared by generated code (recomp_types.h) and hand-decompiled
    game routines (game_decomp.h). */
-static inline double recomp_fp_round24(double x)
+static inline double recomp_fp_round24_wide(double x)
 {
-    double ax = fabs(x);
     int e;
 
-    if ((ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38) ||
-        ax == 0.0 || x != x || ax == INFINITY) {
+    if (x == 0.0 || x != x || fabs(x) == INFINITY) {
         return (double)(float)x;
     }
     x = frexp(x, &e);
     return ldexp((double)(float)x, e);
+}
+
+/* Inline at each site for the float range; the rest is rare. */
+static RECOMP_ALWAYS_INLINE double recomp_fp_round24(double x)
+{
+    const double ax = fabs(x);
+
+    if (RECOMP_LIKELY(ax <= 3.4028234663852886e38 && ax >= 1.1754943508222875e-38)) {
+        return (double)(float)x;
+    }
+    return recomp_fp_round24_wide(x);
 }
 
 #ifdef __cplusplus

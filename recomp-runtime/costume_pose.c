@@ -4,6 +4,7 @@
 #include "costume_pose.h"
 
 #include "d3d_draw_model.h"
+#include "multi_cloth_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -22,6 +23,10 @@ enum {
 
 #define SKIRT_CARRY 0.8f
 #define CHAIN_CARRY 0.4f
+#define SETTLE_TICKS 6u
+#define BODY_CLEARANCE 0.007f /* skirts and cloth bend only at their vertices, so they need room between them */
+#define BODY_REACH 0.05f /* the deepest a vertex is moved out from; also the grid's cell size */
+#define BODY_CELLS 4096u
 
 static float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
 
@@ -143,15 +148,26 @@ bool recomp_costume_part_is_head(const RecompCostumePart *p)
     return p->world_count == 1u && b == 0u && p->soft && p->soft_params[0] < 100.0f;
 }
 
+static bool is_body(const RecompCostumePart *p)
+{
+    const float *m = p->material;
+    if (!p->has_material || (p->flags & 16u)) return false;
+    for (unsigned c = 0; c < 3; ++c)
+        if (fabsf(m[c] - 1.0f) > 0.01f || fabsf(m[4 + c] - 1.0f) > 0.01f || m[8 + c] > 0.2f) return false;
+    return true;
+}
+
 bool recomp_costume_part_is_skin(const RecompCostumePart *p)
 {
     static int match = -1;
     if (match < 0) { const char *t = getenv("RECOMP_COSTUME_SKIN_MATCH"); match = !(t && *t == '0'); }
-    const float *m = p->material;
-    if (!match || !p->has_material || (p->flags & 16u)) return false;
-    for (unsigned c = 0; c < 3; ++c)
-        if (fabsf(m[c] - 1.0f) > 0.01f || fabsf(m[4 + c] - 1.0f) > 0.01f || m[8 + c] > 0.2f) return false;
-    return true;
+    return match && is_body(p);
+}
+
+bool recomp_costume_part_is_foot(const RecompCostumePart *p)
+{
+    const uint32_t b = p->bones[0];
+    return !(p->flags & 16u) && (b == 3u || b == 9u || b == 18u || b == 22u);
 }
 
 static bool env_default_on(int *cache, const char *name)
@@ -509,12 +525,17 @@ static void build_follow_cache(RecompCostumeAsset *a, RecompCostumePart *p,
 
 static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
     const float bank[RECOMP_COSTUME_DOAX_BONES][16], const float *soft_offset,
-    const NeckCarriage *carriage, const float hand_weights[2])
+    const NeckCarriage *carriage, const float hand_weights[2],
+    const RecompCostumeHandBind *hand_bind, const float *hand_delta)
 {
     RecompD3dVertexLayout layout;
     if (!recomp_d3d_fvf_layout(p->fvf, &layout)) { p->vertex_count = 0; return; }
     float m[RECOMP_COSTUME_MAX_WORLDS][16];
-    for (uint32_t w = 0; w < p->world_count; ++w) recomp_costume_mat_mul(p->offsets[w], bank[p->bones[w]], m[w]);
+    float inverse[RECOMP_COSTUME_MAX_WORLDS][16]; /* its transpose turns normals, also on a stretched bone */
+    for (uint32_t w = 0; w < p->world_count; ++w) {
+        recomp_costume_mat_mul(p->offsets[w], bank[p->bones[w]], m[w]);
+        invert_affine(m[w], inverse[w]);
+    }
     const uint32_t weights = layout.blend_weight_count < p->world_count ? layout.blend_weight_count : p->world_count - 1u;
     float hang_axis[3] = {0, 0, 0}, hang_angle = 0.0f;
     if (p->soft && p->hang && p->world_count == 1u && p->soft_params[0] < 100.0f) {
@@ -550,7 +571,15 @@ static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
         const uint8_t *src = p->vertices + (size_t)v * p->stride;
         float pos[3], nrm[3] = {0, 0, 0}, uv[2] = {0, 0}, wt[RECOMP_COSTUME_MAX_WORLDS] = {1, 0, 0, 0};
         memcpy(pos, src, 12);
-        if (p->fist) {
+        if (hand_bind && hand_delta) {
+            const RecompCostumeHandBind *hb = &hand_bind[v];
+            for (unsigned j = 0u; j < RECOMP_COSTUME_HAND_K; ++j) {
+                const float w = hb->w[j];
+                if (w == 0.0f) break;
+                const float *d = hand_delta + 3u * hb->idx[j];
+                for (unsigned c = 0u; c < 3u; ++c) pos[c] += w * d[c];
+            }
+        } else if (p->fist) {
             for (unsigned c = 0; c < 3; ++c)
                 pos[c] += hand_weights[0] * p->fist[3u * v + c] + hand_weights[1] * p->flat[3u * v + c];
         }
@@ -565,10 +594,10 @@ static void skin_part(RecompCostumeAsset *a, RecompCostumePart *p,
         float *out = p->skinned + (size_t)v * 8u;
         memset(out, 0, 6 * sizeof(float));
         for (uint32_t k = 0; k <= weights; ++k) {
-            const float *mk = m[k];
+            const float *mk = m[k], *ik = inverse[k];
             for (unsigned c = 0; c < 3; ++c) {
                 out[c] += wt[k] * (pos[0] * mk[c] + pos[1] * mk[4 + c] + pos[2] * mk[8 + c] + mk[12 + c]);
-                out[3 + c] += wt[k] * (nrm[0] * mk[c] + nrm[1] * mk[4 + c] + nrm[2] * mk[8 + c]);
+                out[3 + c] += wt[k] * (nrm[0] * ik[c * 4] + nrm[1] * ik[c * 4 + 1] + nrm[2] * ik[c * 4 + 2]);
             }
         }
         if (p->soft && p->world_count > 1u && soft_offset && p->mask[v] > 0.0f) {
@@ -970,8 +999,22 @@ static void moved_normals(RecompCostumeFighterPose *pose, RecompCostumePart *p)
     }
 }
 
+/* The lowest point of the body as posed: the ground under a fighter who stands or lies, and out of
+   the way of her skirt in the air. Heels bring their own feet, so her shins stand in for them. */
+static float body_floor(const RecompCostumeAsset *a, bool skip_hands, bool heels)
+{
+    float low = INFINITY;
+    for (uint32_t i = 0; i < a->part_count; ++i) {
+        const RecompCostumePart *p = &a->parts[i];
+        if (!is_body(p) || recomp_costume_part_is_head(p) || (skip_hands && p->fist) ||
+            (heels && recomp_costume_part_is_foot(p))) continue;
+        for (uint32_t v = 0; v < p->vertex_count; ++v) low = fminf(low, p->skinned[8u * v + 1u]);
+    }
+    return low < INFINITY ? low : -1e9f;
+}
+
 static void move_chains(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
-    const float bank[RECOMP_COSTUME_DOAX_BONES][16])
+    const float bank[RECOMP_COSTUME_DOAX_BONES][16], float floor_y)
 {
     for (uint32_t i = 0; i < a->chain_count; ++i) {
         const RecompCostumeAssetChain *k = &a->chains[i];
@@ -991,11 +1034,14 @@ static void move_chains(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
         const float jump = (bone[12] - c->bone[12]) * (bone[12] - c->bone[12]) +
             (bone[13] - c->bone[13]) * (bone[13] - c->bone[13]) +
             (bone[14] - c->bone[14]) * (bone[14] - c->bone[14]);
-        if (!c->started || jump > 0.25f * 0.25f) {
-            recomp_suit_chain_reset(c, &k->shape, bone, bank, -1e9f);
+        if (k->tied) {
+            if (jump > 0.25f * 0.25f) c->started = false;
+            recomp_suit_rope_step(c, &k->shape, &k->rope, bone, bank, floor_y, CHAIN_CARRY);
+        } else if (!c->started || jump > 0.25f * 0.25f) {
+            recomp_suit_chain_reset(c, &k->shape, bone, bank, floor_y);
         } else {
             recomp_suit_chain_carry(c, &k->shape, bone, CHAIN_CARRY);
-            recomp_suit_chain_step(c, &k->shape, bone, bank, -1e9f);
+            recomp_suit_chain_step(c, &k->shape, bone, bank, floor_y);
         }
         float frame[RECOMP_SUIT_CHAIN_NODES][16];
         recomp_suit_chain_frames(c, &k->shape, bone, frame);
@@ -1013,7 +1059,7 @@ static void move_chains(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
 }
 
 static void move_skirts(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
-    const float bank[RECOMP_COSTUME_DOAX_BONES][16])
+    const float bank[RECOMP_COSTUME_DOAX_BONES][16], float floor_y)
 {
     if ((!a->skirt_count && !a->chain_count) || !skirt_physics_enabled()) return;
     if (!pose->skirt || !pose->chain || pose->skirt_serial != a->serial ||
@@ -1038,8 +1084,7 @@ static void move_skirts(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
         pose->skirt_count = a->skirt_count;
         pose->chain_count = a->chain_count;
     }
-    move_chains(pose, a, bank);
-    bool moved[256] = {false};
+    move_chains(pose, a, bank, floor_y);
     for (uint32_t i = 0; i < a->skirt_count; ++i) {
         const RecompCostumeAssetSkirt *k = &a->skirts[i];
         RecompSuitSkirt *s = &pose->skirt[i];
@@ -1085,7 +1130,7 @@ static void move_skirts(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
             free(placed);
         } else {
             recomp_suit_skirt_carry(s, &k->shape, bone, SKIRT_CARRY);
-            recomp_suit_skirt_step(s, &k->shape, bone, bank, -1e9f);
+            recomp_suit_skirt_step(s, &k->shape, bone, bank, floor_y);
         }
         for (uint32_t r = 0; r < k->ref_count; ++r) {
             const RecompSuitSkirtVertex *v = &k->ref[r];
@@ -1094,10 +1139,576 @@ static void move_skirts(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
             for (unsigned q = 0; q < 3u; ++q)
                 out[q] = s->point[c][row][q] + v->offset[0] * bone[q] + v->offset[1] * bone[4 + q] +
                     v->offset[2] * bone[8 + q];
-            if (v->part < 256u) moved[v->part] = true;
         }
     }
+}
+
+static void skirt_normals(RecompCostumeFighterPose *pose, RecompCostumeAsset *a)
+{
+    if (!skirt_physics_enabled()) return;
+    bool moved[256] = {false};
+    for (uint32_t i = 0; i < a->skirt_count; ++i)
+        for (uint32_t r = 0; r < a->skirts[i].ref_count; ++r)
+            if (a->skirts[i].ref[r].part < 256u) moved[a->skirts[i].ref[r].part] = true;
     for (uint32_t i = 0; i < a->part_count && i < 256u; ++i) if (moved[i]) moved_normals(pose, &a->parts[i]);
+}
+
+static void free_cloth(RecompCostumeFighterPose *pose)
+{
+    if (pose->cloth) mc_free(pose->cloth);
+    free(pose->cloth);
+    pose->cloth = NULL;
+    pose->cloth_asset = NULL;
+    pose->cloth_serial = 0u;
+}
+
+static void move_cloth(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
+    const float bank[RECOMP_COSTUME_DOAX_BONES][16], float floor_y)
+{
+    if (!a->cloth || !skirt_physics_enabled()) return;
+    if (!pose->cloth || pose->cloth_asset != a || pose->cloth_serial != a->serial) {
+        free_cloth(pose);
+        pose->cloth = mc_clone(a->cloth);
+        if (!pose->cloth) return;
+        pose->cloth_asset = a;
+        pose->cloth_serial = a->serial;
+    }
+    pose->cloth->floor_y = floor_y;
+    static const float world[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float inverse[RECOMP_COSTUME_DOAX_BONES][16];
+    for (uint32_t b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) invert_affine(bank[b], inverse[b]);
+    mc_step(pose->cloth, bank, inverse, false, false);
+    for (uint32_t i = 0; i < pose->cloth->layer_count; ++i) {
+        const McLayer *l = &pose->cloth->layers[i];
+        for (uint32_t w = 0; w < l->write_count; ++w) {
+            const McWrite *wr = &l->writes[w];
+            float vertex[6];
+            if (mc_vertex(l, wr, world, vertex))
+                memcpy(a->parts[wr->obj].skinned + (size_t)(wr->vb_offset & 0x7fffffffu) / 32u * 8u, vertex, sizeof vertex);
+        }
+    }
+}
+
+/* `bank` with the legs turned only `share` of the way from hanging straight. */
+static void ease_legs(const float bank[RECOMP_COSTUME_DOAX_BONES][16], float share,
+    float out[RECOMP_COSTUME_DOAX_BONES][16])
+{
+    static const uint8_t legs[6][2] = {{6, 2}, {7, 6}, {3, 7}, {12, 2}, {13, 12}, {9, 13}}; /* bone, parent */
+    static const float straight[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    memcpy(out, bank, sizeof(float) * RECOMP_COSTUME_DOAX_BONES * 16);
+    for (unsigned i = 0; i < 6u; ++i) {
+        float inverse[16], local[16], eased[16];
+        invert_affine(bank[legs[i][1]], inverse);
+        recomp_costume_mat_mul(bank[legs[i][0]], inverse, local);
+        blend(straight, local, share, eased);
+        memcpy(eased + 12, local + 12, 3 * sizeof(float));
+        recomp_costume_mat_mul(eased, out[legs[i][1]], out[legs[i][0]]);
+    }
+}
+
+/* Starts the skirts, chains and cloth over after a cut or a new suit. A skirt starts as it was
+   modelled, on straight legs, and raised ones would start on its wrong side; so they rise under it. */
+static void settle_physics(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
+    const float bank[RECOMP_COSTUME_DOAX_BONES][16], float floor_y)
+{
+    for (uint32_t i = 0; pose->skirt && i < pose->skirt_count; ++i) pose->skirt[i].started = false;
+    for (uint32_t i = 0; pose->chain && i < pose->chain_count; ++i) pose->chain[i].started = false;
+    for (uint32_t i = 0; pose->cloth && i < pose->cloth->layer_count; ++i) pose->cloth->layers[i].initialized = false;
+    for (uint32_t t = 0; t < SETTLE_TICKS; ++t) {
+        float eased[RECOMP_COSTUME_DOAX_BONES][16];
+        ease_legs(bank, (float)t / (float)SETTLE_TICKS, eased);
+        move_skirts(pose, a, eased, floor_y);
+        move_cloth(pose, a, eased, floor_y);
+    }
+}
+
+void recomp_costume_rest_bones(const RecompCostumeAsset *a, float rest[RECOMP_COSTUME_DOAX_BONES][3])
+{
+    bool known[RECOMP_COSTUME_DOAX_BONES];
+    memset(rest, 0, sizeof(float) * RECOMP_COSTUME_DOAX_BONES * 3u);
+    memset(known, 0, sizeof known);
+    known[2] = true;
+    for (unsigned pass = 0; pass < 16u; ++pass) {
+        bool progressed = false;
+        for (uint32_t i = 0; i < a->hierarchy_count; ++i) {
+            const uint32_t b = a->hierarchy_bone[i];
+            const uint32_t p = a->hierarchy_parent[i];
+            if (b < RECOMP_COSTUME_DOAX_BONES && p < RECOMP_COSTUME_DOAX_BONES && known[p] && !known[b]) {
+                for (unsigned c = 0; c < 3u; ++c) rest[b][c] = rest[p][c] + a->hierarchy_offset[i][c];
+                known[b] = true;
+                progressed = true;
+            }
+        }
+        for (uint32_t i = 0; i < a->relative_count; ++i) {
+            const uint32_t b = a->relative_bone[i];
+            const uint32_t p = a->relative_parent[i];
+            if (b < RECOMP_COSTUME_DOAX_BONES && p < RECOMP_COSTUME_DOAX_BONES && known[p] && !known[b]) {
+                for (unsigned c = 0; c < 3u; ++c) rest[b][c] = rest[p][c] + a->relative[i][12u + c];
+                known[b] = true;
+                progressed = true;
+            }
+        }
+        if (!progressed) break;
+    }
+    /* Mirror helper arm/twist bones from their parent bone when not explicitly
+       listed in the hierarchy (matches doax_bank). */
+    static const uint8_t alias[][2] = {
+        {26u, 8u}, {30u, 8u}, {27u, 14u}, {31u, 14u},
+        {24u, 4u}, {25u, 10u}, {28u, 5u}, {29u, 11u},
+    };
+    for (size_t i = 0; i < sizeof alias / sizeof alias[0]; ++i) {
+        const uint32_t b = alias[i][0], src = alias[i][1];
+        if (!known[b] && known[src]) {
+            memcpy(rest[b], rest[src], sizeof rest[b]);
+            known[b] = true;
+        }
+    }
+}
+
+static bool is_arm(const RecompCostumePart *p)
+{
+    static const uint32_t arms = 1u << 4 | 1u << 5 | 1u << 8 | 1u << 10 | 1u << 11 | 1u << 14 | 0xff000000u;
+    for (uint32_t i = 0; i < p->world_count; ++i) if (!(arms >> p->bones[i] & 1u)) return false;
+    return p->world_count != 0u;
+}
+
+static uint32_t body_cell(int x, int y, int z)
+{
+    return ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ (uint32_t)z * 83492791u) % BODY_CELLS;
+}
+
+/* Clamped, as cloth that blew up may be anywhere or NaN. */
+static int cell_at(float x) { return (int)fminf(fmaxf(floorf(x / BODY_REACH), -1e6f), 1e6f); }
+
+static void sort_body(RecompCostumeAsset *a, int32_t cells[BODY_CELLS])
+{
+    memset(cells, -1, BODY_CELLS * sizeof *cells);
+    for (uint32_t i = 0; i < a->body_count; ++i) {
+        RecompCostumeBodyVertex *b = &a->body[i];
+        memcpy(b->at, a->parts[b->part].skinned + (size_t)b->vertex * 8u, sizeof b->at);
+        int32_t *cell = &cells[body_cell(cell_at(b->at[0]), cell_at(b->at[1]), cell_at(b->at[2]))];
+        b->next = *cell;
+        *cell = (int32_t)i;
+    }
+}
+
+/* How far outside the body `at` is, along the `normal` of the nearest vertex; INFINITY with none in reach. */
+static float body_distance(const RecompCostumeAsset *a, const int32_t cells[BODY_CELLS], const float at[3],
+    const float **normal)
+{
+    const int x = cell_at(at[0]), y = cell_at(at[1]), z = cell_at(at[2]);
+    const RecompCostumeBodyVertex *near = NULL;
+    float best = BODY_REACH * BODY_REACH;
+    for (int k = 0; k < 27; ++k)
+        for (int32_t i = cells[body_cell(x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1)]; i >= 0; i = a->body[i].next) {
+            const float *b = a->body[i].at, d[3] = {at[0] - b[0], at[1] - b[1], at[2] - b[2]};
+            const float square = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if (square < best) { best = square; near = &a->body[i]; }
+        }
+    if (!near) return INFINITY;
+    const float *n = *normal = a->parts[near->part].skinned + (size_t)near->vertex * 8u + 3;
+    return (at[0] - near->at[0]) * n[0] + (at[1] - near->at[1]) * n[1] + (at[2] - near->at[2]) * n[2];
+}
+
+static int by_point(const void *a, const void *b)
+{
+    const RecompCostumeClothVertex *x = a, *y = b;
+    if (x->point != y->point) return x->point < y->point ? -1 : 1;
+    if (x->part != y->part) return x->part < y->part ? -1 : 1;
+    return x->vertex < y->vertex ? -1 : x->vertex > y->vertex;
+}
+
+/* Lists what skirts and cloth move, each vertex of a point once. */
+static bool list_draped(RecompCostumeAsset *a)
+{
+    uint32_t count = 0u, first = 0u, kept = 0u;
+    for (uint32_t i = 0; i < a->skirt_count; ++i) count += a->skirts[i].ref_count;
+    for (uint32_t i = 0; a->cloth && i < a->cloth->layer_count; ++i) count += a->cloth->layers[i].write_count;
+    RecompCostumeClothVertex *list = a->draped = malloc(((size_t)count + 1u) * sizeof *list);
+    if (!list) return false;
+    count = 0u;
+    for (uint32_t i = 0; i < a->skirt_count; ++i) {
+        const RecompCostumeAssetSkirt *k = &a->skirts[i];
+        for (uint32_t r = 0; r < k->ref_count; ++r)
+            list[count++] = (RecompCostumeClothVertex){first + k->ref[r].point, k->ref[r].part, k->ref[r].vertex, 0.0f};
+        first += k->shape.cols * k->shape.rows;
+    }
+    for (uint32_t i = 0; a->cloth && i < a->cloth->layer_count; ++i) {
+        const McLayer *l = &a->cloth->layers[i];
+        for (uint32_t w = 0; w < l->write_count; ++w)
+            list[count++] = (RecompCostumeClothVertex){first + l->writes[w].node, l->writes[w].obj,
+                (l->writes[w].vb_offset & 0x7fffffffu) / 32u, 0.0f};
+        first += l->node_count;
+    }
+    qsort(list, count, sizeof *list, by_point);
+    for (uint32_t i = 0; i < count; ++i)
+        if (!kept || by_point(&list[kept - 1u], &list[i]) != 0) list[kept++] = list[i];
+    a->draped_count = kept;
+    return kept != 0u;
+}
+
+static uint32_t point_end(const RecompCostumeAsset *a, uint32_t at)
+{
+    const uint32_t point = a->draped[at].point;
+    while (at < a->draped_count && a->draped[at].point == point) ++at;
+    return at;
+}
+
+static float *draped_vertex(const RecompCostumeAsset *a, uint32_t i)
+{
+    return a->parts[a->draped[i].part].skinned + (size_t)a->draped[i].vertex * 8u;
+}
+
+/* Finds the parts whose every vertex has one beside it on the same point that faces the other way. */
+static void find_linings(RecompCostumeAsset *a)
+{
+    for (uint32_t i = 0; i < a->draped_count; ++i) a->parts[a->draped[i].part].one_sided = true;
+    for (uint32_t i = 0, end; i < a->draped_count; i = end) {
+        end = point_end(a, i);
+        for (uint32_t v = i; v < end; ++v) {
+            const float *p = draped_vertex(a, v);
+            bool lined = false;
+            for (uint32_t u = i; u < end && !lined; ++u) {
+                const float *q = draped_vertex(a, u);
+                lined = fabsf(p[0] - q[0]) + fabsf(p[1] - q[1]) + fabsf(p[2] - q[2]) < 0.01f &&
+                    p[3] * q[3] + p[4] * q[4] + p[5] * q[5] < -0.5f;
+            }
+            if (!lined) a->parts[a->draped[v].part].one_sided = false;
+        }
+    }
+}
+
+/* Finds the body under skirts and cloth and how near it they may come: BODY_CLEARANCE, or as near as
+   they were modelled, which keeps what lies under a belt or on a seam there. A point's outer layers
+   stay as far outside its innermost as they were. Leaves the parts posed at rest. */
+static void bind_body(RecompCostumeAsset *a)
+{
+    a->body_bound = true;
+    uint32_t count = 0u;
+    for (uint32_t i = 0; i < a->part_count; ++i) count += a->parts[i].vertex_count;
+    bool *hangs = calloc((size_t)a->part_count + 1u, sizeof *hangs);
+    a->body = malloc(((size_t)count + 1u) * sizeof *a->body);
+    if (!hangs || !a->body || !list_draped(a)) { free(hangs); return; }
+    for (uint32_t i = 0; i < a->draped_count; ++i) hangs[a->draped[i].part] = true;
+    for (uint32_t c = 0; c < a->chain_count; ++c)
+        for (uint32_t r = 0; r < a->chains[c].ref_count; ++r) hangs[a->chains[c].ref[r].part] = true;
+    for (uint32_t i = 0; i < a->part_count; ++i) {
+        const RecompCostumePart *p = &a->parts[i];
+        if (hangs[i] || !p->index_count || p->fist || is_arm(p) || recomp_costume_part_is_head(p) || recomp_costume_part_is_foot(p)) continue;
+        for (uint32_t v = 0; v < p->vertex_count; ++v)
+            a->body[a->body_count++] = (RecompCostumeBodyVertex){.part = i, .vertex = v};
+    }
+    free(hangs);
+    float rest[RECOMP_COSTUME_DOAX_BONES][3], still[RECOMP_COSTUME_DOAX_BONES][16] = {{0}},
+        bank[RECOMP_COSTUME_DOAX_BONES][16];
+    recomp_costume_rest_bones(a, rest);
+    for (uint32_t b = 0; b < RECOMP_COSTUME_DOAX_BONES; ++b) {
+        for (unsigned c = 0; c < 4u; ++c) still[b][5u * c] = 1.0f;
+        memcpy(still[b] + 12, rest[b], sizeof rest[b]);
+    }
+    doax_bank(a, still, bank);
+    recomp_costume_pose_accessory(a, bank);
+    find_linings(a);
+    int32_t cells[BODY_CELLS];
+    sort_body(a, cells);
+    for (uint32_t i = 0, end; i < a->draped_count; i = end) {
+        float innermost = INFINITY;
+        end = point_end(a, i);
+        for (uint32_t v = i; v < end; ++v) {
+            const float *normal;
+            a->draped[v].clearance = fminf(BODY_REACH, body_distance(a, cells, draped_vertex(a, v), &normal));
+            innermost = fminf(innermost, a->draped[v].clearance);
+        }
+        for (uint32_t v = i; v < end; ++v) a->draped[v].clearance -= fmaxf(0.0f, innermost - BODY_CLEARANCE);
+    }
+}
+
+/* Moves skirts and cloth out of the body as posed. Their own colliders are only roughly her shape. */
+static void clear_body(RecompCostumeAsset *a)
+{
+    if (!a->draped_count || !a->body_count || !skirt_physics_enabled()) return;
+    int32_t cells[BODY_CELLS];
+    sort_body(a, cells);
+    for (uint32_t i = 0, end; i < a->draped_count; i = end) {
+        end = point_end(a, i);
+        for (unsigned pass = 0; pass < 2u; ++pass) { /* out of one leg can be into the other */
+            float inside = 0.0f;
+            const float *out = NULL;
+            for (uint32_t v = i; v < end; ++v) {
+                const float *normal;
+                const float deep = a->draped[v].clearance - body_distance(a, cells, draped_vertex(a, v), &normal);
+                if (deep > inside) { inside = deep; out = normal; }
+            }
+            if (!out) break;
+            for (uint32_t v = i; v < end; ++v)
+                for (unsigned c = 0; c < 3u; ++c) draped_vertex(a, v)[c] += inside * out[c];
+        }
+    }
+}
+
+static bool hand_vertex_morphed(const RecompCostumePart *p, uint32_t v)
+{
+    const float *fi = p->fist + 3u * v;
+    const float *fl = p->flat + 3u * v;
+    return fi[0] != 0.0f || fi[1] != 0.0f || fi[2] != 0.0f ||
+           fl[0] != 0.0f || fl[1] != 0.0f || fl[2] != 0.0f;
+}
+
+static void free_hand_map(RecompCostumeHandMap *hm)
+{
+    free(hm->part_offsets);
+    free(hm->binds);
+    memset(hm, 0, sizeof *hm);
+}
+
+static RecompCostumeHandBind fit_hand_vertex(const float pos[3], const float *rest, uint32_t count)
+{
+    RecompCostumeHandBind bind;
+    memset(&bind, 0, sizeof bind);
+    float best_d2[RECOMP_COSTUME_HAND_K];
+    uint16_t best_idx[RECOMP_COSTUME_HAND_K];
+    unsigned found = 0u;
+    for (unsigned k = 0u; k < RECOMP_COSTUME_HAND_K; ++k) {
+        best_d2[k] = INFINITY;
+        best_idx[k] = 0u;
+    }
+    for (uint32_t m = 0u; m < count; ++m) {
+        const float *r = rest + 3u * m;
+        const float dx = pos[0] - r[0], dy = pos[1] - r[1], dz = pos[2] - r[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (!isfinite(d2)) continue;
+        if (found == RECOMP_COSTUME_HAND_K && d2 >= best_d2[RECOMP_COSTUME_HAND_K - 1u]) continue;
+        unsigned slot = found < RECOMP_COSTUME_HAND_K ? found++ : RECOMP_COSTUME_HAND_K - 1u;
+        while (slot > 0u && d2 < best_d2[slot - 1u]) {
+            best_d2[slot] = best_d2[slot - 1u];
+            best_idx[slot] = best_idx[slot - 1u];
+            --slot;
+        }
+        best_d2[slot] = d2;
+        best_idx[slot] = (uint16_t)m;
+    }
+    if (found == 0u) return bind;
+    const float d0 = sqrtf(best_d2[0]);
+    /* Exact bare-hand match (< 0.5 mm): 1-NN preserves every DOA2U pose exactly. */
+    if (d0 < 0.0005f) {
+        bind.idx[0] = best_idx[0];
+        bind.w[0] = 1.0f;
+        return bind;
+    }
+    /* Close gloved hand (0.5..12 mm): inverse-distance K-NN within a 3 mm band so
+       adjacent fingers never blend together, gated smoothly to 0 past bulky pads
+       (e.g. Hitomi's padded karate back-of-hand). */
+    if (!(d0 < 0.012f)) return bind;
+    const float gate = clamp01((0.012f - d0) / (0.012f - 0.004f));
+    float sum = 0.0f;
+    unsigned out_n = 0u;
+    for (unsigned j = 0u; j < found; ++j) {
+        const float dj = sqrtf(best_d2[j]);
+        if (dj > d0 + 0.003f) break;
+        const float w = 1.0f / (dj + 0.0005f);
+        bind.idx[out_n] = best_idx[j];
+        bind.w[out_n] = w;
+        sum += w;
+        ++out_n;
+    }
+    if (sum > 0.0f) {
+        const float scale = gate / sum;
+        for (unsigned j = 0u; j < out_n; ++j) bind.w[j] *= scale;
+    }
+    return bind;
+}
+
+static bool hand_bind_strong(const RecompCostumeHandBind *b)
+{
+    float total = 0.0f;
+    for (unsigned j = 0u; j < RECOMP_COSTUME_HAND_K; ++j) total += b->w[j];
+    return total >= 0.5f;
+}
+
+/* Reject swap-mesh hand channels (such as DOA1U imports) that merge several
+   discrete hand variants and hide inactive ones collapsed at a single wrist
+   point; switching variants would pull mapped fingertips into the wrist.
+   Three Misra-Gries candidate slots guarantee detecting any coordinate at or
+   above exact one-third frequency (exact * 3 >= count). */
+static bool rest_cloud_collapsed(const float *rest, uint32_t count)
+{
+    if (count < 16u) return false;
+    enum { CANDS = 3u };
+    float cand[CANDS][3] = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+    uint32_t votes[CANDS] = {0u, 0u, 0u};
+    for (uint32_t m = 0u; m < count; ++m) {
+        const float *r = rest + 3u * m;
+        unsigned free_slot = CANDS;
+        bool matched = false;
+        for (unsigned k = 0u; k < CANDS; ++k) {
+            if (votes[k] > 0u && r[0] == cand[k][0] && r[1] == cand[k][1] && r[2] == cand[k][2]) {
+                ++votes[k];
+                matched = true;
+                break;
+            }
+            if (votes[k] == 0u && free_slot == CANDS) free_slot = k;
+        }
+        if (matched) continue;
+        if (free_slot < CANDS) {
+            memcpy(cand[free_slot], r, sizeof cand[free_slot]);
+            votes[free_slot] = 1u;
+        } else {
+            for (unsigned k = 0u; k < CANDS; ++k) --votes[k];
+        }
+    }
+    for (unsigned k = 0u; k < CANDS; ++k) {
+        if (votes[k] == 0u) continue;
+        uint32_t exact = 0u;
+        for (uint32_t m = 0u; m < count; ++m) {
+            const float *r = rest + 3u * m;
+            if (r[0] == cand[k][0] && r[1] == cand[k][1] && r[2] == cand[k][2]) ++exact;
+        }
+        if ((uint64_t)exact * 3u >= (uint64_t)count) return true;
+    }
+    return false;
+}
+
+static bool ensure_hand_map(RecompCostumeHandMap *hm, const RecompCostumeAsset *a,
+    unsigned hand_idx, const RecompCostumeHandMorph *morph)
+{
+    if (!morph || morph->count == 0u || morph->count > UINT16_MAX || !morph->rest || !morph->delta)
+        return false;
+    if (hm->built && hm->asset_serial == a->serial && hm->asset == a &&
+        hm->asset_part_count == a->part_count && hm->source_key == morph->source_key &&
+        hm->source_count == morph->count)
+        return hm->usable;
+
+    free_hand_map(hm);
+    hm->asset_serial = a->serial;
+    hm->asset = a;
+    hm->asset_part_count = a->part_count;
+    hm->source_key = morph->source_key;
+    hm->source_count = morph->count;
+
+    if (rest_cloud_collapsed(morph->rest, morph->count)) {
+        hm->built = true;
+        return false;
+    }
+
+    uint32_t total_verts = 0u;
+    uint32_t ref_part_idx = UINT32_MAX;
+    uint32_t ref_max_verts = 0u;
+    for (uint32_t i = 0u; i < a->part_count; ++i) {
+        const RecompCostumePart *p = &a->parts[i];
+        if (!p->fist || !p->flat || !p->vertex_count || !p->vertices || p->stride < 12u) continue;
+        if ((p->hand_bone == 11u ? 1u : 0u) != hand_idx) continue;
+        if (p->vertex_count > UINT32_MAX - total_verts) {
+            hm->built = true;
+            return false;
+        }
+        total_verts += p->vertex_count;
+        if (p->vertex_count > ref_max_verts) {
+            ref_max_verts = p->vertex_count;
+            ref_part_idx = i;
+        }
+    }
+    if (total_verts == 0u || ref_part_idx == UINT32_MAX) {
+        hm->built = true;
+        return false;
+    }
+
+    hm->part_offsets = malloc((size_t)a->part_count * sizeof *hm->part_offsets);
+    hm->binds = calloc(total_verts, sizeof *hm->binds);
+    if (!hm->part_offsets || !hm->binds) {
+        free_hand_map(hm);
+        return false;
+    }
+    uint32_t cursor = 0u;
+    for (uint32_t i = 0u; i < a->part_count; ++i) {
+        const RecompCostumePart *p = &a->parts[i];
+        if (p->fist && p->flat && p->vertex_count && p->vertices && p->stride >= 12u &&
+            (p->hand_bone == 11u ? 1u : 0u) == hand_idx) {
+            hm->part_offsets[i] = cursor;
+            cursor += p->vertex_count;
+        } else {
+            hm->part_offsets[i] = UINT32_MAX;
+        }
+    }
+
+    /* Fit the largest hand part first so sibling material slices sharing the
+       same vertex prefix reuse its correspondence in O(1). */
+    uint32_t morphed_total = 0u, matched_total = 0u;
+    const RecompCostumePart *ref_part = &a->parts[ref_part_idx];
+    const uint32_t ref_off = hm->part_offsets[ref_part_idx];
+    for (uint32_t v = 0u; v < ref_part->vertex_count; ++v) {
+        if (!hand_vertex_morphed(ref_part, v)) continue;
+        ++morphed_total;
+        float pos[3];
+        memcpy(pos, ref_part->vertices + (size_t)v * ref_part->stride, sizeof pos);
+        hm->binds[ref_off + v] = fit_hand_vertex(pos, morph->rest, morph->count);
+        if (hand_bind_strong(&hm->binds[ref_off + v])) ++matched_total;
+    }
+    for (uint32_t i = 0u; i < a->part_count; ++i) {
+        if (i == ref_part_idx || hm->part_offsets[i] == UINT32_MAX) continue;
+        const RecompCostumePart *p = &a->parts[i];
+        const uint32_t off = hm->part_offsets[i];
+        for (uint32_t v = 0u; v < p->vertex_count; ++v) {
+            if (!hand_vertex_morphed(p, v)) continue;
+            const uint8_t *src = p->vertices + (size_t)v * p->stride;
+            if (v < ref_part->vertex_count &&
+                hand_vertex_morphed(ref_part, v) &&
+                memcmp(src, ref_part->vertices + (size_t)v * ref_part->stride, 12u) == 0) {
+                hm->binds[off + v] = hm->binds[ref_off + v];
+                continue;
+            }
+            ++morphed_total;
+            float pos[3];
+            memcpy(pos, src, sizeof pos);
+            hm->binds[off + v] = fit_hand_vertex(pos, morph->rest, morph->count);
+            if (hand_bind_strong(&hm->binds[off + v])) ++matched_total;
+        }
+    }
+    hm->built = true;
+    /* Require at least 75% of morphed vertices to have strong (>= 0.5) transfer
+       weight so poorly aligned imported hand meshes fall back to fist/flat. */
+    hm->usable = morphed_total > 0u &&
+        (uint64_t)matched_total * 4u >= (uint64_t)morphed_total * 3u;
+    return hm->usable;
+}
+
+/* Heels reach further below the ankle than a bare foot. Shortens the thighs and
+   shins to lift the ankles by that, so her soles stay on the floor and her hips
+   and every joint's bend as they were. */
+static void stand_on_heels(float b[RECOMP_COSTUME_DOAX_BONES][16])
+{
+    static const float HEEL = 0.042f;
+    static const unsigned legs[2][4] = {{6, 7, 3, 18}, {12, 13, 9, 22}};
+    for (unsigned s = 0; s < 2u; ++s) {
+        float *thigh = b[legs[s][0]], *shin = b[legs[s][1]], *foot = b[legs[s][2]], *toes = b[legs[s][3]];
+        float from[3], to[3], knee[3], from_length = 0.0f, to_length = 0.0f, turn[16];
+        for (unsigned c = 0; c < 3u; ++c) {
+            from[c] = foot[12 + c] - thigh[12 + c];
+            to[c] = from[c] + HEEL * foot[4 + c];
+            knee[c] = shin[12 + c] - thigh[12 + c];
+            from_length += from[c] * from[c];
+            to_length += to[c] * to[c];
+        }
+        from_length = sqrtf(from_length);
+        to_length = sqrtf(to_length);
+        if (!(from_length > 0.1f) || !(to_length > 0.1f)) continue;
+        for (unsigned c = 0; c < 3u; ++c) {
+            from[c] /= from_length;
+            to[c] /= to_length;
+        }
+        swing(from, to, turn);
+        const float scale = to_length / from_length;
+        const float hip[3] = {thigh[12], thigh[13], thigh[14]};
+        recomp_costume_mat_mul(thigh, turn, thigh);
+        recomp_costume_mat_mul(shin, turn, shin);
+        for (unsigned c = 0; c < 3u; ++c) {
+            thigh[4 + c] *= scale;
+            shin[4 + c] *= scale;
+            thigh[12 + c] = hip[c];
+            shin[12 + c] = hip[c] + scale * (knee[0] * turn[c] + knee[1] * turn[4 + c] + knee[2] * turn[8 + c]);
+            foot[12 + c] += HEEL * foot[4 + c];
+            toes[12 + c] += HEEL * foot[4 + c];
+        }
+    }
 }
 
 void recomp_costume_pose_reset(RecompCostumeFighterPose *pose)
@@ -1105,6 +1716,7 @@ void recomp_costume_pose_reset(RecompCostumeFighterPose *pose)
     free(pose->soft_state);
     pose->soft_state = NULL;
     pose->history_count = 0u;
+    for (unsigned h = 0u; h < 2u; ++h) free_hand_map(&pose->hand_map[h]);
 }
 
 void recomp_costume_pose_free(RecompCostumeFighterPose *pose)
@@ -1113,6 +1725,7 @@ void recomp_costume_pose_free(RecompCostumeFighterPose *pose)
     free(pose->skirt);
     free(pose->chain);
     free(pose->normal_scratch);
+    free_cloth(pose);
     pose->skirt = NULL;
     pose->chain = NULL;
     pose->normal_scratch = NULL;
@@ -1125,17 +1738,31 @@ void recomp_costume_pose_free(RecompCostumeFighterPose *pose)
 void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAsset *a,
     const float game_bones[RECOMP_COSTUME_DOAX_BONES][16], uint32_t present,
     bool keep_head, bool keep_native_hands,
-    const float hand_fist[2], const float hand_flat[2])
+    const float hand_fist[2], const float hand_flat[2],
+    const RecompCostumeHandMorph hand_morph[2])
 {
     float bank[RECOMP_COSTUME_DOAX_BONES][16];
     doax_bank(a, game_bones, bank);
     if (keep_head) attach_head(a, game_bones, bank);
+    if (pose->heels) stand_on_heels(bank);
+    float moved = 0.0f;
+    for (unsigned c = 0; c < 3u; ++c) moved += (bank[2][12 + c] - pose->bank[2][12 + c]) * (bank[2][12 + c] - pose->bank[2][12 + c]);
+    const bool cut = moved > 0.25f * 0.25f || pose->settled != a || pose->settled_serial != a->serial;
+    pose->settled = a;
+    pose->settled_serial = a->serial;
+    memcpy(pose->bank, bank, sizeof pose->bank);
     recomp_costume_hand_shift(game_bones[5], bank[5], pose->hand_shift[0]);
     recomp_costume_hand_shift(game_bones[11], bank[11], pose->hand_shift[1]);
     if (!a->chest_matched) match_chest_softness(a);
+    if (!a->body_bound && (a->skirt_count || a->cloth)) bind_body(a);
     step_soft(pose, a, bank, present);
 
     const bool skip_doax_hands = keep_head && keep_native_hands;
+    bool use_hand_morph[2] = {false, false};
+    if (!skip_doax_hands && hand_morph) {
+        for (unsigned h = 0u; h < 2u; ++h)
+            use_hand_morph[h] = ensure_hand_map(&pose->hand_map[h], a, h, &hand_morph[h]);
+    }
     const bool follow_on = keep_head && neck_follow_enabled();
     NeckCarriage carriage;
     const NeckCarriage *carriage_ptr = (follow_on && neck_carriage(a, bank, &carriage)) ? &carriage : NULL;
@@ -1144,16 +1771,41 @@ void recomp_costume_pose_fighter(RecompCostumeFighterPose *pose, RecompCostumeAs
         if (!p->vertex_count || !p->index_count) continue;
         if (keep_head && recomp_costume_part_is_head(p)) continue;
         if (skip_doax_hands && p->fist) continue;
+        if (pose->heels && recomp_costume_part_is_foot(p)) continue;
         if (p->joint) bend_joint(p, bank);
         if (p->leg_count) place_leg(a, p, bank);
         float hw[2] = {0.0f, 0.0f};
-        if (p->fist && hand_fist && hand_flat) {
+        const RecompCostumeHandBind *hand_bind = NULL;
+        const float *hand_delta = NULL;
+        if (p->fist) {
             const unsigned h = p->hand_bone == 11u ? 1u : 0u;
-            hw[0] = hand_fist[h];
-            hw[1] = hand_flat[h];
+            if (use_hand_morph[h] && i < pose->hand_map[h].asset_part_count &&
+                pose->hand_map[h].part_offsets[i] != UINT32_MAX) {
+                hand_bind = pose->hand_map[h].binds + pose->hand_map[h].part_offsets[i];
+                hand_delta = hand_morph[h].delta;
+            } else if (hand_fist && hand_flat) {
+                hw[0] = hand_fist[h];
+                hw[1] = hand_flat[h];
+            }
         }
-        skin_part(a, p, bank, p->soft && pose->soft_state ? pose->soft_state + i * 6u : NULL, carriage_ptr, hw);
+        skin_part(a, p, bank, p->soft && pose->soft_state ? pose->soft_state + i * 6u : NULL,
+            carriage_ptr, hw, hand_bind, hand_delta);
     }
     if (carriage_ptr != NULL) wrap_cloth(a);
-    move_skirts(pose, a, bank);
+    if (!a->skirt_count && !a->chain_count && !a->cloth) return;
+    const float floor_y = body_floor(a, skip_doax_hands, pose->heels);
+    if (cut) settle_physics(pose, a, bank, floor_y);
+    move_skirts(pose, a, bank, floor_y);
+    move_cloth(pose, a, bank, floor_y);
+    clear_body(a);
+    skirt_normals(pose, a);
+}
+
+void recomp_costume_pose_accessory(RecompCostumeAsset *a, const float bank[RECOMP_COSTUME_DOAX_BONES][16])
+{
+    static const float open_hand[2] = {0.0f, 0.0f};
+    for (uint32_t i = 0; i < a->part_count; ++i) {
+        if (a->parts[i].joint) bend_joint(&a->parts[i], bank);
+        skin_part(a, &a->parts[i], bank, NULL, NULL, open_hand, NULL, NULL);
+    }
 }

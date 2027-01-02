@@ -32,8 +32,8 @@ with MSAA up to SDL_GPU's 8x. The Linux SDL launcher draws a 960x540 canvas
 with crisp TrueType text from system sans-serif fonts rasterized through
 `tools/stb_truetype.h` (falling back to SDL's built-in 8x8 font when none is
 installed) and the 16:9 crop of `tools/launcher-background.png`. It mirrors
-the Windows launcher's pages, including building from Disc 2, VRR, DOA4 voice
-import, Key Bindings and the Jukebox's Import Disc and Music Folder.
+the Windows launcher's pages, including building from Disc 2, unified disc
+imports on Game, VRR, Key Bindings and the Jukebox's Music Folder.
 
 The macOS and Linux ports take the host layer of committed DOA3 at `48d05e9`
 (its PR #7), which came from DOAXBV's macOS and Linux ports: `win32_compat`,
@@ -75,7 +75,9 @@ palette, with host-side drawing only and no guest RAM writes. DOA2U keeps its
 own animated head and, where the first stock costume is bare-handed, its live
 hands (re-seated onto the DOAXBV wrist); the other girls use the suit's
 morph-driven hands. It also keeps its Free Camera suit browsing (`LB` + D-pad).
-No DOA3 guest addresses are reused for the overlay.
+No DOA3 guest addresses are reused for the overlay. The accessory recipes
+(`recipes/doaxbv-accessories.pack.gz`) are this project's own, written by
+`tools/doaxbv_accessories.py`.
 
 The frame-buffer correction follows committed DOA3 fixes `bb479cf` and
 `c10423f`: constant-alpha blend decoding and the shared host-frame flag with

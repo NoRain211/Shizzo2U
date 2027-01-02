@@ -226,17 +226,16 @@ static void decode_video(RecompSfdMovie *movie, Frame *slot)
         movie->sofdec_colors = recomp_sfd_sofdec_colors(movie->records, movie->records_size);
         if (movie->sofdec_colors) recomp_movie_color_sofdec_table(movie->colors);
     }
+    const RecompMoviePlane planes[3] = {
+        {frame->y.data, (size_t)frame->y.width * frame->y.height, frame->y.width},
+        {frame->cb.data, (size_t)frame->cb.width * frame->cb.height, frame->cb.width},
+        {frame->cr.data, (size_t)frame->cr.width * frame->cr.height, frame->cr.width}};
+    const size_t pitch = (size_t)frame->width * 4u;
     if (movie->sofdec_colors) {
-        const RecompMoviePlane planes[3] = {
-            {frame->y.data, (size_t)frame->y.width * frame->y.height, frame->y.width},
-            {frame->cb.data, (size_t)frame->cb.width * frame->cb.height, frame->cb.width},
-            {frame->cr.data, (size_t)frame->cr.width * frame->cr.height, frame->cr.width}};
         recomp_movie_color_convert(planes, frame->width, frame->height, movie->colors,
-            RECOMP_MOVIE_COLOR_TABLE_ENTRIES, slot->pixels, (size_t)frame->width * frame->height * 4u,
-            (size_t)frame->width * 4u);
+            RECOMP_MOVIE_COLOR_TABLE_ENTRIES, slot->pixels, pitch * frame->height, pitch);
     } else {
-        plm_frame_to_bgra(frame, slot->pixels, (int)frame->width * 4);
-        for (size_t i = 3u; i < (size_t)frame->width * frame->height * 4u; i += 4u) slot->pixels[i] = 0xffu;
+        recomp_movie_color_bt601(planes, frame->width, frame->height, slot->pixels, pitch * frame->height, pitch);
     }
     lock(&movie->guard);
     if (movie->decoded == 0u) {

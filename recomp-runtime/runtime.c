@@ -29,6 +29,7 @@ uint8_t *recomp_fast_ram;
 
 static void report_dispatch_stack(void);
 static uint8_t *find_direct_ram(uint32_t guest_address, size_t width);
+static uint8_t *find_memory_region(uint32_t guest_address, size_t width);
 static void watch_init(void);
 static void update_fast_ram(void);
 
@@ -138,6 +139,21 @@ static void fail_memory_access(uint32_t guest_address, size_t width)
     }
 #endif
     recomp_stop(2, "memory:0x%08" PRIx32, guest_address);
+}
+
+void recomp_stop_at_window_fault(uintptr_t host_address)
+{
+    static bool reported;
+    const uint64_t offset = (uint64_t)host_address - XBOX_RAM_HOST_BASE;
+
+    if (reported || offset >= XBOX_RAM_HOST_WINDOW || find_memory_region((uint32_t)offset, 1u) != NULL) {
+        return;
+    }
+    reported = true;
+    fprintf(stderr, "recomp runtime: generated code faulted in the guest RAM window;"
+        " it keeps 28 address bits, so 0x%08" PRIx32 " may be 0x8, 0xf or another alias\n",
+        (uint32_t)offset);
+    fail_memory_access((uint32_t)offset, 1u);
 }
 
 /* RECOMP_WATCHDOG_MS: for a run that goes quiet, sample the guest from a host
@@ -335,8 +351,8 @@ static uint8_t *find_memory_region(uint32_t guest_address, size_t width)
     return NULL;
 }
 
-/* Round 37 write-watch. Every guest memory access in generated code funnels
-   through recomp_memory(), so polling one watched word here catches its next
+/* Round 37 write-watch. In a -DRECOMP_CHECKED_MEMORY=ON build every guest
+   memory access in generated code funnels through recomp_memory(), so polling one watched word here catches its next
    writer without a hardware breakpoint or a host debugger. The report names
    the writer through the dispatch stack, which carries __FILE__/__LINE__
    because the lifted guest stack does not carry a usable return address.
@@ -380,6 +396,10 @@ static void watch_init(void)
         "recomp watch: watching 0x%08" PRIx32 " limit=%" PRIu32 "\n",
         watch.address,
         watch.hit_limit);
+#ifndef RECOMP_CHECKED_MEMORY
+    fprintf(stderr, "recomp watch: only host writes are seen; configure with"
+        " -DRECOMP_CHECKED_MEMORY=ON to watch generated code\n");
+#endif
 }
 
 static void report_watch_writer(uint32_t previous, uint32_t current)
@@ -955,6 +975,12 @@ void recomp_fpu_context_restore(const RecompFpuContext *context)
     recomp_runtime.fpu_compare = context->fpu_compare;
 }
 
+bool recomp_fpu_stack_equal(const double left[8], const double right[8], uint32_t top)
+{
+    top &= 7u;
+    return top == 0u || memcmp(left + top, right + top, (8u - top) * sizeof *left) == 0;
+}
+
 typedef struct RuntimeState {
     RecompRegisters registers;
     RecompXmm xmm[8];
@@ -1014,8 +1040,8 @@ bool recomp_runtime_state_equal(const void *left, const void *right, size_t size
     return memcmp(&a->registers, &b->registers, sizeof a->registers) == 0 &&
         memcmp(a->xmm, b->xmm, sizeof a->xmm) == 0 &&
         memcmp(a->mmx, b->mmx, sizeof a->mmx) == 0 &&
-        memcmp(a->fpu_stack, b->fpu_stack, sizeof a->fpu_stack) == 0 &&
         a->fpu_top == b->fpu_top &&
+        recomp_fpu_stack_equal(a->fpu_stack, b->fpu_stack, a->fpu_top) &&
         a->fpu_control_word == b->fpu_control_word &&
         a->fpu_compare == b->fpu_compare &&
         a->fpu_status_cc == b->fpu_status_cc &&

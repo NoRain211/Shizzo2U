@@ -33,6 +33,23 @@
 #define XBOX_STAGE_SCRATCH_BASE 0x08000000u
 #define XBOX_STAGE_SCRATCH_SIZE 0x00600000u
 
+/* The runners keep guest RAM at one host address, so generated code reaches it
+   with a constant and a 28-bit mask instead of a loaded base and range checks
+   (recomp_memory_ram in runtime.h). The mask folds the cached and physical
+   aliases onto RAM and puts stage scratch right after it. The rest of the
+   window is reserved and never mapped, with a guard for an access that starts
+   at its last byte, so a device address faults instead of touching host memory.
+   The address lies between the stacks and heaps that hosts place low
+   (Windows: anywhere under 1 TiB; Apple Silicon: the shared cache at 6 GiB)
+   and the images and mappings they place high. */
+#if defined(__linux__) && defined(__aarch64__)
+#define XBOX_RAM_HOST_BASE 0x2000000000ull /* kernels with 39-bit addresses end at 512 GiB */
+#else
+#define XBOX_RAM_HOST_BASE 0x200000000000ull
+#endif
+#define XBOX_RAM_HOST_GUARD 0x10000u
+#define XBOX_RAM_HOST_WINDOW (0x10000000u + XBOX_RAM_HOST_GUARD)
+
 static inline bool xbox_stage_scratch(uint32_t address)
 {
     return address - XBOX_STAGE_SCRATCH_BASE < XBOX_STAGE_SCRATCH_SIZE;

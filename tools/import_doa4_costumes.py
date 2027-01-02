@@ -6,7 +6,8 @@ Reads XPR2 (.tpr) and CAT files straight from a Dead or Alive 4 Xbox 360 ISO,
 extracted disc folder (chrone.afs, chrtwo.afs, chrthree.afs), or a local folder
 of .tpr/.cat pairs, adapts each fighter's skeleton and eye-bone pivot to DOA2U's
 stock templates in private/play-disc/DOA2/datahdd2.afs, and writes mod
-additions into mods/<costume>/costumes/<fighter>/{slot,sGG_C}.{xpr,cat,mcl}.
+additions into mods/<costume>/costumes/<fighter>/{slot,sGG_C}.{xpr,cat,mcl}. Kasumi's and Lei Fang's
+other hairstyles go beside them (h1..h3); the game loads those that fit after every costume.
 
 Requires a built DOA2U disc in --disc (private/play-disc) and numpy
 (`pip install numpy`; plus optional `Pillow>=11.2.1` if any costume exceeds
@@ -17,6 +18,7 @@ Requires a built DOA2U disc in --disc (private/play-disc) and numpy
 """
 import argparse
 import json
+from itertools import takewhile
 import os
 from pathlib import Path
 import re
@@ -30,10 +32,12 @@ import costume_doa4_x360 as x360
 from costume_format import (
     ALL_FIGHTERS,
     AfsReader,
+    DOA4_MANIFEST,
     FIGHTERS,
     MAX_EXTRA_SLOTS,
     active_costume_keys_in,
     allocate_primary_slot,
+    doa4_listed_stems,
     extra_pair_counts_in,
     find_mod_primary_slots,
     find_mod_stock_slots,
@@ -52,7 +56,7 @@ DOA4_ARCHIVES = ("chrone.afs", "chrtwo.afs", "chrthree.afs")
 COSTUME_STEM = re.compile(r"^[a-z]{3}[0-9]{2}$")
 HEAD_STEM = re.compile(r"^[a-z]{3}aa$")
 RECEIPT_NAME = ".doa4-costumes.json"
-RECEIPT_LAYOUT = 5
+RECEIPT_LAYOUT = 7
 MAX_STOCK_EXTRAS = 8  # Matches extra_costumes.c's per-stock-group limit.
 
 # DOA4 pairs five Helena head CATs (helAA..helAE) with one shared helAA.tpr in
@@ -67,6 +71,15 @@ HELENA_HEAD_CAT = {
     "hel05": "helae",
 }
 EXTRA_HEAD_CATS = frozenset(HELENA_HEAD_CAT.values()) - {"helaa"}
+
+# DOA4's other hairstyles, as h1..h3 of each costume. The game confirms them with
+# X, Y and White (0x1235e0); this order gives each button DOA2U's style for it.
+# Lei Fang's leiCA has glasses on, and leiDA..leiGA repeat her two styles with the
+# beret lei02 and lei05 already wear.
+HAIR_HEADS = {
+    "kas": ("kasca", "kasda", "kasba"),  # high ponytail, low ponytail, braid; kasaa is hair down
+    "lei": ("leiba",),  # braids; leiaa is hair down
+}
 
 # DOA4 same-mesh recolors grouped onto one Cos. row (cycled via Left/Right).
 VARIANT_OF = {
@@ -279,6 +292,34 @@ def _body_needs_head(body_cat):
         return True
 
 
+def _is_head(stem):
+    return HEAD_STEM.fullmatch(stem) is not None or stem in HAIR_HEADS.get(stem[:3], ())
+
+
+def _needed_heads(bodies):
+    """The separate heads these costume bodies can wear."""
+    prefixes = {stem[:3] for stem, (_tpr, cat) in bodies.items() if _body_needs_head(cat)}
+    return {head for p in prefixes for head in (f"{p}aa", *HAIR_HEADS.get(p, ()))}
+
+
+def plan_doa4_hair(planned, bodies, heads, other_keys, ours):
+    """[(costume, style 1..3, head)]: DOA4's other hairstyles for the planned costumes.
+
+    other_keys: (character ID, stem) of any file this import does not own; a costume keeps the styles a player gave it.
+    ours: costume -> what it has installed, which stays: another mod may replace only one file of it.
+    """
+    hair = []
+    for name, host, rel_stem in planned:
+        if _body_needs_head(bodies[name][1]):
+            char_id = ALL_FIGHTERS[host][0]
+            # The game stops at the first style that is missing.
+            hair += [(name, style, head) for style, head in takewhile(
+                lambda s: s[1] in heads and (f"{rel_stem.as_posix()}h{s[0]}" in ours.get(name, ())
+                                             or (char_id, f"{rel_stem.name}h{s[0]}") not in other_keys),
+                enumerate(HAIR_HEADS.get(name[:3], ()), 1))]
+    return hair
+
+
 def _is_loose_folder(path):
     """True for a plain folder of .tpr/.cat files (e.g. manually extracted costumes)."""
     path = Path(path)
@@ -304,14 +345,13 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
             if COSTUME_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
                 if wanted is None or stem in wanted:
                     bodies[stem] = (tpr.read_bytes(), cat.read_bytes())
-            elif HEAD_STEM.fullmatch(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
+            elif _is_head(stem) and host_of_doa4(stem, include_christie=include_christie) is not None:
                 head_paths[stem] = (tpr, cat)
         for cat in sorted(path.glob("*.cat"), key=lambda p: p.stem.lower()):
             stem = cat.stem.lower()
             if stem in EXTRA_HEAD_CATS:
                 head_cat_paths[stem] = cat
-        needed_heads = {f"{stem[:3]}aa" for stem, (_t, cat_bytes) in bodies.items() if _body_needs_head(cat_bytes)}
-        for stem in sorted(needed_heads):
+        for stem in sorted(_needed_heads(bodies)):
             pair = head_paths.get(stem)
             if pair is None:
                 continue
@@ -344,7 +384,7 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
                     if COSTUME_STEM.fullmatch(stem):
                         if wanted is None or stem in wanted:
                             bodies[stem] = (afs.read(tpr_i), afs.read(cat_i))
-                    elif HEAD_STEM.fullmatch(stem):
+                    elif _is_head(stem):
                         head_entries[stem] = (arc, tpr_i, cat_i)
                 for idx, raw_name in enumerate(afs.names):
                     if not raw_name:
@@ -352,9 +392,8 @@ def collect_doa4_sources(source_path, *, include_christie=False, only=None):
                     low = raw_name.lower()
                     if low.endswith(".cat") and low[:-4] in EXTRA_HEAD_CATS:
                         head_cat_entries[low[:-4]] = (arc, idx)
-        needed_heads = {f"{stem[:3]}aa" for stem, (_t, cat_bytes) in bodies.items() if _body_needs_head(cat_bytes)}
         by_arc = {}
-        for stem in sorted(needed_heads):
+        for stem in sorted(_needed_heads(bodies)):
             entry = head_entries.get(stem)
             if entry is not None:
                 by_arc.setdefault(entry[0], []).append((stem, entry[1], entry[2]))
@@ -390,33 +429,60 @@ def _primary_installed(out_dir, parent_name, parent_rel_stem):
 
 
 # Prefixed with "._" so mod_loader.c skips it (never hashed into online digests).
-MANIFEST_REL = Path("costumes", "._doa4_manifest.json")
+MANIFEST_REL = Path("costumes", DOA4_MANIFEST)
 
 
 def _manifest_bytes(stems_map):
     return (json.dumps({"stems": dict(sorted(stems_map.items()))}, indent=2) + "\n").encode("utf-8")
 
 
-def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl):
-    """Stage and swap one DOA4 costume mod's files into `out_dir/name`."""
+def _imported_stems(mod_dir):
+    """What an earlier import wrote in a costume's mod folder, as costumes/<fighter>/<stem>."""
+    costumes = mod_dir / "costumes"
+    if not costumes.is_dir():  # on Linux the game also finds one renamed to Costumes
+        costumes = next((d for d in mod_dir.glob("*") if d.name.lower() == "costumes"), costumes)
+    listed = doa4_listed_stems(costumes)
+    if listed is not None:
+        return listed
+    # No release imported without a manifest; builds before the first one did, as rNN.
+    return {f"costumes/{p.parent.name}/{p.stem}".lower() for p in costumes.glob("*/*")
+            if re.fullmatch(r"r[0-9]{2}", p.stem.lower())}
+
+
+def _costume_files(mod_dir):
+    """(files an earlier import wrote, the player's own) in a costume's mod folder, relative to it."""
+    files = [p.relative_to(mod_dir) for p in sorted((mod_dir / "costumes").rglob("*"))
+             if p.is_file() and p.suffix.lower() in (".xpr", ".cat", ".mcl")]
+    imported = _imported_stems(mod_dir)
+    ours = [rel for rel in files if rel.with_suffix("").as_posix().lower() in imported]
+    return ours, [rel for rel in files if rel not in ours]
+
+
+def _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl, hair=()):
+    """Stage and swap one DOA4 costume mod's files into `out_dir/name`; hair is its (xpr, cat, mcl) h1, h2, ...
+
+    Returns how many of those it installed: they stop at a player's own.
+    """
     mod_dir = safe_mod_dir(out_dir, name)
-    new_files = {
-        rel_stem.with_suffix(".xpr"): xpr,
-        rel_stem.with_suffix(".cat"): cat,
-        MANIFEST_REL: _manifest_bytes({name.lower(): rel_stem.as_posix()}),
-    }
-    if mcl:
-        new_files[rel_stem.with_suffix(".mcl")] = mcl
+    installed, own = _costume_files(mod_dir)
+    own_stems = {rel.with_suffix("").as_posix().lower() for rel in own}
+    new_files, stems = {}, {}
+    for style, files in enumerate(((xpr, cat, mcl), *hair)):
+        suffix = f"h{style}" if style else ""
+        stem = rel_stem.with_name(rel_stem.name + suffix)
+        if stem.as_posix().lower() in own_stems:
+            if style:
+                break
+            raise FileExistsError(f"{mod_dir / stem} is not from this import; move it to a mod folder of its own")
+        stems[name.lower() + suffix] = stem.as_posix()
+        for ext, data in zip((".xpr", ".cat", ".mcl"), files):
+            if data or ext != ".mcl":
+                new_files[stem.with_suffix(ext)] = data
+    new_files[MANIFEST_REL] = _manifest_bytes(stems)
     new_rel_set = {p.as_posix().lower() for p in new_files}
-    remove = []
-    costumes_dir = mod_dir / "costumes"
-    if costumes_dir.is_dir():
-        for existing in sorted(costumes_dir.rglob("*")):
-            if existing.is_file() and existing.suffix.lower() in (".xpr", ".cat", ".mcl"):
-                rel = existing.relative_to(mod_dir)
-                if rel.as_posix().lower() not in new_rel_set:
-                    remove.append(rel)
+    remove = [rel for rel in installed if rel.as_posix().lower() not in new_rel_set]
     publish_mod_files(out_dir, name, new_files, remove_paths=remove)
+    return len(stems) - 1
 
 
 def _convert_worker(task):
@@ -469,18 +535,12 @@ def _christie_skeleton_path(disc_dir, christie_dir=None):
 
 def _remove_stale_costumes(out_dir, name):
     mod_dir = safe_mod_dir(out_dir, name)
-    costumes_dir = mod_dir / "costumes"
-    if not costumes_dir.is_dir():
-        return
-    stale = [
-        p.relative_to(mod_dir)
-        for p in sorted(costumes_dir.rglob("*"))
-        if p.is_file() and p.suffix.lower() in (".xpr", ".cat", ".mcl")
-    ]
-    if (mod_dir / MANIFEST_REL).is_file():
+    stale, own = _costume_files(mod_dir)
+    keep = {MANIFEST_REL: _manifest_bytes({})} if own else {}  # still says that none of theirs is an import's
+    if not own and (mod_dir / MANIFEST_REL).is_file():
         stale.append(MANIFEST_REL)
-    if stale:
-        publish_mod_files(out_dir, name, {}, remove_paths=stale)
+    if stale or own and doa4_listed_stems(mod_dir / "costumes"):
+        publish_mod_files(out_dir, name, keep, remove_paths=stale)
 
 
 def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_dir=None):
@@ -524,17 +584,26 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
     # capacity so unselected costumes never fail a filtered run on a full fighter.
     if only:
         selected = {n for n in all_names if n in wanted}
-        ignore_mods = selected
     else:
         selected = all_names
-        ignore_mods = all_names
 
-    existing_next = next_slots_in(out_dir, ignore_mods=ignore_mods)
-    existing_occ = occupied_slots_in(out_dir, ignore_mods=ignore_mods)
-    existing_pairs = extra_pair_counts_in(out_dir, ignore_mods=ignore_mods)
-    existing_keys = active_costume_keys_in(out_dir, ignore_mods=ignore_mods)
-    installed_primaries = {k: v for k, v in all_primary.items() if k not in ignore_mods}
-    preserve_primaries = {k: v for k, v in all_primary.items() if k in ignore_mods}
+    # What this import replaces; a player's own files in those folders count as anyone's.
+    ours = {name: _imported_stems(out_dir / name) for name in selected}
+    existing_next = next_slots_in(out_dir, ignore_rel_by_mod=ours)
+    existing_occ = occupied_slots_in(out_dir, ignore_rel_by_mod=ours)
+    # Its hairstyles count only where another mod replaces one file: the game then loads them with the costumes.
+    existing_pairs = extra_pair_counts_in(out_dir, ignore_rel_by_mod={
+        name: {stem for stem in stems if stem[-2:-1] != "h"} for name, stems in ours.items()})
+    # A player's own hairstyle beside a costume is no reason to move the costume off its column.
+    beside = {name: {*stems, *(f"{stem}h{style}" for stem in stems for style in (1, 2, 3))}
+              for name, stems in ours.items()}
+    existing_keys = active_costume_keys_in(out_dir, ignore_rel_by_mod=beside)
+    # Nor is another mod's version of one this import installed.
+    our_hair = {stem for stems in ours.values() for stem in stems if stem[-2:-1] == "h"}
+    existing_keys = {(c, stem) for c, stem in existing_keys if f"costumes/{c:02d}/{stem}" not in our_hair}
+    installed_primaries = {k: v for k, v in all_primary.items() if k not in selected}
+    preserve_primaries = {name: (char_id, slot) for name, (char_id, slot) in all_primary.items()
+                          if f"costumes/{char_id:02d}/{slot:02d}" in ours.get(name, ())}
 
     planned = plan_doa4_layout(
         selected,
@@ -564,6 +633,11 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             effect_packs.update(load_stock_effect_packs(disc_dir, {tmpl_host: templates[tmpl_host]}))
         except Exception:
             effect_errors[tmpl_host] = traceback.format_exc()
+    # Only whole pairs were counted above, so half of one is not kept.
+    pairs = active_costume_keys_in(out_dir, suffixes=(".xpr",)) & active_costume_keys_in(out_dir, suffixes=(".cat",))
+    whole = {f"costumes/{c:02d}/{stem}" for c, stem in pairs}
+    hair = plan_doa4_hair(planned, bodies, heads, active_costume_keys_in(out_dir, ignore_rel_by_mod=ours),
+                          {name: stems & whole for name, stems in ours.items()})
     tasks = []
     by_name = {}
     for name, host, _rel_stem in planned:
@@ -593,6 +667,11 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             head_bow_override,
             shadow_prisms.get(tmpl_host),
         ))
+    base_tasks = {task[0]: task for task in tasks}
+    for name, style, head_stem in hair:
+        if name in base_tasks:
+            task = base_tasks[name]
+            tasks.append((f"{name}h{style}", *task[1:3], heads[head_stem], *task[4:]))
 
     by_name.update((r[0], r[1:]) for r in run_parallel(_convert_worker, tasks, jobs))
 
@@ -621,8 +700,16 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
                     file=sys.stderr,
                 )
                 continue
+        styles = []
+        for style in range(1, 1 + sum(planned_name == name for planned_name, _style, _head in hair)):
+            *files, _notes, error = by_name[f"{name}h{style}"]
+            if error is not None:
+                # The costume still works without it, so this does not fail the import.
+                print(f"{name}h{style}: hairstyle skipped\n{error}", file=sys.stderr)
+                break
+            styles.append(files)
         try:
-            _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl)
+            hairstyles = _publish_mod_dir(out_dir, name, rel_stem, xpr, cat, mcl, styles)
         except OSError as error:
             failed += 1
             failed_names.add(name)
@@ -630,6 +717,8 @@ def import_doa4(source_path, disc_dir, out_dir, *, only=None, jobs=4, christie_d
             continue
         written += 1
         mcl_note = f", {len(mcl)} mcl" if mcl else ""
+        if hairstyles:
+            mcl_note += f", {hairstyles} more hairstyle(s)"
         extra_note = f" [{'; '.join(notes)}]" if notes else ""
         print(f"{name}: {host} -> {rel_stem.as_posix()} ({len(xpr)} xpr, {len(cat)} cat{mcl_note}){extra_note}")
     if not only and failed == 0:
@@ -665,7 +754,7 @@ def main(argv=None):
     parser.add_argument("--out", default=str(ROOT / "mods"), help="mods output directory (default: mods/)")
     parser.add_argument("--christie-dir", help="imported Christie folder (default: <disc>/../christie)")
     parser.add_argument("--only", nargs="+", help="convert only these DOA4 costume stems (e.g. kas06 kor01)")
-    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="parallel worker count")
+    parser.add_argument("--jobs", type=int, default=min(12, os.cpu_count() or 1), help="parallel worker count")
     args = parser.parse_args(argv)
     if Path(args.out).resolve() == (ROOT / "mods").resolve() and refuse_if_running(ROOT):
         return RUNNING_EXIT

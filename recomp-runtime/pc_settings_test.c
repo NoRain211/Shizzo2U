@@ -422,8 +422,19 @@ static void host_reset(unsigned device) { reset_device = device; }
 static const char *confirm_label_value = "Cross";
 static const char *host_confirm_label(void) { return confirm_label_value; }
 
+static const char *mic_names[3] = {"Headset Microphone (Realtek Audio)", "\xe3\x83\x9e\xe3\x82\xa4\xe3\x82\xaf", NULL};
+static const char *host_microphone(unsigned index, void *context) { (void)context; return index < 3u ? mic_names[index] : NULL; }
 static const char *host_button_pad_name(unsigned port) { return pad_names[port]; }
 static uint32_t kb_port;
+static unsigned port_steps, stepped_port, port_steps_keyboard = 2u;
+static bool stepped_forward;
+static unsigned host_step_port(unsigned port, bool forward)
+{
+    ++port_steps;
+    stepped_port = port;
+    stepped_forward = forward;
+    return port_steps_keyboard;
+}
 static uint32_t host_keyboard_port(void) { return kb_port; }
 static unsigned rebind_saves;
 static void host_rebind_closed(void) { ++rebind_saves; }
@@ -478,17 +489,17 @@ static void quick_plate(int x, int y, int width, bool selected)
 }
 static void quick_title(int x, int y, int width, uint32_t text) { (void)x; (void)y; (void)text; ++titles; title_width = (unsigned)width; }
 static int right_x_max;
-static char quick_left[8][40], quick_right[8][40], quick_desc[128]; /* each draw's row labels, values and description */
-static uint32_t right_text[8];
+static char quick_left[16][40], quick_right[16][40], quick_desc[128]; /* each draw's row labels, values and description */
+static uint32_t right_text[16];
 static void quick_text(uint32_t text, int x, int y, bool bright, unsigned align)
 {
     (void)y; (void)bright;
     if (align == 2u) {
-        if (right_texts < 8u) snapshot(quick_right[right_texts], text);
-        right_text[right_texts++ % 8u] = text;
+        if (right_texts < 16u) snapshot(quick_right[right_texts], text);
+        right_text[right_texts++ % 16u] = text;
         if (x > right_x_max) right_x_max = x;
     } else if (align == 0u) {
-        if (left_texts < 8u) snapshot(quick_left[left_texts], text);
+        if (left_texts < 16u) snapshot(quick_left[left_texts], text);
         ++left_texts;
     } else {
         ++centred_texts;
@@ -519,8 +530,10 @@ int main(void)
     const uint8_t choices[RECOMP_PC_SETTING_COUNT] = {2, 5, 1, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1};
     RecompPcSettingsHost host = {host_changed, host_closed, NULL};
     host.pad_name = host_pad_name;
+    host.microphone = host_microphone;
     host.import_extras = host_import_extras;
     host.import_status = host_import_status;
+    host.step_port = host_step_port;
     const RecompButtonConfigHost rebind = {host_bound, host_label, host_listen, host_listening, host_reset, host_rebind_closed, host_button_pad_name, host_keyboard_port, host_confirm_label};
     recomp_runner_assets_reset();
     wr32(PROFILE_POINTER, PROFILE);
@@ -556,7 +569,8 @@ int main(void)
     expect("choice counts", recomp_pc_settings_choices(RECOMP_PC_MSAA) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_SHARPEN) == 4u && recomp_pc_settings_choices(RECOMP_PC_AO) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_LIGHTING) == 2u &&
-        recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_RENDERER) == 3u && recomp_pc_settings_choices(RECOMP_PC_CPU_COSTUMES) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_DISPLAY_MODE) == 3u &&
         recomp_pc_settings_choices(RECOMP_PC_MUSIC_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_EFFECTS_VOLUME) == 101u &&
         recomp_pc_settings_choices(RECOMP_PC_VOICE_VOLUME) == 101u &&
@@ -571,6 +585,11 @@ int main(void)
         recomp_pc_settings_choices(RECOMP_PC_TEXT_CHAT) == 4u &&
         recomp_pc_settings_choices(RECOMP_PC_SPARRING_DUMMY) == 2u &&
         recomp_pc_settings_choices(RECOMP_PC_STAGE_SELECT) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_VERSUS_CPU) == 9u &&
+        recomp_pc_settings_choices(RECOMP_PC_DUMMY_PLAYBACK) == 2u &&
+        recomp_pc_settings_choices(RECOMP_PC_CHAT_VOLUME) == 9u &&
+        recomp_pc_settings_choices(RECOMP_PC_MICROPHONE) == 3u &&
+        recomp_pc_settings_choices(RECOMP_PC_SOCD) == 4u && recomp_pc_settings_choices(RECOMP_PC_STICK_DEADZONE) == 6u &&
         recomp_pc_settings_choices(99u) == 0u);
     expect("live rows", recomp_pc_settings_applies_now(RECOMP_PC_UNLOCKS) &&
         recomp_pc_settings_applies_now(RECOMP_PC_FREE_CAMERA) &&
@@ -585,6 +604,11 @@ int main(void)
         recomp_pc_settings_applies_now(RECOMP_PC_TEXT_CHAT) &&
         recomp_pc_settings_applies_now(RECOMP_PC_SPARRING_DUMMY) &&
         recomp_pc_settings_applies_now(RECOMP_PC_STAGE_SELECT) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_VERSUS_CPU) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_DUMMY_PLAYBACK) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_CHAT_VOLUME) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_MICROPHONE) &&
+        recomp_pc_settings_applies_now(RECOMP_PC_SOCD) && recomp_pc_settings_applies_now(RECOMP_PC_STICK_DEADZONE) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SCREEN) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_SHARPEN) && !recomp_pc_settings_applies_now(RECOMP_PC_AO) &&
         !recomp_pc_settings_applies_now(RECOMP_PC_MSAA));
@@ -725,13 +749,26 @@ int main(void)
     hook(0x00091560u, picks_help, 3u);
     expect("remember picks help", strcmp(help_line(help_text), "Remembers your last fighter and stage selections.") == 0);
     recomp_pc_settings_set_after_online(RECOMP_PC_FREE_CAMERA, false);
-    /* Gameplay holds nine rows: Remember Picks, off, then Stage Select, on Wide Hero, then the disc import. */
+    /* Gameplay holds ten rows: Remember Picks, Stage Select, Versus CPU (Options, Level 1-8), then the disc import. */
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("gameplay rows", label_list_counts[1] == 9u && value_count == 9u &&
+    expect("gameplay rows", label_list_counts[1] == 10u && value_count == 10u &&
+        strcmp(label_str[1], "CPU Costumes") == 0 && strcmp(value_str[1], "Default") == 0 &&
         strcmp(label_str[6], "Remember Picks") == 0 && strcmp(value_str[6], "Off") == 0 &&
         strcmp(label_str[7], "Stage Select") == 0 && strcmp(value_str[7], "Wide Hero") == 0 &&
-        strcmp(label_str[8], "Costumes & Christie") == 0 && strcmp(value_str[8], "Import Disc") == 0);
+        strcmp(label_str[8], "Versus CPU") == 0 && strcmp(value_str[8], "Options") == 0 &&
+        strcmp(label_str[9], "Costumes & Christie") == 0 && strcmp(value_str[9], "Import Disc") == 0);
+    wr16(CURSORS + 2u, 1u);
+    static const char *const cpu_costume_values[3] = {"Random", "No DOA1", "Default"};
+    for (unsigned step = 0u; step < 3u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("cpu costumes steps", changed_setting == RECOMP_PC_CPU_COSTUMES && changed_choice == (step + 1u) % 3u &&
+            recomp_pc_settings_choice(RECOMP_PC_CPU_COSTUMES) == (step + 1u) % 3u &&
+            strcmp(value_str[1], cpu_costume_values[step]) == 0);
+    }
     wr16(CURSORS + 2u, 6u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
@@ -745,6 +782,22 @@ int main(void)
     expect("stage select row", changed_setting == RECOMP_PC_STAGE_SELECT && changed_choice == 1u &&
         recomp_pc_settings_choice(RECOMP_PC_STAGE_SELECT) == 1u);
     wr16(CURSORS + 2u, 8u);
+    const uint32_t vs_cpu_help[3] = {19u, 8u, 0u};
+    hook(0x00091560u, vs_cpu_help, 3u);
+    expect("versus cpu help", strcmp(help_line(help_text),
+        "Offline Versus CPU level; Options uses game difficulty.") == 0);
+    static const char *const vs_cpu_values[9] = {"Level 1", "Level 2", "Level 3", "Level 4",
+        "Level 5", "Level 6", "Level 7", "Level 8", "Options"};
+    for (unsigned step = 0u; step < 9u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("versus cpu steps", changed_setting == RECOMP_PC_VERSUS_CPU && changed_choice == (step + 1u) % 9u &&
+            recomp_pc_settings_choice(RECOMP_PC_VERSUS_CPU) == (step + 1u) % 9u &&
+            strcmp(value_str[8], vs_cpu_values[step]) == 0);
+    }
+    wr16(CURSORS + 2u, 9u);
     changed_setting = 99u;
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
@@ -754,9 +807,9 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
     expect("import row confirms", extras_imports == 1u && changed_setting == 99u);
-    const uint32_t import_help[3] = {19u, 8u, 0u};
+    const uint32_t import_help[3] = {19u, 9u, 0u};
     hook(0x00091560u, import_help, 3u);
-    expect("import row help", strcmp(help_line(help_text), "Add DOA3 or DOA4 costumes and Christie from your own disc image.") == 0);
+    expect("import row help", strcmp(help_line(help_text), "Add DOA3, DOA4 or DOAX2 costumes and Christie from your own disc.") == 0);
     extras_status = "Restart the game to add DOA4 costumes.";
     hook(0x00091560u, import_help, 3u);
     expect("import row status", strcmp(help_line(help_text), extras_status) == 0);
@@ -774,7 +827,7 @@ int main(void)
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
     hook(draw, &context, 1u);
-    expect("audio values", value_count == 7u && ascii(values[0]) == 'S' &&
+    expect("audio values", value_count == 9u && ascii(values[0]) == 'S' &&
         ascii(values[1]) == '8' && rd16(values[1] + 2u) == '0' && ascii(values[2]) == '7' &&
         ascii(values[3]) == '1' && rd16(values[3] + 4u) == '0' && ascii(values[4]) == 'Q' &&
         ascii(values[5]) == 'O' && rd16(values[5] + 2u) == 'f'); /* the Jukebox toast row: Off, as saved */
@@ -810,6 +863,25 @@ int main(void)
             recomp_pc_settings_choice(RECOMP_PC_VOICE_CHAT) == (step + 1u) % 3u &&
             strcmp(value_str[6], voice_chats[step]) == 0);
     }
+    /* Voice Chat Volume steps by 25%; Microphone steps Default, then the host's devices. */
+    wr16(CURSORS + 2u, 7u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(draw, &context, 1u);
+    expect("chat volume row", strcmp(label_str[7], "Voice Chat Volume") == 0 && changed_setting == RECOMP_PC_CHAT_VOLUME &&
+        changed_choice == 1u && strcmp(value_str[7], "25%") == 0);
+    expect("microphone row", strcmp(label_str[8], "Microphone") == 0 && strcmp(value_str[8], "Default") == 0);
+    wr16(CURSORS + 2u, 8u);
+    static const char *const microphones[3] = {"Headset Microphone...", "Mic 2", "Default"};
+    for (unsigned step = 0u; step < 3u; ++step) {
+        step_delta = 1;
+        hook(0x0011cfc0u, none, 2u);
+        step_delta = 0;
+        hook(draw, &context, 1u);
+        expect("microphone steps", changed_setting == RECOMP_PC_MICROPHONE && changed_choice == (step + 1u) % 3u &&
+            strcmp(value_str[8], microphones[step]) == 0);
+    }
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u); /* back to the categories, on Audio */
     back_pressed = 0u;
@@ -827,7 +899,7 @@ int main(void)
     expect("german", ascii(label_lists[0][0]) == 'A' && ascii(label_lists[1][0]) == 'A' && rd16(label_lists[1][1] + 8u) == 0xf6u &&
         ascii(values[0]) == 'R'); /* Anzeige, Anzeigemodus, Aufl\u00f6sung, Rahmenlos */
     language = 1u;
-    /* Controllers: a read-only row for each player's port. */
+    /* Controllers: a row for each player's port. */
     pad_names[1] = "Xbox Wireless Controller";
     pad_names[2] = "";
     nav_delta = -1; /* wraps to Controllers */
@@ -835,12 +907,15 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 6u && value_count == 6u &&
+    expect("controller rows", rd16(CURSORS + 2u) == 5u && label_list_counts[1] == 9u && value_count == 9u &&
         strcmp(label_str[0], "P1") == 0 && strcmp(label_str[3], "P4") == 0 &&
-        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "Rebind") == 0);
+        strcmp(label_str[4], "Keyboard") == 0 && strcmp(label_str[5], "SOCD Cleaning") == 0 &&
+        strcmp(label_str[6], "Stick Deadzone") == 0 && strcmp(label_str[7], "Rebind") == 0 &&
+        strcmp(label_str[8], "Shortcuts") == 0 && strcmp(value_str[8], "") == 0);
     expect("controller names", strcmp(value_str[0], "Keyboard") == 0 && strcmp(value_str[1], "Xbox Wireless Controller") == 0 &&
         strcmp(value_str[2], "Controller") == 0 && strcmp(value_str[3], "None") == 0 &&
-        strcmp(value_str[4], "P1") == 0 && strcmp(value_str[5], "") == 0);
+        strcmp(value_str[4], "P1") == 0 && strcmp(value_str[5], "Neutral") == 0 &&
+        strcmp(value_str[6], "Off") == 0 && strcmp(value_str[7], "") == 0);
     expect("controller text is host-only", rd16(labels[0]) == 0u && rd16(values[1]) == 0u);
     pad_names[0] = "PS5 Controller"; /* plugged in */
     pad_names[1] = NULL;             /* removed */
@@ -848,16 +923,25 @@ int main(void)
     hook(draw, &context, 1u);
     expect("controller rows follow the pads", strcmp(value_str[0], "PS5 Controller") == 0 &&
         strcmp(value_str[1], "None") == 0 && strcmp(value_str[3], "DualSense Wireless...") == 0);
-    /* The rows only show: stepping one changes no setting, and its help is the category's. */
+    /* Stepping one asks the host to move devices, and the Keyboard row follows. */
     changed_setting = 99u;
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u); /* into the rows */
     hook(0x0011cfc0u, none, 2u);
+    expect("p1 steps forward", port_steps == 1u && stepped_port == 0u && stepped_forward &&
+        recomp_pc_settings_choice(RECOMP_PC_KEYBOARD_PORT) == 2u);
+    step_delta = -1;
+    port_steps_keyboard = 0u;
+    hook(0x0011cfc0u, none, 2u);
     step_delta = 0;
+    expect("p1 steps back", port_steps == 2u && !stepped_forward &&
+        recomp_pc_settings_choice(RECOMP_PC_KEYBOARD_PORT) == 0u);
+    hook(0x0011cfc0u, none, 2u);
+    expect("a row at rest moves nothing", port_steps == 2u);
     hook(0x00091560u, free_help, 3u);
-    expect("controller rows do not change", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
-        strcmp(help_line(help_text), "Shows the controller or keyboard assigned to this player port.") == 0);
-    /* Row 4 (Keyboard) steps the keyboard player port live; row 5 (Rebind) opens Button Config and returns to PC Settings. */
+    expect("controller rows change no setting", rd16(CURSORS + 2u) == 0u && changed_setting == 99u &&
+        strcmp(help_line(help_text), "Controller or keyboard on this port; Left/Right swaps it in PC SETTINGS.") == 0);
+    /* Row 4 (Keyboard) steps the keyboard player port live; row 7 (Rebind) opens Button Config and returns to PC Settings. */
     nav_delta = 4;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
@@ -874,6 +958,34 @@ int main(void)
     nav_delta = 1;
     hook(0x0011cfc0u, none, 2u);
     nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("socd steps live", changed_setting == RECOMP_PC_SOCD && changed_choice == 1u);
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    expect("deadzone steps live", changed_setting == RECOMP_PC_STICK_DEADZONE && changed_choice == 1u);
+    hook(draw, &context, 1u);
+    expect("socd and deadzone values", strcmp(value_str[5], "Up Priority") == 0 && strcmp(value_str[6], "10%") == 0);
+    /* Wrapping to the last value of the last setting verifies VALUE_COUNT reaches the end without hitting MSG_CATEGORIES. */
+    step_delta = -1;
+    hook(0x0011cfc0u, none, 2u);
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(draw, &context, 1u);
+    expect("deadzone last value", changed_setting == RECOMP_PC_STICK_DEADZONE && changed_choice == 5u &&
+        strcmp(value_str[6], "30%") == 0);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     confirm_pressed = 0u;
@@ -882,6 +994,39 @@ int main(void)
     expect("pc settings rebind returns to pc settings", rd16(PAGE) == 19u && rd16(DEPTH) == 1u &&
         rebind_saves == 1u && config_leaves == 1u);
     rebind_saves = config_leaves = 0u;
+    /* Options enters again behind Button Config, as the game does with 0x6e09d0 clear. */
+    wr32(0x006e09d0u, 0u);
+    hook(0x0011afd0u, none, 0u);
+    drawn_count = 0u;
+    hook(0x00095a70u, &context, 1u);
+    expect("no top list after rebind", drawn_count == 0u);
+    wr32(0x006e09d0u, 1u);
+    /* Row 6 (Shortcuts) lists the port's hotkeys, which only show; back returns to that row. */
+    nav_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    nav_delta = 0;
+    confirm_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    confirm_pressed = 0u;
+    changed_setting = 99u;
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    label_calls = 0u;
+    hook(draw, &context, 1u);
+    expect("shortcut rows", rd16(CURSORS + 2u) == 0u && label_list_counts[1] == 10u && value_count == 10u &&
+        changed_setting == 99u && strcmp(label_str[0], "Fullscreen") == 0 &&
+        strcmp(value_str[0], "F11 / Alt+Enter") == 0 && strcmp(label_str[1], "Free camera") == 0 &&
+        strcmp(value_str[1], "F1 / ~") == 0 && strcmp(label_str[9], "Soft reset") == 0 &&
+        strcmp(value_str[9], "Start+Back+LT+RT") == 0);
+    hook(0x00091560u, free_help, 3u);
+    expect("shortcut help",
+        strcmp(help_line(help_text), "Keyboard keys and pad buttons that work while you play.") == 0);
+    back_pressed = 1u;
+    hook(0x0011cfc0u, none, 2u);
+    back_pressed = 0u;
+    hook(draw, &context, 1u);
+    expect("shortcut list returns to controllers", rd16(CURSORS + 2u) == 8u && value_count == 9u);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
@@ -891,13 +1036,13 @@ int main(void)
     nav_delta = 0;
     label_calls = 0u;
     hook(draw, &context, 1u);
-    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 8u && ascii(label_lists[1][0]) == 'L' &&
+    expect("hud", rd16(CURSORS + 2u) == 4u && label_list_counts[1] == 9u && ascii(label_lists[1][0]) == 'L' &&
         ascii(label_lists[1][1]) == 'F' && ascii(label_lists[1][2]) == 'N' && ascii(label_lists[1][3]) == 'F' &&
         ascii(label_lists[1][4]) == 'H' && ascii(label_lists[1][5]) == 'I' && ascii(label_lists[1][6]) == 'T' &&
-        ascii(label_lists[1][7]) == 'S' &&
+        ascii(label_lists[1][7]) == 'S' && ascii(label_lists[1][8]) == 'D' &&
         ascii(values[1]) == 'D' && ascii(values[4]) == 'O' && ascii(values[5]) == 'A' && ascii(values[6]) == 'L' &&
-        ascii(values[7]) == 'C' &&
-        layout_walked == 16u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Text Chat Left, Sparring Dummy CPU */
+        ascii(values[7]) == 'C' && ascii(values[8]) == 'O' &&
+        layout_walked == 18u); /* Life Bar, Fight HUD Damage, Netplay Stats, Frame Data, Hold Feedback Off, Input Delay Auto, Text Chat Left, Sparring Dummy CPU, Dummy Playback Once */
     /* Into HUD's rows: Netplay Stats steps from Off to On and the host hears it. */
     confirm_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
@@ -981,7 +1126,7 @@ int main(void)
             recomp_pc_settings_choice(RECOMP_PC_TEXT_CHAT) == (step + 1u) % 4u &&
             strcmp(value_str[6], text_chats[step]) == 0);
     }
-    /* and Sparring Dummy, the last row, from CPU to 2P. */
+    /* and Sparring Dummy from CPU to 2P. */
     wr16(CURSORS + 2u, 7u);
     step_delta = 1;
     hook(0x0011cfc0u, none, 2u);
@@ -994,13 +1139,25 @@ int main(void)
     hook(0x00091560u, dummy_help, 3u);
     expect("sparring dummy help", strcmp(help_line(help_text),
         "2P gives the first free pad control of the dummy immediately.") == 0);
+    /* and Dummy Playback, the last row, from Once to Loop. */
+    wr16(CURSORS + 2u, 8u);
+    step_delta = 1;
+    hook(0x0011cfc0u, none, 2u);
+    step_delta = 0;
+    hook(draw, &context, 1u);
+    expect("dummy playback row", changed_setting == RECOMP_PC_DUMMY_PLAYBACK && changed_choice == 1u &&
+        strcmp(value_str[8], "Loop") == 0 && strcmp(label_str[8], "Dummy Playback") == 0);
+    const uint32_t playback_help[3] = {19u, 8u, 0u};
+    hook(0x00091560u, playback_help, 3u);
+    expect("dummy playback help", strcmp(help_line(help_text),
+        "Plays a recorded dummy once or in a loop. F9 records, F2 plays.") == 0);
     back_pressed = 1u;
     hook(0x0011cfc0u, none, 2u);
     back_pressed = 0u;
     expect("back to the hud categories", rd16(CURSORS + 2u) == 4u);
     expect("leave draw", rd32(0x0067afa0u + 4u * 19u) != draw);
     hook(rd32(0x0067af50u + 4u * 19u), &context, 1u);
-    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 16u * 28u) == 0u); /* HUD's 8 rows and values, then the end */
+    expect("enter resets", rd32(layout + 0xcu) == 0u && rd32(layout + 18u * 28u) == 0u); /* HUD's 9 rows and values, then the end */
 
     /* Back on the categories leaves Options for the main menu and saves. */
     const unsigned pc_left_before = left_options;
@@ -1012,7 +1169,9 @@ int main(void)
     back_pressed = 0u;
     expect("no options list while leaving", left_options == pc_left_before + 1u && original_update == 1u);
     hook(0x0011afd0u, none, 0u);
-    expect("options init clears page 19", options_inits == 1u);
+    drawn_count = 0u;
+    hook(0x00095a70u, &context, 1u);
+    expect("options init clears page 19", options_inits == 2u && drawn_count == 8u);
 
     /* The Controller page (4): Rebind is row 3, before Default. */
     language = 1u;
@@ -1464,10 +1623,10 @@ int main(void)
     back_pressed = 0u;
     expect("no options list while leaving", left_options == leaving);
     hook(0x0011afd0u, none, 0u);
-    expect("options init clears jukebox", options_inits == 3u);
+    expect("options init clears jukebox", options_inits == 4u);
     expect("options init restores settings titles", memcmp(recomp_memory(SMALL, 32u), small_node, 32u) == 0 &&
         memcmp(recomp_memory(LARGE, 32u), large_node, 32u) == 0);
-    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 8u); /* HUD, the category it left on */
+    expect("pc page again", hook(0x0011ac90u, &page19, 1u) == 9u); /* HUD, the category it left on */
     /* A fight's QUICK SETTINGS after the Jukebox puts them back too, and safely
        skips restoring when group 7 is unloaded. */
     recomp_jukebox_request_page();
@@ -1511,10 +1670,10 @@ int main(void)
     recomp_pc_settings_quick_draw();
     expect("down moves", sounds == 1u && last_sound == 0x23u && plates == 6u + 5u);
     quick_press(0x1u);   /* Up: back to the first */
-    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has five in Quick Settings */
+    quick_press(0x1u);   /* and up again wraps to the last, Controllers, which has seven in Quick Settings */
     plates = 0u;
     recomp_pc_settings_quick_draw();
-    expect("up wraps", sounds == 3u && plates == 6u + 5u);
+    expect("up wraps", sounds == 3u && plates == 6u + 7u);
     quick_press(0x2u);   /* the first category again */
     plates = chosen_plates = descriptions = left_texts = centred_texts = 0u;
     right_x_max = 0;
@@ -1556,7 +1715,7 @@ int main(void)
 
     recomp_pc_settings_quick_open();
     quick_press(0x1u), quick_press(0x1u); /* HUD */
-    quick_press(0x8u), quick_press(0x1u); /* last row: Sparring Dummy */
+    quick_press(0x8u), quick_press(0x1u), quick_press(0x1u); /* the row above the last: Sparring Dummy */
     changed_setting = 99u;
     quick_press(0x8u);
     expect("quick dummy switches to 2P before closing", changed_setting == RECOMP_PC_SPARRING_DUMMY &&
@@ -1564,6 +1723,23 @@ int main(void)
     quick_press(0x4u);
     expect("quick dummy switches back to CPU", changed_setting == RECOMP_PC_SPARRING_DUMMY &&
         changed_choice == 0u);
+    recomp_pc_settings_quick_close();
+
+    /* Quick Settings Gameplay omits Costumes & Christie and ends on Versus CPU (row 8). */
+    recomp_pc_settings_quick_open();
+    quick_press(0x2u), quick_press(0x2u), quick_press(0x2u); /* Gameplay */
+    quick_press(0x8u), quick_press(0x1u); /* wrap to last row: Versus CPU */
+    left_texts = right_texts = 0u;
+    recomp_pc_settings_quick_draw();
+    expect("quick gameplay rows", left_texts == 9u && right_texts == 9u &&
+        strcmp(quick_left[8], "Versus CPU") == 0 && strcmp(quick_right[8], "Options") == 0);
+    changed_setting = 99u;
+    quick_press(0x4u); /* Left wraps from Options to Level 8 */
+    expect("quick versus cpu wraps to level 8", changed_setting == RECOMP_PC_VERSUS_CPU &&
+        changed_choice == 8u && recomp_pc_settings_choice(RECOMP_PC_VERSUS_CPU) == 8u);
+    quick_press(0x8u); /* Right returns to Options */
+    expect("quick versus cpu returns to options", changed_setting == RECOMP_PC_VERSUS_CPU &&
+        changed_choice == 0u && recomp_pc_settings_choice(RECOMP_PC_VERSUS_CPU) == 0u);
     recomp_pc_settings_quick_close();
 
     /* Audio's volumes show their numbers, stop at 0 and 100, and go to the
@@ -1574,7 +1750,7 @@ int main(void)
     quick_press(0x2u), quick_press(0x2u), quick_press(0x8u), quick_press(0x2u); /* Audio, then Music */
     right_texts = 0u;
     recomp_pc_settings_quick_draw();
-    expect("quick volume text", right_texts == 7u && ascii(right_text[1]) == '8' &&
+    expect("quick volume text", right_texts == 9u && ascii(right_text[1]) == '8' &&
         rd16(right_text[1] + 2u) == '1' && ascii(right_text[3]) == '1' && rd16(right_text[3] + 4u) == '0');
     volume_set[0] = 999u;
     quick_press(0x8u);
@@ -1600,6 +1776,8 @@ int main(void)
     /* Controllers: each port and the name of what plays it, which only show. */
     RecompPcSettingsHost named = quick_host;
     named.pad_name = host_pad_name;
+    named.step_port = host_step_port;
+    port_steps = 0u;
     recomp_pc_settings_install(&named, choices);
     pad_names[0] = NULL;
     pad_names[1] = "Xbox Wireless Controller";
@@ -1610,24 +1788,24 @@ int main(void)
     left_texts = right_texts = 0u;
     quick_desc[0] = '\0';
     recomp_pc_settings_quick_draw();
-    expect("quick controller rows", left_texts == 5u && right_texts == 5u &&
+    expect("quick controller rows", left_texts == 7u && right_texts == 7u &&
         strcmp(quick_left[0], "P1") == 0 && strcmp(quick_left[3], "P4") == 0 &&
         strcmp(quick_left[4], "Keyboard") == 0 &&
         strcmp(quick_right[0], "Keyboard") == 0 && strcmp(quick_right[1], "Xbox Wireless Controller") == 0 &&
         strcmp(quick_right[2], "None") == 0 && strcmp(quick_right[3], "None") == 0 &&
         strcmp(quick_right[4], "P1") == 0);
     expect("quick controller help", strcmp(quick_desc,
-        "Shows the controller or keyboard assigned to this player port.") == 0);
+        "Controller or keyboard on this port; Left/Right swaps it in PC SETTINGS.") == 0);
     changed_setting = 99u;
     sounds = 0u;
     quick_press(0x8u);   /* stepping a controller row changes nothing */
     quick_press(0x4u);
-    expect("quick controller rows only show", changed_setting == 99u && sounds == 0u);
+    expect("quick controller rows only show", changed_setting == 99u && sounds == 0u && port_steps == 0u);
     quick_press(0x20u);  /* back to the categories */
     quick_desc[0] = '\0';
     recomp_pc_settings_quick_draw();
     expect("quick category help", strcmp(quick_desc,
-        "Connected controllers, keyboard player port and button rebinding.") == 0);
+        "Controller ports, keyboard port, SOCD cleaning, stick deadzone and rebinding.") == 0);
     recomp_pc_settings_quick_close();
 
     /* Every row's help in every language fits the one-line help bar, even
@@ -1642,7 +1820,7 @@ int main(void)
             recomp_pc_settings_quick_open();
             for (unsigned c = 0u; c < 6u; ++c) {
                 quick_press(0x8u);
-                for (unsigned row = 0u; row < 8u; ++row) {
+                for (unsigned row = 0u; row < 9u; ++row) {
                     quick_desc[0] = '\0';
                     recomp_pc_settings_quick_draw();
                     const unsigned length = (unsigned)strlen(quick_desc);

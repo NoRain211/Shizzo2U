@@ -55,6 +55,48 @@ bool recomp_voice_output_off(void)
         (profile != 0u && *recomp_memory(profile, 1u) == VOICE_OUTPUT_OFF);
 }
 
+void recomp_xvoice_submit_pcm(uint32_t slot, const uint8_t *pcm, uint32_t bytes,
+    uint32_t rate, uint32_t channels, uint32_t bits, int32_t volume_db)
+{
+    const float gain = recomp_live_voice_gain();
+    if (gain <= 0.0f || bytes == 0u) return;
+    if (gain == 1.0f || (bits != 16u && bits != 8u)) {
+        recomp_dsound_output_lock();
+        recomp_audio_output_submit(slot, pcm, bytes, rate, channels, bits, volume_db);
+        recomp_dsound_output_unlock();
+        return;
+    }
+    uint8_t scaled[1024];
+    const uint32_t frame_bytes = (bits == 16u ? 2u : 1u) * (channels > 0u ? channels : 1u);
+    const uint32_t chunk_max = ((uint32_t)sizeof scaled / frame_bytes) * frame_bytes;
+    if (chunk_max == 0u) return;
+    recomp_dsound_output_lock();
+    for (uint32_t offset = 0u; offset < bytes; ) {
+        uint32_t chunk = bytes - offset;
+        if (chunk > chunk_max) chunk = chunk_max;
+        if (bits == 16u) {
+            const uint32_t count = chunk / 2u;
+            for (uint32_t i = 0u; i < count; ++i) {
+                int16_t sample;
+                memcpy(&sample, pcm + offset + i * 2u, sizeof sample);
+                const float value = (float)sample * gain;
+                const int16_t out = (int16_t)(value > 32767.0f ? 32767 : value < -32768.0f ? -32768 : (int)value);
+                memcpy(scaled + i * 2u, &out, sizeof out);
+            }
+            chunk = count * 2u;
+        } else {
+            for (uint32_t i = 0u; i < chunk; ++i) {
+                const float value = ((float)pcm[offset + i] - 128.0f) * gain + 128.0f;
+                scaled[i] = (uint8_t)(value > 255.0f ? 255 : value < 0.0f ? 0 : (int)value);
+            }
+        }
+        if (chunk == 0u) break;
+        recomp_audio_output_submit(slot, scaled, chunk, rate, channels, bits, volume_db);
+        offset += chunk;
+    }
+    recomp_dsound_output_unlock();
+}
+
 /* The microphone stays open while a mic XMO exists and voice is on. */
 static void sync_mic_capture(void)
 {
@@ -248,10 +290,8 @@ static void xvoice_process(void)
     if (hr == RECOMP_XMO_S_OK && !obj->is_mic && !recomp_live_rollback_hidden() &&
         !recomp_live_voice_preview_active() && !recomp_voice_output_off()) {
         const uint8_t *pcm = recomp_memory(pkt.buffer_addr, pkt.max_size);
-        recomp_dsound_output_lock();
-        recomp_audio_output_submit(headphone_slot(obj), pcm, pkt.max_size,
+        recomp_xvoice_submit_pcm(headphone_slot(obj), pcm, pkt.max_size,
             obj->queue.sample_rate, obj->queue.channels, obj->queue.bits_per_sample, 0);
-        recomp_dsound_output_unlock();
     }
     kernel_return(3u, hr);
 }

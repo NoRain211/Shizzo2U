@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "overlay_imgui_panel.h"
+#include "host_notice.h"
 #include "host_time.h"
 #include "overlay_hud.h"
 #include "overlay_hud_draw.h"
@@ -7,7 +8,6 @@
 #include "overlay_stage_select.h"
 #include "overlay_stage_select_draw.h"
 
-#include "host_time.h"
 #include "imgui.h"
 #include "live_chat.h"
 
@@ -55,6 +55,9 @@ void applyStyle(RecompOverlayImgui &state, float target_height)
         cfg.FontDataOwnedByAtlas = false;
         cfg.OversampleH = 2;
         cfg.OversampleV = 1; /* ImGui aligns glyphs vertically to integer pixels */
+        /* ImGui's default Latin range, and the dashes, quotes and ellipsis it leaves out. */
+        static const ImWchar ranges[] = {0x0020, 0x00ff, 0x2010, 0x2027, 0};
+        cfg.GlyphRanges = ranges;
         return io.Fonts->AddFontFromMemoryTTF(
             const_cast<unsigned char *>(recomp_overlay_roboto_ttf),
             static_cast<int>(sizeof(recomp_overlay_roboto_ttf)), px, &cfg);
@@ -456,7 +459,7 @@ void drawCameraControlsDock(const RecompOverlayCameraHud &hud, float width, floa
 
 /* The stock COS. tabs are about 54 x 18 at 480p. Draw the suit as geometry
    so the badge works with both Roboto and ImGui's fallback font. */
-void drawSwimBadge(ImDrawList *dl, ImVec2 pos, float width, float s, bool selected)
+void drawSwimBadge(ImDrawList *dl, ImVec2 pos, float width, float s, bool selected, bool costumesOnly)
 {
     const ImVec2 end(pos.x + width, pos.y + 18.f * s);
     const ImU32 fill = selected ? IM_COL32(5, 52, 111, 255) : IM_COL32(54, 59, 68, 255);
@@ -472,12 +475,14 @@ void drawSwimBadge(ImDrawList *dl, ImVec2 pos, float width, float s, bool select
         point(14, 2), point(13, 6), point(12, 9), point(14, 12), point(11, 14),
         point(10, 16), point(8, 16), point(7, 14), point(4, 12), point(6, 9), point(5, 6),
     };
-    dl->AddConcavePolyFilled(suit, IM_ARRAYSIZE(suit), selected ? kGoldCol : kBrightCol);
+    if (!costumesOnly) dl->AddConcavePolyFilled(suit, IM_ARRAYSIZE(suit), selected ? kGoldCol : kBrightCol);
     ImFont *font = ImGui::GetFont();
     ImVec2 label;
-    const float size = recomp_overlay_hud_fit_font_size(font, 13.f * s, 0.7f, width - 20.f * s, "SWIM", &label);
-    dl->AddText(font, size, ImVec2(pos.x + (width + 14.f * s - label.x) * 0.5f,
-        pos.y + (18.f * s - size) * 0.5f), kBrightCol, "SWIM");
+    const char *const text = costumesOnly ? "ALL" : "SWIM";
+    const float icon = costumesOnly ? 0.f : 14.f * s;
+    const float size = recomp_overlay_hud_fit_font_size(font, 13.f * s, 0.7f, width - 6.f * s - icon, text, &label);
+    dl->AddText(font, size, ImVec2(pos.x + (width + icon - label.x) * 0.5f,
+        pos.y + (18.f * s - size) * 0.5f), kBrightCol, text);
 }
 
 /* Copies a tile's picture into its cell the first time it is ready. */
@@ -551,7 +556,7 @@ void drawSuitSlots(RecompOverlayImgui &state, const RecompOverlayText &text, con
             dl->AddRectFilled(ImVec2(rx, top), ImVec2(rx + rw, top + height * scale), bg, 3.f * scale);
             const float badgeWidth = badge ? 54.f * sx : 0.f;
             if (badge) drawSwimBadge(dl, ImVec2(rx, top + (height - 18.f) * scale * 0.5f),
-                badgeWidth, scale, slot.active);
+                badgeWidth, scale, slot.active, slot.costumes_only);
             const float maxTextWidth = rw - badgeWidth - 16.f * scale;
             if (maxTextWidth <= 0.f) return;
             const float size = recomp_overlay_hud_fit_font_size(font, px * scale, 0.55f,
@@ -583,7 +588,7 @@ void drawSuitSlots(RecompOverlayImgui &state, const RecompOverlayText &text, con
         } else {
             rowAt(ownX, fullWidth, 289, 23, slot.title, slot.active ? selected : panel,
                 slot.active ? kGoldCol : kBrightCol, 14, true);
-            if (slot.active) rowAt(ownX, fullWidth, 449, 22, slot.hint, panel, kBrightCol, 12);
+            if (slot.active || slot.hint[0] != '\0') rowAt(ownX, fullWidth, 449, 22, slot.hint, panel, kBrightCol, 12);
         }
     }
 }
@@ -840,6 +845,28 @@ void drawStageVariantPill(ImDrawList *dl, const RecompOverlayImgui &state,
     }
 }
 
+void drawSparringRecordPill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlaySparringRecord &record, const RecompOverlayHudLayout &layout)
+{
+    if (!record.visible || !layout.hud.valid) return;
+    ImFont *font = state.font_body != nullptr ? state.font_body : ImGui::GetFont();
+    if (font == nullptr) return;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float text_sz = std::clamp(13.0f * s, 8.5f, 44.0f);
+    const float pad_x = 11.0f, pad_y = 5.0f;
+    const float w = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, record.label).x + pad_x * 2.0f * s;
+    if (w > layout.hud.width() - 4.0f) return;
+    /* Under Sparring's info bar, or under the Frame Meter that docks there. */
+    const float y = layout.meter.valid ? layout.meter.y1 + 6.0f * s
+                                       : layout.hud.y0 + layout.hud.height() * (80.0f / 480.0f);
+    const ImU32 col = record.state == RECOMP_OVERLAY_SPARRING_RECORDING ? IM_COL32(255, 96, 96, 255)
+        : record.state == RECOMP_OVERLAY_SPARRING_PLAYING ? IM_COL32(120, 230, 140, 255)
+        : IM_COL32(235, 242, 250, 255);
+    recomp_overlay_hud_draw_pill(dl, font, text_sz,
+        ImVec2(std::floor((layout.hud.x0 + layout.hud.x1 - w) * 0.5f), std::floor(y)),
+        record.label, s, kBgCol, col, col, pad_x, pad_y, 7.0f);
+}
+
 void drawRandomHintPill(ImDrawList *dl, const RecompOverlayImgui &state,
     const RecompOverlayRandomHint &rh, const RecompOverlayHudLayout &layout)
 {
@@ -895,6 +922,67 @@ void drawRandomHintPill(ImDrawList *dl, const RecompOverlayImgui &state,
     const ImVec2 ls = font->CalcTextSizeA(text_sz, FLT_MAX, 0.0f, "Random");
     recomp_overlay_hud_draw_shadow_text(dl, font, text_sz,
         ImVec2(bx + key_w + 7.0f * s, cy - ls.y * 0.5f), kBrightCol, "Random", s);
+}
+
+/* A one-line notice under the life bars, shrunk to fit a narrow picture. */
+void drawHudNoticePill(ImDrawList *dl, const RecompOverlayImgui &state,
+    const RecompOverlayHudNotice &notice, const RecompOverlayHudLayout &layout)
+{
+    if (!notice.visible || !layout.hud.valid) return;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float pad_x = 11.0f * s, pad_y = 6.0f * s;
+    ImVec2 size;
+    const float text_sz = recomp_overlay_hud_fit_font_size(state.font_body, std::clamp(13.0f * s, 8.5f, 44.0f), 0.3f,
+        layout.hud.width() - pad_x * 2.0f - 4.0f, notice.text, &size);
+    const ImVec2 p0(std::floor((layout.hud.x0 + layout.hud.x1 - size.x) * 0.5f - pad_x),
+        std::floor(layout.hud.y0 + layout.hud.height() * (82.0f / kReferenceHeight)));
+    const ImVec2 p1(p0.x + size.x + pad_x * 2.0f, p0.y + size.y + pad_y * 2.0f);
+    dl->AddRectFilled(p0, p1, kBgCol, 7.0f * s);
+    dl->AddRect(p0, p1, kGoldCol, 7.0f * s, 0, std::max(1.0f, s));
+    recomp_overlay_hud_draw_shadow_text(dl, state.font_body, text_sz, ImVec2(p0.x + pad_x, p0.y + pad_y),
+        kBrightCol, notice.text, s);
+}
+
+/* The netplay notice: the netplay card's glass and type, centered over the frozen frame. */
+void drawNotice(ImDrawList *dl, const RecompOverlayImgui &state, const RecompOverlayNotice &notice,
+    const RecompOverlayHudLayout &layout)
+{
+    if (!notice.visible || !layout.hud.valid) return;
+    const float s = std::min(layout.hud.height() / kReferenceHeight, layout.hud.width() / 440.0f);
+    const float w = 400.0f * s, h = 92.0f * s;
+    const float cx = (layout.hud.x0 + layout.hud.x1) * 0.5f;
+    const float x0 = std::floor(cx - w * 0.5f);
+    const float y0 = std::floor((layout.hud.y0 + layout.hud.y1 - h) * 0.5f);
+    const ImVec2 end(x0 + w, y0 + h);
+    dl->AddRectFilled(ImVec2(x0, y0), end, IM_COL32(17, 21, 28, 236), 3.0f * s);
+    dl->AddRect(ImVec2(x0, y0), end, IM_COL32(220, 232, 246, 62), 3.0f * s, 0, std::max(1.0f, 1.1f * s));
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w, y0 + 3.0f * s), IM_COL32(216, 40, 60, 255));
+    const auto line = [&](ImFont *font, float size, float mid_y, ImU32 col, const char *text) {
+        ImVec2 extent{};
+        const float fit = recomp_overlay_hud_fit_font_size(font, size, 0.5f, w - 24.0f * s, text, &extent);
+        recomp_overlay_hud_draw_shadow_text(dl, font, fit,
+            ImVec2(cx - extent.x * 0.5f, y0 + mid_y * s - extent.y * 0.5f), col, text, s);
+    };
+    line(state.font_header, 24.0f * s, 35.0f, kBrightCol, notice.title);
+    line(state.font_body, 15.0f * s, 65.0f, kMutedCol, notice.detail);
+}
+
+/* A toast at the picture's right edge, below the life bars and above the bottom panels. */
+void drawToast(ImDrawList *dl, const RecompOverlayImgui &state, const RecompOverlayToast &toast,
+    const RecompOverlayHudLayout &layout)
+{
+    if (!toast.visible || !layout.hud.valid) return;
+    const float s = layout.hud.height() / kReferenceHeight;
+    const float size = std::clamp(12.0f * s, 8.5f, 44.0f);
+    const auto faded = [&](ImU32 col) {
+        const auto alpha = static_cast<ImU32>(static_cast<float>(col >> IM_COL32_A_SHIFT) * toast.alpha);
+        return (col & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT);
+    };
+    const ImVec2 text = state.font_body->CalcTextSizeA(size, FLT_MAX, 0.0f, toast.text);
+    const ImVec2 pos(std::floor(layout.hud.x1 - 16.0f * s - text.x - 20.0f * s),
+        std::floor(layout.hud.y0 + 108.0f * s));
+    recomp_overlay_hud_draw_pill(dl, state.font_body, size, pos, toast.text, s,
+        faded(kBgCol), faded(kRimCol), faded(kBrightCol), 10.0f, 5.0f, 7.0f);
 }
 
 /* Generic text overlay (e.g. the quit prompt) or the dedicated camera HUD. */
@@ -1022,7 +1110,7 @@ void buildChatPanel(float width, float height, float display_aspect)
         char line[RECOMP_LIVE_CHAT_TEXT_MAX + 4];
         std::snprintf(line, sizeof line, "> %s%s", snap.draft, blink ? "_" : " ");
         chatText(ImVec4(0.95f, 0.96f, 0.98f, 1.0f), line, wrap_w, floating);
-        chatText(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide", wrap_w, floating);
+        chatText(ImVec4(0.60f, 0.66f, 0.74f, 0.9f), "Enter send   Esc cancel   F8 hide   /mute NAME", wrap_w, floating);
     }
 
     ImGui::PopTextWrapPos();
@@ -1030,14 +1118,35 @@ void buildChatPanel(float width, float height, float display_aspect)
     ImGui::PopStyleColor();
 }
 
+/* The host notice, centered below the life bars. */
+void buildNotice(float width, float height)
+{
+    char text[RECOMP_HOST_NOTICE_TEXT];
+    float alpha = 0.0f;
+    if (!recomp_host_notice_current(text, sizeof text, &alpha, recomp_host_monotonic_ms_u64())) return;
+    const float wrap_w = std::min(ImGui::CalcTextSize(text).x, width * 0.6f);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::SetNextWindowPos(ImVec2(width * 0.5f, height * 0.18f), 0, ImVec2(0.5f, 0.0f));
+    ImGui::Begin("recomp-host-notice", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap_w + 1.0f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
 }  // namespace
 
 bool recomp_overlay_imgui_has_content(const RecompOverlayText *text)
 {
-    return (text != nullptr && !recomp_overlay_empty(text)) ||
+    RecompOverlayMessages messages;
+    return recomp_overlay_hud_take_messages(&messages) || (text != nullptr && !recomp_overlay_empty(text)) ||
         recomp_overlay_hud_any_visible() ||
         recomp_overlay_stage_select_visible() ||
-        recomp_live_chat_should_draw(recomp_host_monotonic_ms_u64());
+        recomp_live_chat_should_draw(recomp_host_monotonic_ms_u64()) ||
+        recomp_host_notice_current(nullptr, 0u, nullptr, recomp_host_monotonic_ms_u64());
 }
 
 bool recomp_overlay_imgui_start(RecompOverlayImgui &state, uint32_t height,
@@ -1112,8 +1221,11 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         recomp_overlay_hud_draw_frame_data(dl, state, hud.frame_data, layout);
         recomp_overlay_hud_draw_netplay(dl, state, hud.netplay, layout);
+        recomp_overlay_hud_draw_desync_banner(dl, state, hud.netplay.banner, layout);
         drawStageVariantPill(dl, state, hud.stage_variant, layout);
         drawRandomHintPill(dl, state, hud.random_hint, layout);
+        drawHudNoticePill(dl, state, hud.hud_notice, layout);
+        drawSparringRecordPill(dl, state, hud.sparring_record, layout);
     }
 
     if (has_modal_text && width && height && (text->suits[0].visible || text->suits[1].visible)) {
@@ -1123,6 +1235,14 @@ ImDrawData *recomp_overlay_imgui_render(RecompOverlayImgui &state, uint32_t widt
         buildTextPanel(*text, io.DisplaySize.x, io.DisplaySize.y);
     }
     buildChatPanel(io.DisplaySize.x, io.DisplaySize.y, display_aspect);
+    if (!has_modal_text) buildNotice(io.DisplaySize.x, io.DisplaySize.y);
+    RecompOverlayMessages messages;
+    if (recomp_overlay_hud_take_messages(&messages)) {
+        const RecompOverlayHudLayout layout = recomp_overlay_hud_compute_layout(
+            io.DisplaySize.x, io.DisplaySize.y, display_aspect, false, false, false, false);
+        drawNotice(ImGui::GetForegroundDrawList(), state, messages.notice, layout);
+        drawToast(ImGui::GetForegroundDrawList(), state, messages.toast, layout);
+    }
     ImGui::Render();
     ImDrawData *draw_data = ImGui::GetDrawData();
     return draw_data != nullptr && draw_data->CmdListsCount > 0 ? draw_data : nullptr;

@@ -263,6 +263,8 @@ enum {
     FACE_LOG_SIZE = 6u, FACE_SIZE = 64u, FACE_ROWS = 51u,
     PANEL_TAG_FACE = 0x000bd120u,
     PANEL_FACE = 0x000bd240u,
+    TEAM_ICON = 0x00127580u,
+    TEAM_ICON_TOP = 9u, TEAM_ICON_WIDTH = 60u, TEAM_ICON_HEIGHT = 33u,
     SPRITE_GROUPS = 0x00686698u,
     PANEL_GROUP = 0x2au,
     PANEL_ROWS = 0x83u,
@@ -362,12 +364,19 @@ enum {
     CMD_LIST_NEXT_TODO = 0x0028b590u,
     CMD_LIST_NEXT = 0x0028b760u,
     CMD_LIST_INPUT = 0x0028b8f0u,
+    CMD_LIST_EXERCISE_HEADER = 0x0028cf30u,
     CMD_LIST_EXERCISE_HUD = 0x0028d3c0u,
     CMD_LIST_DRAW = 0x0028d580u,
     CMD_LIST_EXERCISE_DRAW = 0x0028d960u,
     CMD_LIST_HEADER = 40u,
+    CMD_LIST_HEADER_RUNNING = 64u,   /* + 6 u32 running-situation UTF-16LE offsets */
     CMD_LIST_ENTRY = 48u,
     CMD_LIST_MAX = 32768u,
+    CMD_LIST_SIT_CROUCH = 0x31u,
+    CMD_LIST_SIT_RUNNING = 0x39u,
+    LOCALIZED_TEXT_TABLE = 0x00670bb8u,
+    CMD_LIST_CROUCH_TEXT_ID = 0x3d2u,
+    SPARRING_EXERCISE_SIDE = 0x00eb867eu,
     MOVE_TEST = 0x0001a5b0u,
     COMMAND_SIDE = 0x007ca98cu,
     PREVIOUS_MOVES = 0x007caa2cu,
@@ -398,6 +407,7 @@ typedef struct ChristieAssets {
     bool faces;
     uint32_t panel_rects, disc_panel_rects;
     uint32_t collision_list;
+    uint32_t ko_replay_list;
     uint32_t tag_pose_lists[2][2];
     bool helena_poses;
     bool helena_tag_throw;
@@ -412,7 +422,7 @@ typedef struct ChristieAssets {
     bool preview_cameras;
     uint32_t voice_partition;
     uint32_t pose_subs[2], helena_subs[2], continue_sub[2];
-    uint32_t cmd_list_pages, cmd_list_counts, cmd_list_title;
+    uint32_t cmd_list_pages, cmd_list_counts, cmd_list_title, cmd_list_running_sit;
     bool has_command_list;
 } ChristieAssets;
 

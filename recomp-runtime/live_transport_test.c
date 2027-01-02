@@ -905,6 +905,9 @@ static void check_type_counts(void)
     check("a short buffer stays terminated", strlen(tight) < sizeof tight);
 }
 
+static uint32_t filtered_ina;
+static bool filter_voice(uint32_t virtual_ina) { return virtual_ina == filtered_ina; }
+
 int main(void)
 {
     check_game_datagrams();
@@ -1239,6 +1242,17 @@ int main(void)
         send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
         check("voice off: the game's voice is heard again", guest_read(data, sizeof data, &from_ina, &from_port) ==
             (int)sizeof game_voice && data[2] == 7u);
+
+        /* A muted player's game voice is dropped; the rest of their datagrams are not. */
+        filtered_ina = ina_b;
+        recomp_live_transport_set_voice_filter(filter_voice);
+        size = (int)guest_wire(packet, ina_b, port_1000, game_voice, sizeof game_voice);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        size = (int)guest_wire(packet, ina_b, port_1000, game_other, sizeof game_other);
+        send_socket(peer_socket, &client_endpoint, packet, (size_t)size);
+        check("a muted player's voice is dropped and their game goes on", guest_read(data, sizeof data, &from_ina,
+            &from_port) == (int)sizeof game_other && data[2] == 3u);
+        recomp_live_transport_set_voice_filter(NULL);
     }
 
     /* A lockstep batch (type 9) goes out a second time: before the next
@@ -3008,6 +3022,115 @@ int main(void)
         recomp_live_transport_forget(0u);
     }
 
+    /* --- Symmetric-NAT alternate port learning while relayed + multi-IP guard --- */
+    {
+        const uint32_t sym_ina = net_ina(0x0a000064u);
+        const uint8_t sym_token[8] = {61u, 62u, 63u, 64u, 65u, 66u, 67u, 68u};
+        SOCKET sym_socket = INVALID_SOCKET;
+        struct sockaddr_in sym_addr;
+        check("symmetric-NAT alternate socket binds", bind_loopback(&sym_socket, &sym_addr));
+        if (sym_socket != INVALID_SOCKET) {
+            drain_socket(upgrade_socket);
+            drain_socket(sym_socket);
+            while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 20u) > 0) {
+            }
+            /* Peer is introduced with upgrade_address (the port the matchmaker saw),
+               then falls back to the relay after 1.5 s. */
+            memset(&intro, 0, sizeof intro);
+            intro.virtual_ina = sym_ina;
+            intro.public_endpoint = recomp_net_addr_from_ipv4(upgrade_address.sin_addr.s_addr,
+                upgrade_address.sin_port);
+            memcpy(intro.token, sym_token, sizeof intro.token);
+            recomp_live_transport_peer(&intro);
+            recomp_live_transport_pump(netplay_now_ms() + 2000u);
+            check("symmetric-NAT peer starts on relay", recomp_live_transport_relay(sym_ina));
+            drain_socket(upgrade_socket);
+            while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 20u) > 0) {
+            }
+
+            /* An unsolicited punch ANSWER from an unlearned alternate port is still ignored. */
+            send_punch_from(sym_socket, &client_endpoint, sym_ina, port_1000, sym_token, true);
+            recomp_live_transport_pump(netplay_now_ms());
+            check("unsolicited answer from unlearned alternate port stays relayed",
+                recomp_live_transport_relay(sym_ina));
+
+            /* A token-valid punch REQUEST from an alternate port on the same IP learns the port,
+               answers it, and probes back on it while waiting for two-way confirmation. */
+            send_punch_from(sym_socket, &client_endpoint, sym_ina, port_1000, sym_token, false);
+            recomp_live_transport_pump(netplay_now_ms());
+            check("symmetric-NAT request stays relayed until two-way answer arrives",
+                recomp_live_transport_relay(sym_ina));
+            check("symmetric-NAT request receives a punch answer on the learned port",
+                read_guest_kind(sym_socket, 2u, 9u, NULL));
+            check("and receives a reverse punch request on the learned port",
+                read_guest_kind(sym_socket, 2u, 8u, (const char *)sym_token));
+
+            /* An identical LPEER refresh preserves the learned alternate port. */
+            recomp_live_transport_peer(&intro);
+            send_punch_from(sym_socket, &client_endpoint, sym_ina, port_1000, sym_token, true);
+            recomp_live_transport_pump(netplay_now_ms());
+            check("two-way answer on the learned port upgrades to direct P2P",
+                !recomp_live_transport_relay(sym_ina) && reachable(sym_ina));
+            check("datagrams after symmetric-NAT upgrade flow to the learned port",
+                recomp_live_transport_guest_send(sym_ina, port_1000, (const uint8_t *)"sym!", 4u) == 4 &&
+                read_guest_kind(sym_socket, 1u, 4u, "sym!") &&
+                read_socket(upgrade_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+            recomp_live_transport_forget(sym_ina);
+
+            /* A token-valid punch from a DIFFERENT IP while relayed (e.g. multi-IP CGNAT
+               or off-path spoofing) is rejected and does not learn or upgrade. */
+            const uint32_t multi_ina = net_ina(0x0a000065u);
+            const uint8_t multi_token[8] = {71u, 72u, 73u, 74u, 75u, 76u, 77u, 78u};
+            memset(&intro, 0, sizeof intro);
+            intro.virtual_ina = multi_ina;
+            intro.public_endpoint = recomp_net_addr_from_ipv4(htonl(0xc6336401u), htons(40000u)); /* 198.51.100.1 */
+            memcpy(intro.token, multi_token, sizeof intro.token);
+            recomp_live_transport_peer(&intro);
+            recomp_live_transport_pump(netplay_now_ms() + 2000u);
+            check("different-IP peer falls back to relay", recomp_live_transport_relay(multi_ina));
+            drain_socket(sym_socket);
+            send_punch_from(sym_socket, &client_endpoint, multi_ina, port_1000, multi_token, false);
+            send_punch_from(sym_socket, &client_endpoint, multi_ina, port_1000, multi_token, true);
+            recomp_live_transport_pump(netplay_now_ms());
+            check("punch from a different IP while relayed is dropped and gets no reply",
+                recomp_live_transport_relay(multi_ina) &&
+                read_socket(sym_socket, packet, sizeof packet, &source, QUIET_MS) < 0);
+            recomp_live_transport_forget(multi_ina);
+
+            /* A stale learned alternate port expires after LIVE_UPGRADE_WINDOW_MS (30 s),
+               even if a periodic reverse probe refreshed learned_probe_ms meanwhile. */
+            const uint32_t stale_ina = net_ina(0x0a000066u);
+            const uint8_t stale_token[8] = {81u, 82u, 83u, 84u, 85u, 86u, 87u, 88u};
+            memset(&intro, 0, sizeof intro);
+            intro.virtual_ina = stale_ina;
+            intro.public_endpoint = recomp_net_addr_from_ipv4(upgrade_address.sin_addr.s_addr,
+                upgrade_address.sin_port);
+            memcpy(intro.token, stale_token, sizeof intro.token);
+            recomp_live_transport_peer(&intro);
+            const uint64_t stale_t0 = netplay_now_ms() + 2000u;
+            recomp_live_transport_pump(stale_t0);
+            check("stale-candidate peer starts on relay", recomp_live_transport_relay(stale_ina));
+            drain_socket(sym_socket);
+            send_punch_from(sym_socket, &client_endpoint, stale_ina, port_1000, stale_token, false);
+            recomp_live_transport_pump(stale_t0 + 100u);
+            check("stale-candidate peer answers and reverse-probes the learned port",
+                read_guest_kind(sym_socket, 2u, 9u, NULL) &&
+                read_guest_kind(sym_socket, 2u, 8u, (const char *)stale_token));
+            /* Refresh learned_probe_ms via periodic punch at +20 s while learned_ms stays at +0.1 s. */
+            recomp_live_transport_pump(stale_t0 + 20000u);
+            check("periodic reverse probe refreshes learned_probe_ms before candidate expiry",
+                read_guest_kind(sym_socket, 2u, 8u, (const char *)stale_token));
+            /* At +35 s, learned_probe_ms (+20 s) is still inside the 30 s probe window,
+               so only receive-side candidate expiry (learned_ms + 30 s) rejects the answer. */
+            send_punch_from(sym_socket, &client_endpoint, stale_ina, port_1000, stale_token, true);
+            recomp_live_transport_pump(stale_t0 + 35000u);
+            check("delayed answer after learned candidate expires does not upgrade",
+                recomp_live_transport_relay(stale_ina));
+            recomp_live_transport_forget(stale_ina);
+            closesocket(sym_socket);
+        }
+    }
+
     recomp_live_transport_close();
     check("a closed transport receives nothing", guest_read(data, sizeof data, &from_ina, &from_port) < 0);
     {
@@ -3082,6 +3205,56 @@ int main(void)
         closesocket(server6_socket);
     } else {
         puts("SKIP live transport IPv6 matchmaker: no IPv6 loopback");
+    }
+
+    if (server_socket != INVALID_SOCKET) {
+        /* --- RECOMP_LIVE_PORT binds a fixed UDP port, falling back if busy --- */
+        SOCKET probe_sock = INVALID_SOCKET;
+        struct sockaddr_in probe_addr;
+        const bool probe_ok = bind_loopback(&probe_sock, &probe_addr);
+        check("RECOMP_LIVE_PORT probe socket binds", probe_ok);
+        if (probe_ok) {
+            const uint16_t chosen_port = ntohs(probe_addr.sin_port);
+            char port_text[16];
+            snprintf(port_text, sizeof port_text, "%u", (unsigned)chosen_port);
+#ifdef _WIN32
+            _putenv_s("RECOMP_LIVE_PORT", port_text);
+#else
+            setenv("RECOMP_LIVE_PORT", port_text, 1);
+#endif
+            /* Close probe_sock to free chosen_port, then verify exact fixed-port binding. */
+            closesocket(probe_sock);
+            probe_sock = INVALID_SOCKET;
+            while (read_socket(server_socket, packet, sizeof packet, &client_endpoint, 20u) >= 0) {
+            }
+            check("fixed-port transport opens", recomp_live_transport_open("127.0.0.1", server_port));
+            recomp_live_transport_send_server(request, named_size);
+            size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+            check("RECOMP_LIVE_PORT binds the requested UDP port",
+                size == (int)named_size && ntohs(client_endpoint.sin_port) == chosen_port);
+            recomp_live_transport_close();
+
+            /* Hold chosen_port with a second dual-stack socket (as a second runner does)
+               and verify live_socket_up falls back to an ephemeral port. */
+            RecompNetplay busy_net;
+            const bool busy_ok = recomp_netplay_listen(&busy_net, chosen_port);
+            check("busy dual-stack socket binds chosen_port", busy_ok);
+            if (busy_ok) {
+                check("busy RECOMP_LIVE_PORT opens with fallback",
+                    recomp_live_transport_open("127.0.0.1", server_port));
+                recomp_live_transport_send_server(request, named_size);
+                size = read_socket(server_socket, packet, sizeof packet, &client_endpoint, 1000u);
+                check("busy RECOMP_LIVE_PORT falls back to an ephemeral port",
+                    size == (int)named_size && ntohs(client_endpoint.sin_port) != chosen_port);
+                recomp_live_transport_close();
+                recomp_netplay_close(&busy_net);
+            }
+#ifdef _WIN32
+            _putenv_s("RECOMP_LIVE_PORT", "");
+#else
+            unsetenv("RECOMP_LIVE_PORT");
+#endif
+        }
     }
 
     if (server_socket != INVALID_SOCKET) closesocket(server_socket);

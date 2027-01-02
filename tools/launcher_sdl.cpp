@@ -3,7 +3,7 @@
 // display mode, anti-aliasing, SMAA, sharpening, ambient occlusion, lighting,
 // widescreen, frame rate, VRR, 5.1 surround, DOA4 hit voices, the intro skip,
 // unlocks, costumes, swimsuits, the free camera, texture dumping, keyboard
-// bindings, updates and the Jukebox's Import Disc, then exit 0 so run_game.py
+// bindings, updates and unified Import Disc, then exit 0 so run_game.py
 // starts the game. Mirrors tools/launcher.cs, with crisp TrueType text drawn on
 // a 960x540 canvas and scaled to the window/HiDPI output.
 // Gamepad, keyboard, mouse and touch all work, so it runs from Steam Game Mode.
@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -42,7 +43,7 @@ constexpr float kHeaderY = kTopH + 14, kListTopY = kTopH + 62;
 constexpr float kGameHeroH = 196, kGameListTopY = kTopH + 14 + kGameHeroH + 16;
 constexpr float kFooterY = kHeight - 52, kFooterH = 52;
 constexpr float kTaskBarH = 30, kTaskBarY = kFooterY - kTaskBarH - 8;
-constexpr float kRowH = 32, kRowGap = 2, kGameRowH = 42, kSectionH = 18, kSectionGap = 6;
+constexpr float kRowH = 32, kRowGap = 2, kGameRowH = 42, kSectionH = 22, kSectionGap = 8;
 constexpr const char *kDiscordUrl = "https://discord.gg/56TGGxZnE3";
 
 const int kHeights[] = {480, 720, 1080, 1440, 2160};
@@ -60,20 +61,30 @@ const char *const kHitVoicesOffUnsaved = "Voices imported, but Hit Voices Off co
 // Short, so it and the notice it follows fit the two-line footer.
 const char *const kHitVoicesOffSuffix = ". Hit Voices Off could not be saved";
 const char *const kKeyboardPortLabels[] = {"P1", "P2", "P3", "P4"};
+// launcher.json's voiceChat and textChat, as recomp-runtime/pc_settings_store.cpp reads them.
+const char *const kVoiceChats[] = {"muted", "on", "off"};
+const char *const kVoiceChatLabels[] = {"Muted", "On", "Off"};
+const char *const kTextChats[] = {"left", "stretch", "float", "off"};
+const char *const kTextChatLabels[] = {"Left", "Stretch", "Float", "Off"};
+// DOA1U has no PC SETTINGS page, so only DOA2U shows these.
+const char *const kPlayHint = "Frame Data, Hold Feedback, Life Bar, Input Delay, Netplay Stats, KO Replay and more: in-game SETTINGS > PC SETTINGS";
+const char *const kGameplayHint = "Training, HUD and online options are in-game: SETTINGS > PC SETTINGS";
+const char *const kGames[] = {"doa2u", "doa1u"};
+const char *const kGameLabels[] = {"DOA2 Ultimate", "DOA1 Ultimate"};
 
 enum Item {
     RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, WIDESCREEN, FPS, VRR,
-    SURROUND, HIT_VOICES, IMPORT_VOICES,
-    SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES,
-    DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE,
-    IMPORT_DISC, MUSIC_FOLDER,
-    UPDATE, CHECK_UPDATES,
-    CHOOSE_ISO, PLAY,
+    SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT,
+    SKIP_INTRO, MAIN_MENU, UNLOCKS, EARN_ADDED, CPU_COSTUMES, ADDED_COSTUMES, CHRISTIE, FREE_CAMERA, SWIMSUITS, START_FAVORITE,
+    DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS,
+    MUSIC_FOLDER,
+    UPDATE, CHECK_UPDATES, BACKUP_ACCOUNT, RESTORE_ACCOUNT, BUG_REPORT,
+    GAME, IMPORT_DISC, CHOOSE_ISO, PLAY,
     ITEM_COUNT
 };
 // One row per Item, in Item order: label, option count, toggle flag, optional section heading, and description.
 struct Row { const char *label; int count; bool is_toggle; const char *section; const char *info; };
-const Row kRows[] = {
+Row kRows[] = {
     {"Resolution", static_cast<int>(std::size(kHeights)), false, "Display", "Sets the render height; width follows the chosen aspect ratio"},
     {"Display Mode", static_cast<int>(std::size(kDisplayModes)), false, nullptr, "Windowed, borderless fullscreen over the monitor, or exclusive fullscreen"},
     {"MSAA", static_cast<int>(std::size(kSamples)), false, "Image Quality", "Smooths polygon edges; falls back to the GPU's highest supported sample count"},
@@ -86,49 +97,70 @@ const Row kRows[] = {
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
     {"VRR", 2, true, nullptr, "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled"},
     {"Output", 2, false, "Sound", "5.1 plays the game's native surround mix"},
-    {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights"},
-    {"Import DOA4 Voices", 1, false, nullptr, "Choose your Dead or Alive 4 ISO; existing clip selections are kept"},
+    {"Hit Voices", static_cast<int>(std::size(kHitVoiceLabels)), false, "DOA4 Hit Voices", "Imported DOA4 hit grunts and KO voices in offline fights (import your DOA4 disc on the Game page)"},
+    {"Voice Chat", static_cast<int>(std::size(kVoiceChats)), false, "Online Chat", "Muted starts your mic muted (F7 unmutes); Off disables voice chat and the microphone"},
+    {"Text Chat", static_cast<int>(std::size(kTextChats)), false, nullptr, "Where Live text chat shows: left corner, stretched or floating along the bottom, or off"},
     {"Intro Movies", 2, false, "Experience", "Skip jumps straight to the title screen at boot"},
     {"Main Menu", 2, false, nullptr, "Grouped puts modes such as Sparring and Time Attack in categories; Original lists every mode in one row"},
     {"Unlocks", 2, false, nullptr, "Earn offers only profile-earned items; Everything never overwrites your save"},
-    {"CPU Costumes", 2, false, nullptr, "Random dresses CPU opponents in any unlocked costume; offline only"},
+    {"Earn Added Costumes", 2, true, nullptr, "On, with Unlocks on Earn: each Story or single Time Attack clear opens one costume, added ones too; offline only"},
+    {"CPU Costumes", 3, false, nullptr, "Random dresses CPU opponents in any unlocked costume, and No DOA1 leaves out the DOA1 ones; offline only"},
+    {"Added Costumes", 2, true, nullptr, "Off hides costumes imported from other DOA games and stops importing more; your own mods stay"},
+    {"Christie", 2, true, nullptr, "Off takes Christie off the roster, gives Random its slot back and stops importing her"},
     {"Free Camera", 2, true, "Tools", "Press F1 or click the right stick to fly the camera and take screenshots"},
-    {"Swimsuits", 2, true, nullptr, "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV disc"},
+    {"Swimsuits", 2, true, nullptr, "In a fight, click L3: LB / LT P1, RB / RT P2, X / B favorite; built from your DOAXBV or DOAX2 disc"},
     {"Start In Favorite", 2, true, nullptr, "Each fighter starts in her first favorite swimsuit (L3 + X / B)"},
-    {"Import Costumes", 1, false, nullptr, ""}, // shows saved DOAXBV disc when set
     {"Dedication Card", 2, false, nullptr, "Tomonobu Itagaki memorial card before the Story Mode credits"},
     {"Stage Select", 2, false, nullptr, "Wide Hero shows a large live preview and every stage; Original keeps the game's strip"},
     {"Texture Dump", static_cast<int>(std::size(kDumps)), false, nullptr, "Writes each texture once to textures/dumps for editing; may stutter while writing"},
     {"Keyboard Player", 4, false, "Controls", "Which player port the keyboard controls when a controller is also plugged in"},
     {"Key Bindings", 1, false, nullptr, "View and change the keyboard keys bound to each controller button"},
-    {"Import DOA3 Christie", 1, false, nullptr, "Choose your Dead or Alive 3 ISO (Japan or Europe), plus an optional DOA4 ISO for slope throws; build the game first"},
-    {"Import Disc", 1, false, "Custom Soundtracks", "Choose or drop a DOA3, DOA4, DOAXBV ISO or DOA Dimensions .cci to import music; DOA3 adds costumes, DOA4 costumes and hit voices, and DOAXBV sets up swimsuits"},
-    {"Music Folder", 1, false, nullptr, "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
+    {"Music Folder", 1, false, "Custom Music", "Open the user_music folder for your own MP3, WAV and FLAC songs; they appear in the Jukebox as USER"},
     {"Release Check", 1, false, "Release Updates", "Checks GitHub for a newer release and installs it"},
     {"Check at Startup", 2, true, nullptr, "Looks for a newer release automatically when the launcher opens"},
+    {"Backup Account", 1, false, "Support", "Saves your online account to a file you keep. Never share it: whoever has it can play as you"},
+    {"Restore Account", 1, false, nullptr, "Makes a backup file your online account again; the current one is kept as live-identity.bin.bak"},
+    {"Create Bug Report", 1, false, nullptr, "Makes a ZIP of settings and recent logs to attach to an issue; it holds no account, saves or game files"},
+    {"Title", 2, false, nullptr, "Choose which Dead or Alive Ultimate game to launch"},
+    {"Import Disc", 1, false, nullptr, "Choose or drop a DOA (PS1), DOA2 Hardcore (PS2), DOA3, DOA4, DOAXBV, DOAX2, or Dimensions disc to import its music and extras"},
     {"Disc 2 ISO", 1, false, nullptr, ""}, // its information is the build status
     {"Start Game", 1, false, nullptr, "Saves your settings and launches the game (F5 or Start from any page)"},
 };
 static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 
+// The rows' keys in tools/launcher_settings_schema.json, and the choice labels it supplies.
+const std::pair<Item, const char *> kSchemaKeys[] = {
+    {GAME, "game"}, {CHOOSE_ISO, "game_source"}, {RESOLUTION, "height"}, {DISPLAY_MODE, "displayMode"}, {WIDESCREEN, "screen"}, {FPS, "fps"},
+    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {AO, "ambientOcclusion"}, {LIGHTING, "lighting"},
+    {UI_UPSCALE, "uiUpscale"}, {VRR, "vrr"}, {SURROUND, "surround"}, {HIT_VOICES, "hitVoiceVolume"},
+    {VOICE_CHAT, "voiceChat"}, {TEXT_CHAT, "textChat"},
+    {SKIP_INTRO, "skipIntro"}, {MAIN_MENU, "menuCategories"}, {UNLOCKS, "unlockAll"},
+    {EARN_ADDED, "earnAddedCostumes"}, {CPU_COSTUMES, "randomCpuCostumes"}, {ADDED_COSTUMES, "addedCostumes"}, {CHRISTIE, "christie"}, {DEDICATION, "dedicationCard"}, {STAGE_SELECT, "classicStageSelect"},
+    {FREE_CAMERA, "freeCamera"}, {SWIMSUITS, "swimsuits"}, {START_FAVORITE, "swimsuit_start_favorite"},
+    {TEXTURE_DUMP, "textureDump"}, {KEYBOARD_PORT, "keyboardPort"}, {CHECK_UPDATES, "checkUpdates"},
+};
+std::vector<std::string> g_choice_labels[ITEM_COUNT];
+
 struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows; };
 const Page kPages[] = {
-    {"Game", "Starts the game, or builds it from your own Disc 2 ISO", false, {PLAY, CHOOSE_ISO}},
-    {"Video", "Display, frame rate, anti-aliasing, post-processing, aspect ratio, and variable refresh rate", true,
-        {RESOLUTION, DISPLAY_MODE, VRR, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE}},
-    {"Audio", "Surround output, DOA4 hit voice volume, and DOA4 voice import", true,
-        {SURROUND, HIT_VOICES, IMPORT_VOICES}},
-    {"Gameplay", "Boot behavior, unlocks, costumes, swimsuits, free camera, dumps, and controls", true,
-        {SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, DEDICATION, STAGE_SELECT, FREE_CAMERA, SWIMSUITS, START_FAVORITE, IMPORT_COSTUMES, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS, CHRISTIE}},
-    {"Jukebox", "", false, {IMPORT_DISC, MUSIC_FOLDER}},
-    {"Updates", "Checks GitHub for a newer release and installs it", true, {UPDATE, CHECK_UPDATES}},
+    {"Game", "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs", false, {PLAY, GAME, CHOOSE_ISO, IMPORT_DISC}},
+    {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings", true,
+        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, VRR}},
+    {"Audio", "Surround output, DOA4 hit voice volume and online chat", true,
+        {SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT}},
+    {"Gameplay", kGameplayHint, true,
+        {SKIP_INTRO, MAIN_MENU, UNLOCKS, EARN_ADDED, CPU_COSTUMES, ADDED_COSTUMES, CHRISTIE, DEDICATION, STAGE_SELECT, FREE_CAMERA, SWIMSUITS, START_FAVORITE, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS}},
+    {"Jukebox", "", false, {MUSIC_FOLDER}},
+    {"Updates", "Checks GitHub for a newer release and installs it", true,
+        {UPDATE, CHECK_UPDATES, BACKUP_ACCOUNT, RESTORE_ACCOUNT, BUG_REPORT}},
 };
 constexpr int kPageCount = static_cast<int>(std::size(kPages));
 constexpr int kGamePage = 0, kVideoPage = 1, kAudioPage = 2, kGameplayPage = 3, kJukeboxPage = 4, kUpdatePage = 5;
 // The GAME page's rows.
-constexpr int kPlayRow = 0, kDiscRow = 1;
+constexpr int kPlayRow = 0, kGameRow = 1, kDiscRow = 2;
 
 struct Settings {
+    std::string game = "doa2u";
     int height = 0;
     std::string display_mode = "borderless"; // "windowed", "borderless" or "fullscreen"
     int msaa = 8;
@@ -144,10 +176,16 @@ struct Settings {
     bool surround = false;
     bool hit_voices = true;
     std::string hit_voice_volume = "normal"; // "quiet", "normal" or "loud"
+    std::string voice_chat = "muted"; // "muted", "on" or "off"
+    std::string text_chat = "left";   // "left", "stretch", "float" or "off"
     bool skip_intro = false;
     bool check_updates = true;
     bool unlock_all = true;
+    bool earn_added_costumes = false;
     bool random_cpu_costumes = false;
+    bool cpu_doa1_costumes = true;
+    bool added_costumes = true;
+    bool christie = true;
     bool free_camera = false;
     bool swimsuits = true;        // DOAXBV swimsuits from private/doaxbv-path.txt or an .iso in private/
     bool start_favorite = false;  // "swimsuit_start_favorite"
@@ -328,6 +366,47 @@ bool jsonString(const std::string &text, size_t &at)
     return false;
 }
 
+// The comma or closing bracket that ends the value at at, or text.size() when nothing does.
+size_t jsonValueEnd(const std::string &text, size_t at)
+{
+    int depth = 0;
+    bool quoted = false;
+    for (; at < text.size(); ++at) {
+        const char c = text[at];
+        if (quoted) {
+            if (c == '\\') ++at;
+            else if (c == '"') quoted = false;
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == '{' || c == '[') {
+            ++depth;
+        } else if (c == '}' || c == ']') {
+            if (depth == 0) return at; // the enclosing bracket
+            --depth;
+        } else if (c == ',' && depth == 0) {
+            return at;
+        }
+    }
+    return text.size();
+}
+
+// The array's raw elements; empty when raw is not an array.
+std::vector<std::string> jsonElements(const std::string &raw)
+{
+    std::vector<std::string> elements;
+    if (raw.empty() || raw.front() != '[') return elements;
+    for (size_t at = 1; at < raw.size(); ++at) {
+        at = raw.find_first_not_of(" \t\r\n", at);
+        if (at == std::string::npos || raw[at] == ']') break;
+        const size_t end = jsonValueEnd(raw, at);
+        if (end >= raw.size()) break;
+        elements.push_back(raw.substr(at, end - at));
+        if (raw[end] == ']') break;
+        at = end;
+    }
+    return elements;
+}
+
 // The object's top-level keys and raw values, in file order. Values are copied
 // verbatim, so nested objects and arrays survive; false means malformed.
 bool jsonEntries(const std::string &text, std::vector<std::pair<std::string, std::string>> &entries)
@@ -348,24 +427,7 @@ bool jsonEntries(const std::string &text, std::vector<std::pair<std::string, std
         at = text.find_first_not_of(" \t\r\n", ++at);
         if (at == std::string::npos) return false;
         const size_t value_start = at;
-        int depth = 0;
-        bool quoted = false;
-        for (; at < text.size(); ++at) {
-            const char c = text[at];
-            if (quoted) {
-                if (c == '\\') ++at;
-                else if (c == '"') quoted = false;
-            } else if (c == '"') {
-                quoted = true;
-            } else if (c == '{' || c == '[') {
-                ++depth;
-            } else if (c == '}' || c == ']') {
-                if (depth == 0) break; // the object's own brace
-                --depth;
-            } else if (c == ',' && depth == 0) {
-                break;
-            }
-        }
+        at = jsonValueEnd(text, at);
         if (at >= text.size()) return false;
         size_t value_end = at;
         while (value_end > value_start && std::string(" \t\r\n").find(text[value_end - 1]) != std::string::npos)
@@ -447,12 +509,12 @@ std::string installedVersion(const std::string &root)
 }
 
 // Matches rebuild_after_update() in tools/run_game.py: true when a release ZIP's VERSION
-// differs from private/program/receipt.json's version.
-bool needsUpdateRebuild(const std::string &root)
+// differs from the selected game's receipt.json version.
+bool needsUpdateRebuild(const std::string &root, const std::string &game = "doa2u")
 {
     const std::string version = installedVersion(root);
     if (version.empty()) return false;
-    const std::string receipt_path = root + "/private/program/receipt.json";
+    const std::string receipt_path = root + (game == "doa1u" ? "/private/program-doa1u/receipt.json" : "/private/program/receipt.json");
     if (!SDL_GetPathInfo(receipt_path.c_str(), nullptr)) return false;
     std::ifstream file(receipt_path, std::ios::binary);
     if (!file) return true;
@@ -462,51 +524,43 @@ bool needsUpdateRebuild(const std::string &root)
     return entryStr(entries, "version", "") != version;
 }
 
-Settings loadSettings(const std::string &path)
+bool discMissingDoa1u(const std::string &root)
 {
-    Settings settings;
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return settings;
-    const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    std::vector<std::pair<std::string, std::string>> entries;
-    if (!jsonEntries(text, entries)) return settings;
-    settings.height = entryInt(entries, "height", 0);
-    settings.display_mode = entryStr(entries, "displayMode", "borderless");
-    if (settings.display_mode != "windowed" && settings.display_mode != "fullscreen") settings.display_mode = "borderless";
-    settings.msaa = entryInt(entries, "msaa", 8);
-    settings.smaa = entryBool(entries, "smaa", true);
-    settings.sharpen = entryStr(entries, "sharpen", "off");
-    settings.ao = entryBool(entries, "ambientOcclusion", false);
-    settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
-    settings.ui_upscale = entryBool(entries, "uiUpscale", true);
-    settings.menu_categories = entryBool(entries, "menuCategories", true);
-    // Settings saved before 16:10 hold only a widescreen flag.
-    settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
-    settings.fps = entryInt(entries, "fps", 60);
-    settings.vrr = entryBool(entries, "vrr", false);
-    settings.surround = entryBool(entries, "surround", false);
-    settings.hit_voices = entryBool(entries, "hitVoices", true);
-    settings.hit_voice_volume = entryStr(entries, "hitVoiceVolume", "normal");
-    settings.skip_intro = entryBool(entries, "skipIntro", false);
-    settings.check_updates = entryBool(entries, "checkUpdates", true);
-    settings.unlock_all = entryBool(entries, "unlockAll", true);
-    settings.free_camera = entryBool(entries, "freeCamera", false);
-    settings.swimsuits = entryBool(entries, "swimsuits", true);
-    settings.start_favorite = entryBool(entries, "swimsuit_start_favorite", false);
-    settings.random_cpu_costumes = entryBool(entries, "randomCpuCostumes", false);
-    settings.dedication = entryBool(entries, "dedicationCard", true);
-    settings.classic_stage_select = entryBool(entries, "classicStageSelect", false);
-    settings.texture_dump = entryStr(entries, "textureDump", "off");
-    const int kb_port = entryInt(entries, "keyboardPort", 0);
-    settings.keyboard_port = kb_port >= 0 && kb_port < 4 ? kb_port : 0;
-    settings.game_source = entryStr(entries, "game_source", "");
-    return settings;
-}
-
-int hitVoicesChoice(const Settings &settings)
-{
-    return !settings.hit_voices ? 0
-        : settings.hit_voice_volume == "quiet" ? 1 : settings.hit_voice_volume == "loud" ? 3 : 2;
+    const std::string target_path = root + "/private/target.json";
+    std::vector<std::filesystem::path> dirs;
+    bool has_disc = false;
+    if (SDL_GetPathInfo(target_path.c_str(), nullptr)) {
+        has_disc = true;
+        std::ifstream file(target_path, std::ios::binary);
+        if (file) {
+            const std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+            std::vector<std::pair<std::string, std::string>> entries;
+            if (jsonEntries(text, entries)) {
+                const std::string doa1u_path = entryStr(entries, "doa1u_xbe_path", "");
+                if (!doa1u_path.empty() && SDL_GetPathInfo((root + "/" + doa1u_path).c_str(), nullptr))
+                    return false;
+                const std::string xbe_path = entryStr(entries, "xbe_path", "");
+                if (!xbe_path.empty())
+                    dirs.push_back(std::filesystem::path(root + "/" + xbe_path).parent_path());
+            }
+        }
+    }
+    dirs.emplace_back(root + "/private/play-disc");
+    dirs.emplace_back(root + "/private/imported-disc/disc");
+    for (const auto &dir : dirs) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec)) continue;
+        for (const auto &entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (ec) break;
+            if (!entry.is_regular_file(ec)) continue;
+            const std::string name = entry.path().filename().string();
+            if (name.size() > 4 && SDL_strcasecmp(name.c_str() + name.size() - 4, ".xbe") == 0) {
+                has_disc = true;
+                if (SDL_strcasecmp(name.c_str(), "doa1.xbe") == 0) return false;
+            }
+        }
+    }
+    return has_disc;
 }
 
 using SettingEntries = std::vector<std::pair<std::string, std::string>>;
@@ -528,6 +582,62 @@ bool readEntries(const std::string &path, SettingEntries &entries)
     return true;
 }
 
+Settings loadSettings(const std::string &path, SettingEntries *out_entries = nullptr, bool *out_readable = nullptr)
+{
+    Settings settings;
+    SettingEntries entries;
+    const bool readable = readEntries(path, entries);
+    if (out_readable != nullptr) *out_readable = readable;
+    if (!readable) return settings;
+    if (out_entries != nullptr) *out_entries = entries;
+    if (entries.empty()) return settings;
+    settings.game = entryStr(entries, "game", "doa2u");
+    if (settings.game != "doa1u") settings.game = "doa2u";
+    settings.height = entryInt(entries, "height", 0);
+    settings.display_mode = entryStr(entries, "displayMode", "borderless");
+    if (settings.display_mode != "windowed" && settings.display_mode != "fullscreen") settings.display_mode = "borderless";
+    settings.msaa = entryInt(entries, "msaa", 8);
+    settings.smaa = entryBool(entries, "smaa", true);
+    settings.sharpen = entryStr(entries, "sharpen", "off");
+    settings.ao = entryBool(entries, "ambientOcclusion", false);
+    settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
+    settings.ui_upscale = entryBool(entries, "uiUpscale", true);
+    settings.menu_categories = entryBool(entries, "menuCategories", true);
+    // Settings saved before 16:10 hold only a widescreen flag.
+    settings.screen = entryStr(entries, "screen", entryBool(entries, "widescreen", true) ? "16:9" : "4:3");
+    settings.fps = entryInt(entries, "fps", 60);
+    settings.vrr = entryBool(entries, "vrr", false);
+    settings.surround = entryBool(entries, "surround", false);
+    settings.hit_voices = entryBool(entries, "hitVoices", true);
+    settings.hit_voice_volume = entryStr(entries, "hitVoiceVolume", "normal");
+    settings.voice_chat = entryStr(entries, "voiceChat", "muted");
+    settings.text_chat = entryStr(entries, "textChat", "left");
+    settings.skip_intro = entryBool(entries, "skipIntro", false);
+    settings.check_updates = entryBool(entries, "checkUpdates", true);
+    settings.unlock_all = entryBool(entries, "unlockAll", true);
+    settings.free_camera = entryBool(entries, "freeCamera", false);
+    settings.swimsuits = entryBool(entries, "swimsuits", true);
+    settings.start_favorite = entryBool(entries, "swimsuit_start_favorite", false);
+    settings.earn_added_costumes = entryBool(entries, "earnAddedCostumes", false);
+    settings.random_cpu_costumes = entryBool(entries, "randomCpuCostumes", false);
+    settings.cpu_doa1_costumes = entryBool(entries, "cpuDoa1Costumes", true);
+    settings.added_costumes = entryBool(entries, "addedCostumes", true);
+    settings.christie = entryBool(entries, "christie", true);
+    settings.dedication = entryBool(entries, "dedicationCard", true);
+    settings.classic_stage_select = entryBool(entries, "classicStageSelect", false);
+    settings.texture_dump = entryStr(entries, "textureDump", "off");
+    const int kb_port = entryInt(entries, "keyboardPort", 0);
+    settings.keyboard_port = kb_port >= 0 && kb_port < 4 ? kb_port : 0;
+    settings.game_source = entryStr(entries, "game_source", "");
+    return settings;
+}
+
+int hitVoicesChoice(const Settings &settings)
+{
+    return !settings.hit_voices ? 0
+        : settings.hit_voice_volume == "quiet" ? 1 : settings.hit_voice_volume == "loud" ? 3 : 2;
+}
+
 void putEntry(SettingEntries &entries, const char *key, const std::string &value)
 {
     for (auto &entry : entries)
@@ -546,11 +656,24 @@ bool saveHitVoicesOff(const std::string &path)
     return writeEntries(path, entries);
 }
 
-bool saveSettings(const std::string &path, const Settings &settings)
+// Builds and imports read these two; the rest is saved when the launcher closes.
+bool saveExtras(const std::string &path, bool added_costumes, bool christie)
+{
+    SettingEntries entries;
+    if (!readEntries(path, entries)) return false;
+    putEntry(entries, "addedCostumes", added_costumes ? "true" : "false");
+    putEntry(entries, "christie", christie ? "true" : "false");
+    return writeEntries(path, entries);
+}
+
+bool saveSettings(const std::string &path, const Settings &settings,
+                  bool write_voice_chat = true, bool write_text_chat = true,
+                  bool write_cpu_costumes = true)
 {
     SettingEntries entries;
     if (!readEntries(path, entries)) return false;
     const auto put = [&entries](const char *key, const std::string &value) { putEntry(entries, key, value); };
+    put("game", std::string("\"") + settings.game + "\"");
     put("height", std::to_string(settings.height));
     put("displayMode", std::string("\"") + settings.display_mode + "\"");
     put("msaa", std::to_string(settings.msaa));
@@ -572,10 +695,25 @@ bool saveSettings(const std::string &path, const Settings &settings)
     // Off preserves the previously chosen volume (matching pc_settings_store.cpp).
     if (settings.hit_voices)
         put("hitVoiceVolume", std::string("\"") + settings.hit_voice_volume + "\"");
+    // Keep newer in-game chat settings unless this launcher row was edited or missing on disk.
+    if (write_voice_chat || findEntry(entries, "voiceChat") == nullptr) {
+        put("voiceChat", std::string("\"") + settings.voice_chat + "\"");
+    }
+    if (write_text_chat || findEntry(entries, "textChat") == nullptr) {
+        put("textChat", std::string("\"") + settings.text_chat + "\"");
+    }
     put("freeCamera", settings.free_camera ? "true" : "false");
     put("swimsuits", settings.swimsuits ? "true" : "false");
     put("swimsuit_start_favorite", settings.start_favorite ? "true" : "false");
-    put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
+    put("earnAddedCostumes", settings.earn_added_costumes ? "true" : "false");
+    // Keep newer in-game CPU costume settings unless this launcher row was edited or missing on disk.
+    if (write_cpu_costumes || findEntry(entries, "randomCpuCostumes") == nullptr ||
+        findEntry(entries, "cpuDoa1Costumes") == nullptr) {
+        put("randomCpuCostumes", settings.random_cpu_costumes ? "true" : "false");
+        put("cpuDoa1Costumes", settings.cpu_doa1_costumes ? "true" : "false");
+    }
+    put("addedCostumes", settings.added_costumes ? "true" : "false");
+    put("christie", settings.christie ? "true" : "false");
     put("dedicationCard", settings.dedication ? "true" : "false");
     put("classicStageSelect", settings.classic_stage_select ? "true" : "false");
     put("textureDump", std::string("\"") + settings.texture_dump + "\"");
@@ -618,6 +756,31 @@ bool isIsoExtension(const std::string &path)
 bool isCardImageExtension(const std::string &path)
 {
     return endsWithIgnoreCase(path, ".cci") || endsWithIgnoreCase(path, ".3ds");
+}
+
+bool isDiscArchiveFile(const std::string &path)
+{
+    const std::string name = baseName(path);
+    return SDL_strcasecmp(name.c_str(), "bgm.afs") == 0
+        || SDL_strcasecmp(name.c_str(), "snd.afs") == 0
+        || SDL_strcasecmp(name.c_str(), "datahdd.afs") == 0
+        || SDL_strcasecmp(name.c_str(), "datadvd.afs") == 0
+        || SDL_strcasecmp(name.c_str(), "bgm.ssw") == 0;
+}
+
+std::string normalizeDiscPick(const std::string &path)
+{
+    SDL_PathInfo info;
+    if (!isDiscArchiveFile(path) || !SDL_GetPathInfo(path.c_str(), &info) || info.type != SDL_PATHTYPE_FILE)
+        return path;
+    const std::filesystem::path parent = std::filesystem::path(path).parent_path();
+    if (parent.empty()) return path;
+    if (SDL_strcasecmp(baseName(path).c_str(), "bgm.ssw") == 0
+        && SDL_strcasecmp(parent.filename().string().c_str(), "sound") == 0) {
+        const std::filesystem::path romfs = parent.parent_path();
+        return romfs.empty() ? parent.string() : romfs.string();
+    }
+    return parent.string();
 }
 
 // Same canonical names private/keyboard.json uses (recomp-runtime/input_bindings.c).
@@ -805,6 +968,7 @@ struct Launcher {
     bool hover_cancel = false, hover_play = false, hover_reset = false, hover_discord = false;
     bool in_page = true;
     bool built = false;
+    bool disc_missing_doa1u = false;
     bool needs_rebuild = false;
     bool update_build = false;
     bool updater_available = false;
@@ -815,13 +979,12 @@ struct Launcher {
     Uint64 reset_armed_until = 0;
     // Builds and imports share a single child process slot and separate logs under private/.
     // task_progress sits in its own banner so row descriptions stay visible on every page during builds.
-    std::string game_source, notice, task_progress;
+    std::string game_source, notice, task_progress, imported_discs_summary;
     SDL_Process *build = nullptr;
-    enum class TaskKind { Build, Christie, Costumes, Soundtrack, Voices };
+    enum class TaskKind { Build, Import };
     TaskKind task_kind = TaskKind::Build;
-    enum class Disc { None, Game, Doa3, Doa4, ImportDisc, Voices, Costumes };
+    enum class Disc { None, Game, ImportDisc, BackupAccount, RestoreAccount }; // what the open file dialog is for
     Disc picking = Disc::None;
-    std::string doa3;
     SDL_Process *optional_plan = nullptr;
     std::vector<OptionalDisc> optional_discs;
     size_t optional_prompt_index = 0;
@@ -829,6 +992,9 @@ struct Launcher {
     bool waiting_optional_file = false;
     std::string voice_receipt_before_build;
     bool hit_voices_edited_during_task = false;
+    bool voice_chat_edited = false;
+    bool text_chat_edited = false;
+    bool cpu_costumes_edited = false;
     std::string optional_last_error;
     // Disc detection via tools/import_soundtrack.py --detect.
     SDL_Process *detect = nullptr;
@@ -877,12 +1043,47 @@ struct Launcher {
     int hover_binding = -1;
     bool hover_bind_defaults = false, hover_bind_cancel = false, hover_bind_save = false;
 
-    const std::vector<int> &rows() const { return kPages[menu].rows; }
+    bool doa1uSelected() const { return choice[GAME] == 1; }
+    std::string selectedGame() const { return kGames[choice[GAME] & 1]; }
+    bool isPageVisible(int m) const { return !(doa1uSelected() && m == kJukeboxPage); }
+    // Settings only DOA2U honours (runner.cpp) stay hidden while DOA1U is selected.
+    bool isItemVisible(int item) const
+    {
+        if (!doa1uSelected()) return true;
+        switch (item) {
+        case HIT_VOICES: case SKIP_INTRO: case MAIN_MENU: case UNLOCKS:
+        case EARN_ADDED: case CPU_COSTUMES: case ADDED_COSTUMES: case CHRISTIE: case FREE_CAMERA: case SWIMSUITS: case START_FAVORITE:
+        case DEDICATION: case STAGE_SELECT: case TEXTURE_DUMP: case IMPORT_DISC: case MUSIC_FOLDER:
+            return false;
+        default:
+            return true;
+        }
+    }
+    std::vector<int> rows() const
+    {
+        std::vector<int> visible;
+        for (int item : kPages[menu].rows)
+            if (isItemVisible(item)) visible.push_back(item);
+        return visible;
+    }
+    void refreshGameState()
+    {
+        const std::string game = selectedGame();
+        disc_missing_doa1u = game == "doa1u" && discMissingDoa1u(root);
+        const char *runner = game == "doa1u" ? "/build/recomp-program/recomp_doa1u_runner"
+            : "/build/recomp-program/recomp_program_runner";
+        built = !disc_missing_doa1u && SDL_GetPathInfo((root + runner).c_str(), nullptr);
+        needs_rebuild = built && needsUpdateRebuild(root, game);
+        if (window != nullptr)
+            SDL_SetWindowTitle(window, doa1uSelected() ? "Dead or Alive 1 Ultimate" : "Dead or Alive 2 Ultimate");
+        if (!isPageVisible(menu)) { menu = kGamePage; row = 0; scroll_px = 0; }
+        clampScroll();
+    }
     bool hasTask() const { return build != nullptr || optional_plan != nullptr || waiting_optional_file || detect != nullptr; }
     bool hasTaskBar() const { return hasTask() || installing; }
     bool canCancelTask() const { return build != nullptr || optional_plan != nullptr || detect != nullptr; }
     float listStartY() const { return menu == kGamePage ? kGameListTopY : kListTopY; }
-    float listBottom() const { return hasTaskBar() ? kTaskBarY - 6 : kFooterY - 4; }
+    float listBottom() const { return hasTaskBar() ? kTaskBarY - 6 : kFooterY - 8; }
     float currentRowH() const { return menu == kGamePage ? kGameRowH : kRowH; }
 
     int rowIndexOf(int item) const
@@ -953,6 +1154,7 @@ struct Launcher {
 
     static std::string choiceText(int item, int value)
     {
+        if (value >= 0 && value < static_cast<int>(g_choice_labels[item].size())) return g_choice_labels[item][value];
         switch (item) {
         case RESOLUTION: return std::to_string(kHeights[value]) + "p";
         case DISPLAY_MODE: return kDisplayLabels[value];
@@ -964,14 +1166,17 @@ struct Launcher {
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
         case HIT_VOICES: return kHitVoiceLabels[value];
+        case VOICE_CHAT: return kVoiceChatLabels[value];
+        case TEXT_CHAT: return kTextChatLabels[value];
         case SKIP_INTRO: return value ? "Skip" : "Play";
         case MAIN_MENU: return value ? "Original" : "Grouped";
         case UNLOCKS: return value ? "Earn" : "Everything";
-        case CPU_COSTUMES: return value ? "Random" : "Default";
+        case CPU_COSTUMES: return value == 2 ? "No DOA1" : value ? "Random" : "Default";
         case DEDICATION: return value ? "Hide" : "Show";
         case STAGE_SELECT: return value ? "Original" : "Wide Hero";
         case TEXTURE_DUMP: return kDumpLabels[value];
         case KEYBOARD_PORT: return kKeyboardPortLabels[value & 3];
+        case GAME: return kGameLabels[value & 1];
         default: return value ? "On" : "Off";
         }
     }
@@ -979,12 +1184,56 @@ struct Launcher {
     std::string valueText(int item) const
     {
         if (item == UPDATE) return update != nullptr ? "Working" : pending.empty() ? "Check" : "Install";
-        if (item == CHOOSE_ISO || item == CHRISTIE || item == IMPORT_DISC || item == IMPORT_VOICES) return "Choose ISO";
-        if (item == IMPORT_COSTUMES) return "Choose Disc";
+        if (item == CHOOSE_ISO) return "Choose ISO";
+        if (item == IMPORT_DISC) return "Choose Disc";
         if (item == MUSIC_FOLDER) return "Open";
+        if (item == BACKUP_ACCOUNT) return "Backup";
+        if (item == RESTORE_ACCOUNT) return "Restore";
+        if (item == BUG_REPORT) return "Create";
         if (item == KEY_BINDINGS) return "Open Editor";
         if (item == PLAY) return "Launch";
         return choiceText(item, choice[item]);
+    }
+
+    std::string importedDiscsSummary() const
+    {
+        std::error_code ec;
+        std::vector<std::string> imported;
+        if (std::filesystem::is_regular_file(root + "/mods/doa1ps1-costumes/costumes/._doa1ps1_manifest.json", ec))
+            imported.emplace_back("DOA1");
+        if (std::filesystem::is_regular_file(root + "/mods/doa2hc-costumes/costumes/._doa2hc_manifest.json", ec))
+            imported.emplace_back("DOA2HC");
+        if (std::filesystem::is_regular_file(root + "/jukebox/doa3/tracks.txt", ec)
+            || std::filesystem::is_regular_file(root + "/mods/.doa3-costumes.json", ec)
+            || std::filesystem::is_regular_file(root + "/private/christie/christie.bin", ec))
+            imported.emplace_back("DOA3");
+        if (std::filesystem::is_regular_file(root + "/jukebox/doa4/tracks.txt", ec)
+            || std::filesystem::is_regular_file(root + "/private/doa4-voice-all/.import-complete", ec)
+            || std::filesystem::is_regular_file(root + "/mods/.doa4-costumes.json", ec))
+            imported.emplace_back("DOA4");
+        bool has_doaxbv_path = false;
+        {
+            std::ifstream file(root + "/private/doaxbv-path.txt");
+            std::string line;
+            if (std::getline(file, line))
+                has_doaxbv_path = line.find_first_not_of(" \t\r\n") != std::string::npos;
+        }
+        if (std::filesystem::is_regular_file(root + "/jukebox/doaxbv/tracks.txt", ec) || has_doaxbv_path)
+            imported.emplace_back("DOAX");
+        if (std::filesystem::is_regular_file(root + "/private/doax2-suits.pack", ec))
+            imported.emplace_back("DOAX2");
+        if (std::filesystem::is_regular_file(root + "/jukebox/doad/tracks.txt", ec))
+            imported.emplace_back("DOAD");
+        if (imported.empty()) return "Optional discs";
+        std::string text;
+        for (size_t i = 0; i < imported.size(); ++i)
+            text += (i == 0 ? "" : ", ") + imported[i];
+        return text;
+    }
+
+    void refreshImportedDiscsSummary()
+    {
+        imported_discs_summary = importedDiscsSummary();
     }
 
     std::string rowDetail(int item) const
@@ -993,6 +1242,7 @@ struct Launcher {
             if (game_source.empty()) return "No ISO selected";
             return baseName(game_source);
         }
+        if (item == IMPORT_DISC) return imported_discs_summary;
         if (item == UPDATE) {
             if (!pending.empty()) return "v" + pending + " available";
             return updater_available ? "Up to date" : "Source checkout";
@@ -1004,6 +1254,10 @@ struct Launcher {
     {
         choice[item] = value;
         if (item == HIT_VOICES && build != nullptr) hit_voices_edited_during_task = true;
+        if (item == VOICE_CHAT) voice_chat_edited = true;
+        if (item == TEXT_CHAT) text_chat_edited = true;
+        if (item == CPU_COSTUMES) cpu_costumes_edited = true;
+        if (item == GAME) refreshGameState();
     }
 
     void change(int item, int step)
@@ -1017,21 +1271,6 @@ struct Launcher {
         if (!status.empty()) return status;
         if (!pending.empty()) return "Version " + pending + " is available. Choose Install";
         return kRows[UPDATE].info;
-    }
-
-    std::string costumeImportInfo() const
-    {
-        std::ifstream file(root + "/private/doaxbv-path.txt");
-        std::string line;
-        if (std::getline(file, line)) {
-            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
-            while (!line.empty() && (line.back() == '/' || line.back() == '\\')) line.pop_back();
-            if (!line.empty()) {
-                const std::string name = baseName(line);
-                return "DOA3, DOA4, or DOAXBV disc, or DOA5LR's game.exe (DOAXBV: " + name + ")";
-            }
-        }
-        return "Choose a DOA3, DOA4, or DOAXBV disc, or DOA5LR's game.exe, for costumes or swimsuits";
     }
 
     // The albums tools/import_soundtrack.py has put in jukebox/ for the game's Jukebox.
@@ -1050,15 +1289,17 @@ struct Launcher {
         if (!albums.empty()) {
             std::string text = "In the Jukebox: DOA2U";
             for (const std::string &album : albums) text += ", " + album;
-            return text + ". Import another disc to add its soundtrack";
+            return text + ". Import more discs on the Game page";
         }
-        return "Import your DOA3, DOA4, DOAXBV or DOA Dimensions disc to add its soundtrack to the in-game Jukebox";
+        return "Import a DOA3, DOA4, DOAXBV, or Dimensions disc on the Game page to add its soundtrack";
     }
 
     std::string pageInfo() const
     {
         if (menu == kUpdatePage) return updateStatus();
         if (menu == kJukeboxPage) return jukeboxStatus();
+        if (doa1uSelected() && menu == kAudioPage) return "Surround output and online chat";
+        if (doa1uSelected() && menu == kGameplayPage) return "Keyboard controls";
         return kPages[menu].info;
     }
 
@@ -1066,7 +1307,7 @@ struct Launcher {
     {
         if (item == CHOOSE_ISO) return buildStatus();
         if (item == UPDATE) return updateStatus();
-        if (item == IMPORT_COSTUMES) return costumeImportInfo();
+        if (item == PLAY && !doa1uSelected()) return kPlayHint;
         return kRows[item].info;
     }
 
@@ -1528,7 +1769,7 @@ struct Launcher {
         if (nl != std::string::npos) output.erase(0, nl + 1);
         if (code == 0 && was_installing) {
             pending.clear();
-            needs_rebuild = built && (needs_rebuild || needsUpdateRebuild(root));
+            needs_rebuild = built && (needs_rebuild || needsUpdateRebuild(root, selectedGame()));
             status = output.empty() ? "You have the latest version"
                 : "Updated to " + output + "; reopen to rebuild the game";
             notice = status;
@@ -1558,8 +1799,9 @@ struct Launcher {
     // ---------------------------------------------------------------------------------------
     static bool isButton(int item)
     {
-        return item == UPDATE || item == CHOOSE_ISO || item == PLAY || item == CHRISTIE || item == IMPORT_COSTUMES ||
-            item == MUSIC_FOLDER || item == IMPORT_DISC || item == IMPORT_VOICES || item == KEY_BINDINGS;
+        return item == UPDATE || item == CHOOSE_ISO || item == PLAY ||
+            item == MUSIC_FOLDER || item == IMPORT_DISC || item == KEY_BINDINGS ||
+            item == BACKUP_ACCOUNT || item == RESTORE_ACCOUNT || item == BUG_REPORT;
     }
 
     void resetCurrentPage()
@@ -1577,39 +1819,84 @@ struct Launcher {
         }
     }
 
+    static bool openFolder(const std::filesystem::path &folder)
+    {
+        std::string url = "file://";
+        for (unsigned char c : folder.string()) {
+            if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
+            else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
+        }
+        return SDL_OpenURL(url.c_str());
+    }
+
     void openMusicFolder()
     {
         std::error_code error;
         const std::filesystem::path folder = std::filesystem::absolute(root + "/user_music", error);
         if (folder.empty()) return;
         std::filesystem::create_directories(folder, error);
-        std::string url = "file://";
-        for (unsigned char c : folder.string()) {
-            if (std::isalnum(c) || std::strchr("/-._~", c)) url += static_cast<char>(c);
-            else { char hex[4]; std::snprintf(hex, sizeof hex, "%%%02X", c); url += hex; }
-        }
-        if (SDL_OpenURL(url.c_str()))
+        if (openFolder(folder))
             notice = "Put MP3, WAV or FLAC songs in user_music; they appear in the Jukebox as USER";
         else
             notice = "Open " + folder.string() + " for your own songs";
+    }
+
+    // Runs a short tools/support_tools.py command and shows its last line; false when it failed.
+    bool runSupport(const char *command, const char *path = nullptr, const char *option = nullptr)
+    {
+        if (hasTask() || installing) { notice = "Wait for the current task to finish"; return false; }
+        const std::string python = pythonExecutable(), script = root + "/tools/support_tools.py";
+        const char *args[] = {python.c_str(), script.c_str(), command, path, option, nullptr};
+        SDL_Process *support = SDL_CreateProcess(args, true);
+        if (support == nullptr) { notice = std::string("Cannot run python3: ") + SDL_GetError(); return false; }
+        int code = 1;
+        char *data = static_cast<char *>(SDL_ReadProcess(support, nullptr, &code));
+        SDL_DestroyProcess(support);
+        std::string output(data != nullptr ? data : "");
+        SDL_free(data);
+        output.erase(output.find_last_not_of(" \r\n") + 1);
+        output.erase(0, output.rfind('\n') + 1);
+        notice = output.empty() ? "support_tools.py failed" : output;
+        return code == 0 && !output.empty();
+    }
+
+    void createBugReport()
+    {
+        if (!runSupport("bug-report")) return;
+        const std::filesystem::path report = notice;
+        openFolder(report.parent_path());
+        notice = "Created " + report.filename().string() + ". Attach it to your issue";
+    }
+
+    void restoreAccount(const char *path)
+    {
+        const SDL_MessageBoxButtonData buttons[] = {
+            {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"},
+            {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Restore"},
+        };
+        SDL_MessageBoxData box{};
+        box.flags = SDL_MESSAGEBOX_WARNING;
+        box.window = window;
+        box.title = "Restore Account";
+        box.message = "Replace the online account on this computer with this backup?";
+        box.numbuttons = static_cast<int>(std::size(buttons));
+        box.buttons = buttons;
+        int chosen = 0;
+        if (SDL_ShowMessageBox(&box, &chosen) && chosen == 1) runSupport("restore-identity", path);
     }
 
     int activate(int item)
     {
         if (!isButton(item)) { change(item, 1); return -1; }
         if (item == PLAY) return play();
-        if (item == CHRISTIE) {
-            if (!built) notice = "Build the game first, then import Christie";
-            else chooseDisc(Disc::Doa3);
-            return -1;
-        }
-        if (item == IMPORT_COSTUMES) { chooseDisc(Disc::Costumes); return -1; }
         if (item == CHOOSE_ISO) { chooseDisc(Disc::Game); return -1; }
         if (item == IMPORT_DISC) { chooseDisc(Disc::ImportDisc); return -1; }
-        if (item == IMPORT_VOICES) { chooseDisc(Disc::Voices); return -1; }
         if (item == KEY_BINDINGS) { openBindings(); return -1; }
         if (item == UPDATE) { startUpdate(false); return -1; }
         if (item == MUSIC_FOLDER) { openMusicFolder(); return -1; }
+        if (item == BACKUP_ACCOUNT) { chooseDisc(Disc::BackupAccount); return -1; }
+        if (item == RESTORE_ACCOUNT) { chooseDisc(Disc::RestoreAccount); return -1; }
+        if (item == BUG_REPORT) { createBugReport(); return -1; }
         return -1;
     }
 
@@ -1633,8 +1920,11 @@ struct Launcher {
             const std::string version = installedVersion(root);
             return "Updated to " + (version.empty() ? std::string("a new version") : version) + ". Choose Play to rebuild";
         }
+        if (disc_missing_doa1u) return "No Doa1.xbe found on the imported disc";
         return (game_source.empty() ? std::string("No disc chosen. ") : "Disc: " + baseName(game_source) + ". ")
-            + (built ? "Built. Updates build again when the game starts" : "Not built yet: choose or drop your Disc 2 ISO to build the game");
+            + (built ? "Built. Updates build again when the game starts"
+               : doa1uSelected() ? "DOA1 Ultimate is not built yet: choose or drop your Disc 2 ISO"
+               : "Not built yet: choose or drop your Disc 2 ISO to build the game");
     }
 
     void useDisc(const std::string &path)
@@ -1681,36 +1971,24 @@ struct Launcher {
         if (picking != Disc::None) return;
         if (hasTask() || installing) { notice = "Wait for the current task to finish"; return; }
         static SDL_DialogFileFilter iso[] = {{"Xbox disc image", "iso;xiso"}, {"All files", "*"}};
-        static SDL_DialogFileFilter costume_disc[] = {{"DOA3 / DOA4 / DOAXBV disc, DOA5LR game.exe", "iso;xiso;afs;exe"}, {"All files", "*"}};
-        static SDL_DialogFileFilter import_disc[] = {{"Dead or Alive disc image", "iso;xiso;cci;3ds"}, {"All files", "*"}};
-        static SDL_DialogFileFilter voice_disc[] = {{"Xbox 360 disc image", "iso;xiso"}, {"All files", "*"}};
+        static SDL_DialogFileFilter account[] = {{"Account file", "bin;bak"}, {"All files", "*"}};
+        static SDL_DialogFileFilter import_disc[] = {{"DOA discs and DOA5LR game.exe", "iso;xiso;cue;cci;3ds;afs;ssw;exe"}, {"All files", "*"}};
         picking = disc;
         const SDL_PropertiesID props = SDL_CreateProperties();
         SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_WINDOW_POINTER, window);
-        SDL_DialogFileFilter *filters = iso;
-        if (disc == Disc::Costumes) filters = costume_disc;
-        else if (disc == Disc::ImportDisc) filters = import_disc;
-        else if (disc == Disc::Voices) filters = voice_disc;
-        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, filters);
+        SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, disc == Disc::ImportDisc ? import_disc : disc == Disc::Game ? iso : account);
         SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 2);
         if (disc == Disc::Game)
             SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Dead or Alive Ultimate Disc 2 ISO");
-        else if (disc == Disc::Costumes)
+        else if (disc == Disc::BackupAccount) {
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Backup your online account");
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_LOCATION_STRING, "live-identity.bin");
+        } else if (disc == Disc::RestoreAccount)
+            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING, "Restore your online account from a backup");
+        else
             SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
-                "Choose a DOA3, DOA4, or DOAXBV disc (.iso, or datahdd.afs in an extracted DOAXBV folder), or DOA5LR's game.exe");
-        else if (disc == Disc::Doa3)
-            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
-                "Import Christie from your Dead or Alive 3 ISO (Japan or Europe)");
-        else if (disc == Disc::Doa4)
-            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
-                "Choose your Dead or Alive 4 ISO for Christie's slope throws");
-        else if (disc == Disc::ImportDisc)
-            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
-                "Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc image");
-        else if (disc == Disc::Voices)
-            SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
-                "Import voices from your Dead or Alive 4 ISO");
-        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, discChosen, nullptr, props);
+                "Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, 5 Last Round (game.exe), Xtreme Beach Volleyball, Xtreme 2, or Dimensions");
+        SDL_ShowFileDialogWithProperties(disc == Disc::BackupAccount ? SDL_FILEDIALOG_SAVEFILE : SDL_FILEDIALOG_OPENFILE, discChosen, nullptr, props);
         SDL_DestroyProperties(props);
     }
 
@@ -1762,18 +2040,22 @@ struct Launcher {
             notice = text;
             return;
         }
-        if (last == "doa3" || last == "doa4" || last == "doaxbv" || last == "doad") {
-            startDiscImport(path);
+        if (last == "doa3" || last == "doa4" || last == "doa5" || last == "doaxbv" || last == "doax2" || last == "doad" || last == "playstation") {
+            if (doa1uSelected()) notice = "Soundtrack and costume imports are for DOA2 Ultimate; switch Title to DOA2 Ultimate first";
+            else startDiscImport(path);
         } else if (last == "doa2u" && fallback) {
             useDisc(path);
         } else if (isCardImageExtension(path)) {
             notice = "Choose a decrypted Dead or Alive Dimensions .cci or .3ds image to import.";
         } else if (last == "doa2u") {
-            notice = "That is your Disc 2 ISO; choose it on the Game page to build the game.";
+            std::error_code ec;
+            notice = std::filesystem::is_directory(path, ec)
+                ? "That is a Disc 2 folder; choose your Disc 2 .iso or .xiso on the Game page to build."
+                : "That is your Disc 2 ISO; choose Disc 2 ISO above to build the game.";
         } else if (fallback) {
-            notice = name + " is not Disc 2 or a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc.";
+            notice = name + " is not Disc 2 or a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc.";
         } else {
-            notice = "Choose a Dead or Alive 3, 4, Xtreme Beach Volleyball or Dimensions disc to import.";
+            notice = "Choose a Dead or Alive (PS1), 2: Hardcore (PS2), 3, 4, Xtreme Beach Volleyball, Xtreme 2, or Dimensions disc to import.";
         }
     }
 
@@ -1783,28 +2065,13 @@ struct Launcher {
         if (installing) { notice = "Wait for the update to finish"; return; }
         const std::string python = pythonExecutable();
         const std::string script = root + "/tools/import_soundtrack.py";
-        const std::vector<const char *> args{python.c_str(), script.c_str(), path.c_str()};
-        startTask(args, TaskKind::Soundtrack);
+        const std::vector<const char *> args{python.c_str(), script.c_str(), "--refresh", path.c_str()};
+        startTask(args, TaskKind::Import);
         if (build == nullptr) return;
-        menu = kJukeboxPage;
+        menu = kGamePage;
         in_page = true;
         row = rowIndexOf(IMPORT_DISC);
-        scroll_px = 0;
-    }
-
-    void startVoicesImport(const std::string &path)
-    {
-        if (hasTask()) { notice = "Wait for the current task to finish"; return; }
-        if (installing) { notice = "Wait for the update to finish"; return; }
-        const std::string python = pythonExecutable();
-        const std::string script = root + "/tools/import_doa4_voices.py";
-        const std::vector<const char *> args{python.c_str(), script.c_str(), path.c_str()};
-        startTask(args, TaskKind::Voices);
-        if (build == nullptr) return;
-        menu = kAudioPage;
-        in_page = true;
-        row = rowIndexOf(IMPORT_VOICES);
-        scroll_px = 0;
+        clampScroll();
     }
 
     void discPicked(const char *path)
@@ -1813,46 +2080,9 @@ struct Launcher {
         picking = Disc::None;
         if (!path || disc == Disc::None) return;
         if (disc == Disc::Game) { useDisc(path); return; }
-        if (disc == Disc::ImportDisc) { startDetect(path, false); return; }
-        if (disc == Disc::Voices) { startVoicesImport(path); return; }
-        if (hasTask() || installing) { notice = "Wait for the current task to finish"; return; }
-        if (disc == Disc::Costumes) {
-            const std::string python = pythonExecutable();
-            const std::string script = root + "/tools/optional_discs.py";
-            const std::vector<const char *> args{python.c_str(), script.c_str(), "--import-costumes", path};
-            startTask(args, TaskKind::Costumes);
-            if (build != nullptr) {
-                menu = kGameplayPage;
-                in_page = true;
-                row = rowIndexOf(IMPORT_COSTUMES);
-                scroll_px = 0;
-            }
-            return;
-        }
-        if (!built) { notice = "Build the game first, then import Christie"; return; }
-        if (disc == Disc::Doa3) {
-            doa3 = path;
-            const SDL_MessageBoxButtonData buttons[] = {
-                {0, 1, "Yes"}, {0, 2, "No"}, {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel"}
-            };
-            const SDL_MessageBoxData prompt{SDL_MESSAGEBOX_INFORMATION, window, "Import DOA3 Christie",
-                "Also choose a Dead or Alive 4 ISO to add Christie's slope throws?", 3, buttons, nullptr};
-            int answer = 0;
-            if (!SDL_ShowMessageBox(&prompt, &answer)) return;
-            if (answer == 1) { chooseDisc(Disc::Doa4); return; }
-            if (answer != 2) return;
-        }
-        const std::string python = pythonExecutable();
-        const std::string script = root + "/tools/import_christie.py";
-        std::vector<const char *> args{python.c_str(), script.c_str(), doa3.c_str()};
-        if (disc == Disc::Doa4) args.insert(args.end(), {"--doa4", path});
-        startTask(args, TaskKind::Christie);
-        if (build != nullptr) {
-            menu = kGameplayPage;
-            in_page = true;
-            row = rowIndexOf(CHRISTIE);
-            scroll_px = 0;
-        }
+        if (disc == Disc::ImportDisc) { startDetect(normalizeDiscPick(path), false); return; }
+        if (disc == Disc::BackupAccount) runSupport("backup-identity", path, "--overwrite");
+        if (disc == Disc::RestoreAccount) restoreAccount(path);
     }
 
     // Drops are checked the same way as choosing Import Disc or the macOS/Windows launchers.
@@ -1863,13 +2093,21 @@ struct Launcher {
         if (hasTask()) { notice = "Wait for the current task to finish"; return; }
         if (installing) { notice = "Wait for the update to finish"; return; }
         const std::string path = data;
-        if (!isIsoExtension(path) && !isCardImageExtension(path)) {
-            notice = "Drop a Disc 2 .iso/.xiso, a DOA3/DOA4/DOAXBV disc image, or a decrypted Dimensions .cci/.3ds";
+        SDL_PathInfo info;
+        if (!SDL_GetPathInfo(path.c_str(), &info)) {
+            notice = "Drop a Dead or Alive disc image or extracted folder";
             return;
         }
-        SDL_PathInfo info;
-        if (!SDL_GetPathInfo(path.c_str(), &info) || info.type != SDL_PATHTYPE_FILE) {
-            notice = "Drop a Dead or Alive disc image file";
+        if (info.type == SDL_PATHTYPE_DIRECTORY) {
+            startDetect(path, false);
+            return;
+        }
+        if (info.type == SDL_PATHTYPE_FILE && isDiscArchiveFile(path)) {
+            startDetect(normalizeDiscPick(path), false);
+            return;
+        }
+        if (info.type != SDL_PATHTYPE_FILE || (!isIsoExtension(path) && !isCardImageExtension(path) && !endsWithIgnoreCase(path, ".cue"))) {
+            notice = "Drop a Disc 2 .iso/.xiso, a PlayStation DOA .cue/.iso, a DOA3/DOA4/DOAXBV/DOAX2 disc image or folder, or a decrypted Dimensions .cci/.3ds";
             return;
         }
         startDetect(path, true);
@@ -1888,6 +2126,7 @@ struct Launcher {
         if (hasTask()) return;
         if (installing) { notice = "Wait for the update to finish"; return; }
         if (game_source.empty()) { notice = "Choose your Disc 2 ISO first"; return; }
+        if (!saveTaskSettings()) return;
         optional_discs.clear();
         optional_prompt_index = 0;
         optional_last_error.clear();
@@ -2092,18 +2331,20 @@ struct Launcher {
 
     static const char *taskLogPath(TaskKind kind)
     {
-        switch (kind) {
-        case TaskKind::Christie: return "/private/christie-import.log";
-        case TaskKind::Costumes: return "/private/costume-import.log";
-        case TaskKind::Soundtrack: return "/private/import.log";
-        case TaskKind::Voices: return "/private/voice-import.log";
-        default: return "/private/build.log";
-        }
+        return kind == TaskKind::Import ? "/private/import.log" : "/private/build.log";
+    }
+
+    bool saveTaskSettings()
+    {
+        SDL_CreateDirectory((root + "/private").c_str());
+        if (saveExtras(root + "/private/launcher.json", choice[ADDED_COSTUMES] != 0, choice[CHRISTIE] != 0)) return true;
+        notice = "Cannot save private/launcher.json";
+        return false;
     }
 
     void startTask(const std::vector<const char *> &command, TaskKind kind)
     {
-        SDL_CreateDirectory((root + "/private").c_str());
+        if (!saveTaskSettings()) return;
         const std::string log = root + taskLogPath(kind);
         const char *shell = "export PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8; log=$1; shift; "
                             "if command -v setsid >/dev/null; then exec setsid \"$@\" >\"$log\" 2>&1 </dev/null; fi; "
@@ -2113,10 +2354,7 @@ struct Launcher {
         args.push_back(nullptr);
         build = SDL_CreateProcess(args.data(), false);
         if (build == nullptr) {
-            notice = std::string(kind == TaskKind::Christie ? "Cannot start Christie import: "
-                : kind == TaskKind::Costumes ? "Cannot start costume import: "
-                : kind == TaskKind::Soundtrack ? "Cannot start soundtrack import: "
-                : kind == TaskKind::Voices ? "Cannot start voice import: "
+            notice = std::string(kind == TaskKind::Import ? "Cannot start disc import: "
                 : "Cannot start the build: ") + SDL_GetError();
             return;
         }
@@ -2127,10 +2365,7 @@ struct Launcher {
         next_log = 0;
         stop_armed = false;
         task_kind = kind;
-        task_progress = kind == TaskKind::Christie ? "Importing Christie..."
-            : kind == TaskKind::Costumes ? "Importing costumes..."
-            : kind == TaskKind::Soundtrack ? "Importing soundtrack..."
-            : kind == TaskKind::Voices ? "Importing DOA4 voices..."
+        task_progress = kind == TaskKind::Import ? "Importing disc..."
             : (update_build ? "REBUILDING 00:00 Starting..." : "BUILDING 00:00 Starting...");
         notice.clear();
     }
@@ -2159,6 +2394,21 @@ struct Launcher {
         return text.find(needle) != std::string::npos;
     }
 
+    std::string logLastLineWithPrefix(const char *rel, const std::string &prefix) const
+    {
+        std::ifstream file(root + rel, std::ios::binary);
+        if (!file) return "";
+        std::string found;
+        for (std::string line; std::getline(file, line);) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            const size_t start = line.find_first_not_of(" \t");
+            if (start == std::string::npos) continue;
+            const std::string trimmed = line.substr(start);
+            if (trimmed.rfind(prefix, 0) == 0) found = trimmed;
+        }
+        return found;
+    }
+
     // After a voice import, Hit Voices turns on unless the player switched it off mid-task.
     // Returns false when that Off could not be saved over the importer's On.
     bool settleHitVoices(int imported)
@@ -2181,11 +2431,8 @@ struct Launcher {
                 const Uint64 seconds = (now - build_start) / 1000;
                 char clock[16];
                 std::snprintf(clock, sizeof clock, "%02d:%02d ", static_cast<int>(seconds / 60), static_cast<int>(seconds % 60));
-                const char *label = task_kind == TaskKind::Build ? (update_build ? "REBUILDING " : "BUILDING ")
-                    : task_kind == TaskKind::Christie ? "IMPORTING CHRISTIE "
-                    : task_kind == TaskKind::Costumes ? "IMPORTING COSTUMES "
-                    : task_kind == TaskKind::Soundtrack ? "IMPORTING "
-                    : "IMPORTING VOICES ";
+                const char *label = task_kind == TaskKind::Import ? "IMPORTING "
+                    : (update_build ? "REBUILDING " : "BUILDING ");
                 const std::string tail = logTail(taskLogPath(task_kind));
                 task_progress = utf8Truncate(std::string(label) + clock + (tail.empty() ? std::string("...") : tail), 120);
             }
@@ -2197,22 +2444,8 @@ struct Launcher {
         stop_armed = false;
         const TaskKind finished = task_kind;
         task_kind = TaskKind::Build;
-        if (finished == TaskKind::Christie) {
-            notice = code == 0 ? "Christie imported. Pick her at the end of the second row on Character Select"
-                               : "Christie import failed; see private/christie-import.log";
-            return;
-        }
-        if (finished == TaskKind::Costumes) {
-            const std::string tail = logTail("/private/costume-import.log");
-            if (code == 0) {
-                notice = tail.empty() ? "Costumes imported." : utf8Truncate(tail, 140);
-            } else {
-                const std::string head = tail.empty() ? "Costume import failed" : "Costume import failed: " + tail;
-                notice = utf8Truncate(head, 140) + " (see private/costume-import.log)";
-            }
-            return;
-        }
-        if (finished == TaskKind::Soundtrack) {
+        if (finished == TaskKind::Import) {
+            refreshImportedDiscsSummary();
             const auto logged = [this](const char *text) { return logContains("/private/import.log", text); };
             if (code == 0) {
                 const std::string tail = logTail("/private/import.log");
@@ -2225,9 +2458,26 @@ struct Launcher {
                 const auto join = [](std::string &list, const char *separator, const char *name) {
                     list += (list.empty() ? "" : separator) + std::string(name);
                 };
-                const bool doa4_pending = tail.rfind("DOA4 soundtrack imported;", 0) == 0;
-                if (logged("Warning: DOA3 costumes")) {
-                    notice = "Soundtrack imported, but DOA3 costumes failed; see private/import.log";
+                const std::string doa3_status = logLastLineWithPrefix("/private/import.log", "DOA3 soundtrack imported; ");
+                const std::string doa4_status = logLastLineWithPrefix("/private/import.log", "DOA4 soundtrack imported; ");
+                const bool christie_region_note = logged("Note: playable Christie requires a DOA3 Japan (3.1) or Europe (3.2) disc.");
+                if (tail.rfind("DOAXBV swimsuits disc set to ", 0) == 0
+                    || tail.find("costumes imported. Open Character Select") != std::string::npos) {
+                    notice = utf8Truncate(tail, 140);
+                } else if (logged("Warning: DOA4 soundtrack and hit voices need FFmpeg")) {
+                    std::string failed;
+                    if (logged("Warning: DOA4 costumes")) join(failed, " and ", "costumes");
+                    if (logged("Warning: DOA4 slope throws")) join(failed, " and ", "slope throws");
+                    notice = failed.empty()
+                        ? "DOA4 extras imported, but soundtrack and hit voices need FFmpeg; see private/import.log"
+                        : "DOA4 " + failed + " failed, and soundtrack/voices need FFmpeg; see private/import.log";
+                } else if (logged("Warning: DOA3")) {
+                    std::string failed;
+                    if (logged("Warning: DOA3 Christie") || logged("Warning: DOA3 costumes and Christie")) join(failed, " and ", "Christie");
+                    if (logged("Warning: DOA3 costumes")) join(failed, " and ", "costumes");
+                    notice = (failed.empty() ? "Soundtrack imported, but a DOA3 extra failed"
+                                             : "Soundtrack imported, but DOA3 " + failed + " failed") + "; see private/import.log";
+                    if (!doa3_status.empty()) notice += ". " + utf8Truncate(doa3_status, 140);
                 } else if (logged("Warning: DOAXBV disc path could not be saved")) {
                     notice = "Soundtrack imported, but the DOAXBV swimsuit disc path could not be saved; see private/import.log";
                 } else if (logged("DOAXBV soundtrack imported (music only)")) {
@@ -2240,20 +2490,30 @@ struct Launcher {
                         join(failed, " and ", "slope throws");
                     notice = (failed.empty() ? "Soundtrack imported, but a DOA4 extra failed"
                                              : "Soundtrack imported, but DOA4 " + failed + " failed") + "; see private/import.log";
-                    if (doa4_pending) notice += ". " + utf8Truncate(tail, 140);
-                } else if (tail.rfind("DOA3 soundtrack and costumes imported.", 0) == 0) {
-                    notice = "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
-                } else if (tail.rfind("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", 0) == 0) {
-                    notice = "Soundtrack imported. Build the game to finish importing DOA3 costumes";
-                } else if (doa4_pending || tail.rfind("DOA3 soundtrack", 0) == 0) {
-                    notice = utf8Truncate(tail, 140);
+                    if (!doa4_status.empty()) notice += ". " + utf8Truncate(doa4_status, 140);
+                } else if (logged("DOA3 soundtrack, costumes, and playable Christie imported.")) {
+                    notice = "DOA3 imported with soundtrack, costumes, and playable Christie";
+                } else if (!doa3_status.empty()) {
+                    notice = christie_region_note
+                        ? utf8Truncate(doa3_status, 96) + " (Christie needs Japan 3.1/Europe 3.2)"
+                        : utf8Truncate(doa3_status, 140);
+                } else if (logged("Playable Christie imported.")) {
+                    notice = "DOA3 soundtrack and playable Christie imported";
+                } else if (logged("DOA3 soundtrack and costumes imported.")) {
+                    notice = christie_region_note
+                        ? "DOA3 soundtrack and costumes imported (Christie needs DOA3 Japan 3.1/Europe 3.2)"
+                        : "DOA3 soundtrack and costumes imported. Open JUKEBOX or Character Select";
+                } else if (christie_region_note) {
+                    notice = "DOA3 imported (Christie needs DOA3 Japan 3.1/Europe 3.2)";
+                } else if (!doa4_status.empty()) {
+                    notice = utf8Truncate(doa4_status, 140);
                 } else {
                     std::string extras;
-                    if (voices) join(extras, ", ", "hit voices");
+                    if (voices || logged("DOA4 hit voices refreshed.")) join(extras, ", ", "hit voices");
                     if (logged("DOA4 costumes imported.")) join(extras, ", ", "costumes");
                     if (logged("Christie DOA4 slope throws imported.")) join(extras, ", ", "slope throws");
-                    notice = extras.empty() ? "Imported. Open JUKEBOX in the game's main menu"
-                                            : "DOA4 soundtrack imported with " + extras + ". Open JUKEBOX in the game's main menu";
+                    notice = extras.empty() ? "Disc imported. Open JUKEBOX in the game's main menu"
+                                            : "DOA4 soundtrack imported with " + extras;
                 }
                 if (!voices_saved) notice += kHitVoicesOffSuffix;
             } else {
@@ -2263,23 +2523,11 @@ struct Launcher {
             }
             return;
         }
-        if (finished == TaskKind::Voices) {
-            const std::string tail = logTail("/private/voice-import.log");
-            if (code == 0) {
-                const bool was_off = choice[HIT_VOICES] == 0;
-                const bool saved = settleHitVoices(defaults[HIT_VOICES]);
-                notice = !saved ? kHitVoicesOffUnsaved
-                    : was_off && choice[HIT_VOICES] != 0 ? "Voices imported. Hit Voices is on; adjust its volume on the Audio page"
-                    : "Voices imported. Existing clip selections are kept";
-            } else {
-                const std::string head = tail.empty() ? "Voice import failed" : "Voice import failed: " + tail;
-                notice = utf8Truncate(head, 140) + " (see private/voice-import.log)";
-            }
-            return;
-        }
         update_build = false;
-        built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
-        needs_rebuild = built && (code == 0 ? needsUpdateRebuild(root) : needs_rebuild || needsUpdateRebuild(root));
+        const bool had_needs_rebuild = needs_rebuild;
+        refreshGameState();
+        if (code != 0) needs_rebuild = built && (had_needs_rebuild || needsUpdateRebuild(root, selectedGame()));
+        refreshImportedDiscsSummary();
         if (code == 0) {
             const std::string voice_receipt_after = readVoiceReceiptStamp();
             bool voices_saved = true;
@@ -2288,10 +2536,14 @@ struct Launcher {
                 if (latest.hit_voices)
                     voices_saved = settleHitVoices(latest.hit_voice_volume == "quiet" ? 1 : latest.hit_voice_volume == "loud" ? 3 : 2);
             }
-            notice = !voices_saved ? kHitVoicesOffUnsaved
-                : logContains("/private/build.log", "Skipping playable Christie")
-                ? "Build complete. Christie skipped (needs DOA3 Japan 3.1/Europe 3.2)"
-                : "Build complete. Choose Play (or press F5) to start";
+            // A missing or failed DOA1U does not fail the build; build_game.py says so near the end of its output.
+            const bool without_doa1u = logContains("/private/build.log", "Built without DOA1 Ultimate");
+            const bool christie_skipped = logContains("/private/build.log", "Skipping playable Christie");
+            notice = std::string(without_doa1u ? "Built without DOA1 Ultimate" : "Build complete")
+                + (!voices_saved ? kHitVoicesOffSuffix
+                   : christie_skipped ? ". Christie skipped (needs DOA3 Japan 3.1/Europe 3.2)"
+                   : without_doa1u ? " (see private/build.log)"
+                   : ". Choose Play (or press F5) to start");
             if (menu == kGamePage) { in_page = true; row = kPlayRow; scroll_px = 0; }
         } else {
             const std::string tail = logTail();
@@ -2338,12 +2590,9 @@ struct Launcher {
         task_progress.clear();
         stop_armed = false;
         update_build = false;
-        notice = task_kind == TaskKind::Christie ? "Christie import cancelled"
-            : task_kind == TaskKind::Costumes ? "Costume import cancelled"
-            : task_kind == TaskKind::Soundtrack ? "Disc import cancelled"
-            : task_kind == TaskKind::Voices ? "Voice import cancelled"
-            : "Build cancelled";
+        notice = task_kind == TaskKind::Import ? "Disc import cancelled" : "Build cancelled";
         task_kind = TaskKind::Build;
+        refreshImportedDiscsSummary();
         // The stopped task may already have saved Hit Voices On over the player's Off.
         if (hit_voices_edited_during_task && !settleHitVoices(0))
             notice += kHitVoicesOffSuffix;
@@ -2357,10 +2606,8 @@ struct Launcher {
             if (stop_armed && now < stop_deadline) return 1;
             stop_armed = true;
             stop_deadline = now + 4000;
-            notice = task_kind == TaskKind::Christie ? "Exit again or click Cancel to stop importing Christie"
-                : task_kind == TaskKind::Costumes ? "Exit again or click Cancel to stop importing costumes"
-                : task_kind == TaskKind::Soundtrack ? "Exit again or click Cancel to stop importing the soundtrack"
-                : task_kind == TaskKind::Voices ? "Exit again or click Cancel to stop importing voices"
+            notice = task_kind == TaskKind::Import
+                ? "Exit again or click Cancel to stop importing the disc"
                 : "A build is running. Exit again (or click Cancel) to stop it";
             return -1;
         }
@@ -2375,12 +2622,24 @@ struct Launcher {
             notice = "Wait for the current task to finish";
             return -1;
         }
-        if (!built) {
-            menu = kGamePage; in_page = true; row = kDiscRow; scroll_px = 0;
-            notice = "Choose or drop your Disc 2 ISO to build the game";
+        if (disc_missing_doa1u) {
+            menu = kGamePage;
+            in_page = true;
+            row = kGameRow;
+            scroll_px = 0;
+            notice = "Dead or Alive 1 Ultimate is unavailable: no Doa1.xbe found on the imported disc";
             return -1;
         }
-        if (needs_rebuild || needsUpdateRebuild(root)) {
+        if (!built) {
+            menu = kGamePage;
+            in_page = true;
+            row = kDiscRow;
+            scroll_px = 0;
+            notice = doa1uSelected() ? "Dead or Alive 1 Ultimate is not built yet. Choose or drop your Disc 2 ISO to build it"
+                : "Choose or drop your Disc 2 ISO to build the game";
+            return -1;
+        }
+        if (needs_rebuild || needsUpdateRebuild(root, selectedGame())) {
             needs_rebuild = true;
             startUpdateBuild();
             return -1;
@@ -2420,7 +2679,12 @@ struct Launcher {
     void switchPage(int step)
     {
         if (bindings_open) return;
-        menu = wrapIndex(menu + step, kPageCount);
+        int next = menu;
+        for (int i = 0; i < kPageCount; ++i) {
+            next = wrapIndex(next + step, kPageCount);
+            if (isPageVisible(next)) break;
+        }
+        menu = next;
         row = 0;
         scroll_px = 0;
         hover_row = -1;
@@ -2839,18 +3103,20 @@ struct Launcher {
         // Slim top status bar.
         fill({0, 0, kWidth, kTopH}, kBar, 248);
         fill({0, kTopH, kWidth, 1}, kWhite, 20);
-        drawTextIn({18, 0, 250, kTopH}, "DEAD OR ALIVE 2 ULTIMATE", kSmallStyle, kSoft);
-        const float brand_w = textWidth("DEAD OR ALIVE 2 ULTIMATE", kSmallStyle);
+        const char *brand = doa1uSelected() ? "DEAD OR ALIVE 1 ULTIMATE" : "DEAD OR ALIVE 2 ULTIMATE";
+        drawTextIn({18, 0, 250, kTopH}, brand, kSmallStyle, kSoft);
+        const float brand_w = textWidth(brand, kSmallStyle);
         const float dot_x = 18 + brand_w + 14;
         const bool status_gold = !pending.empty() || needs_rebuild || update_build || !built;
         rounded({dot_x, kTopH * 0.5f - 3.5f, 7, 7}, 3.5f, status_gold ? kGold : kReady);
         const char *status_label = update_build ? "Rebuilding..." : needs_rebuild ? "Rebuild needed"
-            : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
+            : disc_missing_doa1u ? "Doa1.xbe missing on disc" : !pending.empty() ? "Update available" : (built ? "Ready to play" : "Not built yet");
         drawTextIn({dot_x + 12, 0, 260, kTopH}, status_label, kMetaStyle, kMuted);
 
         // Left navigation items.
         float ny = kTopH + 16;
         for (int m = 0; m < kPageCount; ++m) {
+            if (!isPageVisible(m)) { tab_rects[m] = {0, 0, 0, 0}; continue; }
             const SDL_FRect nr{12, ny, kRailW - 24, 38};
             tab_rects[m] = nr;
             const bool active = m == menu, hovered = m == hover_tab;
@@ -2923,13 +3189,14 @@ struct Launcher {
             SDL_SetRenderClipRect(renderer, nullptr);
             // Iconic brushed-silver title emblem in the upper-right of the hero card.
             const float logo_right = hero.x + hero.w - 22;
-            const float two_w = textWidth("2", kBigLogoStyle) + 2;
-            drawTextShadowed({hero.x, hero.y + 8, logo_right - hero.x, 58}, "2", kBigLogoStyle, {236, 238, 239}, AlignRight);
+            const char *numeral = doa1uSelected() ? "1" : "2";
+            const float two_w = textWidth(numeral, kBigLogoStyle) + 2;
+            drawTextShadowed({hero.x, hero.y + 8, logo_right - hero.x, 58}, numeral, kBigLogoStyle, {236, 238, 239}, AlignRight);
             drawTextShadowed({hero.x, hero.y + 24, logo_right - hero.x - two_w - 8, 36}, "DEAD OR ALIVE",
                 kLogoStyle, {230, 233, 234}, AlignRight);
             drawTextShadowed({hero.x, hero.y + 64, logo_right - hero.x, 24}, "ULTIMATE",
                 kUltimateStyle, {218, 222, 223}, AlignRight);
-            const std::string hero_title = built ? "Ready to Fight" : "Build Required";
+            const std::string hero_title = disc_missing_doa1u ? "DOA1U Unavailable" : built ? "Ready to Fight" : "Build Required";
             const std::string summary = choiceText(RESOLUTION, choice[RESOLUTION]) + "  ·  " +
                 choiceText(DISPLAY_MODE, choice[DISPLAY_MODE]) + "  ·  " +
                 choiceText(WIDESCREEN, choice[WIDESCREEN]) + "  ·  " +
@@ -3019,8 +3286,11 @@ struct Launcher {
                 const bool on = choice[item] != 0;
                 const SDL_FRect track{rr.x + rr.w - 42 - 10, rr.y + (rr.h - 22) * 0.5f, 42, 22};
                 seg_rects[i] = {track};
-                drawTextIn({track.x - 46, rr.y, 38, rr.h}, on ? "On" : "Off", kMetaStyle, on ? kGold : kMuted, 255, AlignRight);
-                drawTextIn({rr.x + 12, rr.y, std::max(60.0f, track.x - 46 - 8 - (rr.x + 12)), rr.h}, row_def.label,
+                const std::string state = choiceText(item, choice[item]);
+                const float max_state_w = std::max(38.0f, track.x - 8 - (rr.x + 80));
+                const float state_w = std::min(max_state_w, std::max(38.0f, textWidth(state, kMetaStyle) + 4.0f));
+                drawTextIn({track.x - state_w - 8, rr.y, state_w, rr.h}, state, kMetaStyle, on ? kGold : kMuted, 255, AlignRight);
+                drawTextIn({rr.x + 12, rr.y, std::max(60.0f, track.x - state_w - 16 - (rr.x + 12)), rr.h}, row_def.label,
                     selected ? kRowBoldStyle : kRowStyle, selected ? kWhite : kSoft);
                 rounded(track, 11, on ? kGold : kWhite, on ? 255 : 20);
                 roundedOutline(track, 11, on ? kGold : kWhite, on ? 255 : 42, 1.0f);
@@ -3122,6 +3392,191 @@ struct Launcher {
     }
 };
 
+enum class SchemaKind { Null, Bool, Int, String };
+struct SchemaValue {
+    SchemaKind kind;
+    bool b = false;
+    int n = 0;
+    const char *s = nullptr;
+    static SchemaValue makeNull() { return {SchemaKind::Null, false, 0, nullptr}; }
+    static SchemaValue makeBool(bool v) { return {SchemaKind::Bool, v, 0, nullptr}; }
+    static SchemaValue makeInt(int v) { return {SchemaKind::Int, false, v, nullptr}; }
+    static SchemaValue makeString(const char *v) { return {SchemaKind::String, false, 0, v}; }
+};
+struct SchemaChoiceSpec {
+    SchemaValue value;
+    std::vector<std::pair<const char *, SchemaValue>> also;
+};
+
+bool schemaValueMatches(const std::string &raw, const SchemaValue &expected)
+{
+    switch (expected.kind) {
+    case SchemaKind::Null: return raw == "null";
+    case SchemaKind::Bool: return raw == (expected.b ? "true" : "false");
+    case SchemaKind::Int: return raw == std::to_string(expected.n);
+    case SchemaKind::String: {
+        std::string decoded;
+        return jsonDecodeString(raw, decoded) && decoded == expected.s;
+    }
+    }
+    return false;
+}
+
+bool expectedSchemaChoices(Item item, std::vector<SchemaChoiceSpec> &out)
+{
+    out.clear();
+    switch (item) {
+    case GAME:
+        for (const char *v : kGames) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
+    case RESOLUTION:
+        for (int v : kHeights) out.push_back({SchemaValue::makeInt(v), {}});
+        return true;
+    case DISPLAY_MODE:
+        for (const char *v : kDisplayModes) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
+    case WIDESCREEN:
+        for (size_t i = 0; i < std::size(kScreens); ++i)
+            out.push_back({SchemaValue::makeString(kScreens[i]), {{"widescreen", SchemaValue::makeBool(i != 0)}}});
+        return true;
+    case FPS:
+        for (int v : kFpsValues) out.push_back({SchemaValue::makeInt(v), {}});
+        return true;
+    case MSAA:
+        for (int v : kSamples) out.push_back({SchemaValue::makeInt(v), {}});
+        return true;
+    case SHARPEN:
+        for (const char *v : kSharpens) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
+    case LIGHTING:
+        out.push_back({SchemaValue::makeString("original"), {}});
+        out.push_back({SchemaValue::makeString("per-pixel"), {}});
+        return true;
+    case HIT_VOICES:
+        out.push_back({SchemaValue::makeNull(), {{"hitVoices", SchemaValue::makeBool(false)}}});
+        out.push_back({SchemaValue::makeString("quiet"), {{"hitVoices", SchemaValue::makeBool(true)}}});
+        out.push_back({SchemaValue::makeString("normal"), {{"hitVoices", SchemaValue::makeBool(true)}}});
+        out.push_back({SchemaValue::makeString("loud"), {{"hitVoices", SchemaValue::makeBool(true)}}});
+        return true;
+    case CPU_COSTUMES:
+        out.push_back({SchemaValue::makeBool(false), {{"cpuDoa1Costumes", SchemaValue::makeBool(true)}}});
+        out.push_back({SchemaValue::makeBool(true), {{"cpuDoa1Costumes", SchemaValue::makeBool(true)}}});
+        out.push_back({SchemaValue::makeBool(true), {{"cpuDoa1Costumes", SchemaValue::makeBool(false)}}});
+        return true;
+    case VOICE_CHAT:
+        for (const char *v : kVoiceChats) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
+    case TEXT_CHAT:
+        for (const char *v : kTextChats) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
+    case TEXTURE_DUMP:
+        for (const char *v : kDumps) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
+    case KEYBOARD_PORT:
+        for (int i = 0; i < 4; ++i) out.push_back({SchemaValue::makeInt(i), {}});
+        return true;
+    case MAIN_MENU: case UNLOCKS: case DEDICATION:
+        out.push_back({SchemaValue::makeBool(true), {}});
+        out.push_back({SchemaValue::makeBool(false), {}});
+        return true;
+    case SMAA: case AO: case UI_UPSCALE: case VRR: case SURROUND: case SKIP_INTRO:
+    case EARN_ADDED: case ADDED_COSTUMES: case CHRISTIE: case STAGE_SELECT: case FREE_CAMERA: case SWIMSUITS:
+    case START_FAVORITE: case CHECK_UPDATES:
+        out.push_back({SchemaValue::makeBool(false), {}});
+        out.push_back({SchemaValue::makeBool(true), {}});
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool schemaChoicesMatch(const std::vector<SchemaChoiceSpec> &expected, const std::vector<SettingEntries> &parsed)
+{
+    if (parsed.size() != expected.size()) return false;
+    for (size_t i = 0; i < expected.size(); ++i) {
+        const std::string *value = findEntry(parsed[i], "value");
+        if (value == nullptr || !schemaValueMatches(*value, expected[i].value)) return false;
+        const std::string *more = findEntry(parsed[i], "also");
+        if (expected[i].also.empty()) {
+            if (more != nullptr && *more != "null") {
+                SettingEntries also;
+                if (!jsonEntries(*more, also) || !also.empty()) return false;
+            }
+        } else {
+            SettingEntries also;
+            if (more == nullptr || !jsonEntries(*more, also) || also.size() != expected[i].also.size()) return false;
+            for (const auto &[also_key, also_expected] : expected[i].also) {
+                const std::string *actual = findEntry(also, also_key);
+                if (actual == nullptr || !schemaValueMatches(*actual, also_expected)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Text and defaults from the shared schema; a missing or mismatched entry keeps the built-in ones.
+void applySchema(Launcher &launcher, const SettingEntries &saved, bool settings_readable)
+{
+    SettingEntries schema;
+    if (!readEntries(launcher.root + "/tools/launcher_settings_schema.json", schema)) return;
+    static std::deque<std::string> texts; // owns what kRows points at
+    for (const auto &[item, key] : kSchemaKeys) {
+        const std::string *raw = findEntry(schema, key);
+        SettingEntries entry;
+        if (raw == nullptr || !jsonEntries(*raw, entry)) continue;
+        Row &row = kRows[item];
+        const auto text = [&entry](const char *&field, const char *name) {
+            const std::string *value = findEntry(entry, name);
+            std::string decoded;
+            if (value != nullptr && jsonDecodeString(*value, decoded)) field = texts.emplace_back(decoded).c_str();
+        };
+        const std::string *list = findEntry(entry, "choices");
+        if (item == CHOOSE_ISO) {
+            if (list != nullptr) continue;
+            text(row.label, "label");
+            text(row.section, "section");
+            continue;
+        }
+        std::vector<SettingEntries> parsed_choices;
+        std::vector<SchemaChoiceSpec> expected;
+        if (list != nullptr) {
+            const std::vector<std::string> choices = jsonElements(*list);
+            if (static_cast<int>(choices.size()) != row.count || !expectedSchemaChoices(item, expected)) continue;
+            parsed_choices.resize(choices.size());
+            bool ok = true;
+            for (size_t i = 0; i < choices.size(); ++i)
+                if (!jsonEntries(choices[i], parsed_choices[i])) { ok = false; break; }
+            if (!ok || !schemaChoicesMatch(expected, parsed_choices)) continue;
+        }
+        text(row.label, "label");
+        text(row.info, "description");
+        text(row.section, "section");
+        if (list == nullptr) continue;
+        std::vector<std::string> labels;
+        labels.reserve(parsed_choices.size());
+        for (int i = 0; i < row.count; ++i) {
+            std::string label = entryStr(parsed_choices[static_cast<size_t>(i)], "label", "");
+            if (label.find_first_not_of(" \t\r\n") == std::string::npos)
+                label = Launcher::choiceText(item, i);
+            labels.push_back(std::move(label));
+        }
+        g_choice_labels[item] = std::move(labels);
+        const std::string *fallback = findEntry(entry, "default");
+        if (fallback == nullptr || *fallback == "null") continue;
+        int index = -1;
+        for (int i = 0; i < row.count; ++i) {
+            if (schemaValueMatches(*fallback, expected[static_cast<size_t>(i)].value)) { index = i; break; }
+        }
+        if (index < 0) continue;
+        launcher.defaults[item] = index;
+        bool is_saved = !settings_readable || findEntry(saved, key) != nullptr;
+        for (const auto &spec : expected)
+            for (const auto &other : spec.also)
+                is_saved = is_saved || findEntry(saved, other.first) != nullptr;
+        if (!is_saved) launcher.choice[item] = index;
+    }
+}
+
 // Direction from every open gamepad's d-pad and left stick.
 void heldDirection(int &dx, int &dy)
 {
@@ -3155,9 +3610,17 @@ void closeAllGamepads()
 
 int main(int argc, char **argv)
 {
+    // run_game.py shows a failed game here: Steam's Game Mode has no terminal.
+    if (argc > 1 && std::strcmp(argv[1], "--error-dialog") == 0) {
+        if (argc == 4 && SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, argv[2], argv[3], nullptr)) return 0;
+        std::fprintf(stderr, "launcher: --error-dialog failed: %s\n", SDL_GetError());
+        return 2;
+    }
     const std::string root = argc > 1 ? argv[1] : ".";
     const std::string settings_path = root + "/private/launcher.json";
-    Settings settings = loadSettings(settings_path);
+    SettingEntries saved_entries;
+    bool settings_readable = true;
+    Settings settings = loadSettings(settings_path, &saved_entries, &settings_readable);
     // Older builds kept Jukebox albums in private/jukebox; tools/import_soundtrack.py writes jukebox/.
     {
         std::error_code ec;
@@ -3181,12 +3644,11 @@ int main(int argc, char **argv)
     bool fullscreen = steam_mode;
     SDL_Window *window = nullptr;
     Launcher launcher;
-    launcher.built = SDL_GetPathInfo((root + "/build/recomp-program/recomp_program_runner").c_str(), nullptr);
     launcher.updater_available = SDL_GetPathInfo((root + "/VERSION").c_str(), nullptr);
-    launcher.needs_rebuild = launcher.built && needsUpdateRebuild(root);
     launcher.gamepad_mode = steam_mode;
     launcher.root = root;
     launcher.game_source = settings.game_source;
+    launcher.refreshImportedDiscsSummary();
 
     SDL_Rect usable{0, 0, kWidth, kHeight};
     if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) || usable.w <= 0 || usable.h <= 0)
@@ -3195,7 +3657,7 @@ int main(int argc, char **argv)
     const int window_w = std::max(1, static_cast<int>(std::lround(kWidth * fit)));
     const int window_h = std::max(1, static_cast<int>(std::lround(kHeight * fit)));
     const SDL_WindowFlags window_flags = (fullscreen ? SDL_WINDOW_FULLSCREEN : SDL_WINDOW_RESIZABLE) | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (!SDL_CreateWindowAndRenderer("Dead or Alive 2 Ultimate", window_w, window_h, window_flags,
+    if (!SDL_CreateWindowAndRenderer(settings.game == "doa1u" ? "Dead or Alive 1 Ultimate" : "Dead or Alive 2 Ultimate", window_w, window_h, window_flags,
             &window, &launcher.renderer)) {
         std::fprintf(stderr, "launcher: cannot open a window: %s\n", SDL_GetError());
         SDL_Quit();
@@ -3262,9 +3724,14 @@ int main(int argc, char **argv)
     launcher.defaults[VRR] = 0; // off
     launcher.defaults[SURROUND] = 0;
     launcher.defaults[HIT_VOICES] = 2; // normal
+    launcher.defaults[VOICE_CHAT] = 0; // muted
+    launcher.defaults[TEXT_CHAT] = 0; // left
     launcher.defaults[SKIP_INTRO] = 0;
     launcher.defaults[UNLOCKS] = 0; // everything
+    launcher.defaults[EARN_ADDED] = 0;
     launcher.defaults[CPU_COSTUMES] = 0;
+    launcher.defaults[ADDED_COSTUMES] = 1;
+    launcher.defaults[CHRISTIE] = 1;
     launcher.defaults[FREE_CAMERA] = 0;
     launcher.defaults[SWIMSUITS] = 1;
     launcher.defaults[START_FAVORITE] = 0;
@@ -3273,7 +3740,9 @@ int main(int argc, char **argv)
     launcher.defaults[TEXTURE_DUMP] = 0;
     launcher.defaults[KEYBOARD_PORT] = 0;
     launcher.defaults[CHECK_UPDATES] = 1;
+    launcher.defaults[GAME] = 0;
 
+    launcher.choice[GAME] = settings.game == "doa1u" ? 1 : 0;
     launcher.choice[RESOLUTION] = nearestHeight(settings.height);
     launcher.choice[DISPLAY_MODE] = settings.display_mode == "windowed" ? 0 : settings.display_mode == "fullscreen" ? 2 : 1;
     launcher.choice[MSAA] = static_cast<int>(std::upper_bound(std::begin(kSamples), std::end(kSamples),
@@ -3293,12 +3762,17 @@ int main(int argc, char **argv)
     launcher.choice[VRR] = settings.vrr ? 1 : 0;
     launcher.choice[SURROUND] = settings.surround ? 1 : 0;
     launcher.choice[HIT_VOICES] = hitVoicesChoice(settings);
+    for (int i = 0; i < static_cast<int>(std::size(kVoiceChats)); ++i)
+        if (settings.voice_chat == kVoiceChats[i]) launcher.choice[VOICE_CHAT] = i;
+    for (int i = 0; i < static_cast<int>(std::size(kTextChats)); ++i)
+        if (settings.text_chat == kTextChats[i]) launcher.choice[TEXT_CHAT] = i;
     launcher.choice[SKIP_INTRO] = settings.skip_intro ? 1 : 0;
     launcher.choice[CHECK_UPDATES] = settings.check_updates ? 1 : 0;
-    if (launcher.updater_available && settings.check_updates) launcher.startUpdate(true);
-    if (launcher.needs_rebuild) launcher.startUpdateBuild();
     launcher.choice[UNLOCKS] = settings.unlock_all ? 0 : 1;
-    launcher.choice[CPU_COSTUMES] = settings.random_cpu_costumes ? 1 : 0;
+    launcher.choice[EARN_ADDED] = settings.earn_added_costumes ? 1 : 0;
+    launcher.choice[CPU_COSTUMES] = !settings.random_cpu_costumes ? 0 : settings.cpu_doa1_costumes ? 1 : 2;
+    launcher.choice[ADDED_COSTUMES] = settings.added_costumes ? 1 : 0;
+    launcher.choice[CHRISTIE] = settings.christie ? 1 : 0;
     launcher.choice[FREE_CAMERA] = settings.free_camera ? 1 : 0;
     launcher.choice[SWIMSUITS] = settings.swimsuits ? 1 : 0;
     launcher.choice[START_FAVORITE] = settings.start_favorite ? 1 : 0;
@@ -3307,10 +3781,16 @@ int main(int argc, char **argv)
     for (int i = 0; i < static_cast<int>(std::size(kDumps)); ++i)
         if (settings.texture_dump == kDumps[i]) launcher.choice[TEXTURE_DUMP] = i;
     launcher.choice[KEYBOARD_PORT] = settings.keyboard_port & 3;
-    launcher.row = launcher.built ? kPlayRow : kDiscRow;
-
     const Settings loaded = settings;
-    const int shown_screen = launcher.choice[WIDESCREEN];
+    const int loaded_screen = launcher.choice[WIDESCREEN];
+    applySchema(launcher, saved_entries, settings_readable);
+    const int loaded_voice_chat = launcher.choice[VOICE_CHAT];
+    const int loaded_text_chat = launcher.choice[TEXT_CHAT];
+    const int loaded_cpu_costumes = launcher.choice[CPU_COSTUMES];
+    launcher.refreshGameState();
+    if (launcher.updater_available && launcher.choice[CHECK_UPDATES] != 0) launcher.startUpdate(true);
+    if (launcher.needs_rebuild) launcher.startUpdateBuild();
+    launcher.row = launcher.built ? kPlayRow : kDiscRow;
 
     int result = -1;
     int held_dx = 0, held_dy = 0;
@@ -3471,6 +3951,7 @@ int main(int argc, char **argv)
 
     // Settings hold after a plain exit too, so the game plays with them later.
     {
+        settings.game = kGames[launcher.choice[GAME] & 1];
         settings.height = kHeights[launcher.choice[RESOLUTION]];
         settings.display_mode = kDisplayModes[launcher.choice[DISPLAY_MODE]];
         settings.msaa = kSamples[launcher.choice[MSAA]];
@@ -3493,11 +3974,17 @@ int main(int argc, char **argv)
             settings.hit_voice_volume = launcher.choice[HIT_VOICES] == 1 ? "quiet"
                 : launcher.choice[HIT_VOICES] == 3 ? "loud" : "normal";
         }
+        settings.voice_chat = kVoiceChats[launcher.choice[VOICE_CHAT]];
+        settings.text_chat = kTextChats[launcher.choice[TEXT_CHAT]];
         settings.fps = kFpsValues[launcher.choice[FPS]];
         settings.skip_intro = launcher.choice[SKIP_INTRO] != 0;
         settings.check_updates = launcher.choice[CHECK_UPDATES] != 0;
         settings.unlock_all = launcher.choice[UNLOCKS] == 0;
+        settings.earn_added_costumes = launcher.choice[EARN_ADDED] != 0;
         settings.random_cpu_costumes = launcher.choice[CPU_COSTUMES] != 0;
+        settings.cpu_doa1_costumes = launcher.choice[CPU_COSTUMES] != 2;
+        settings.added_costumes = launcher.choice[ADDED_COSTUMES] != 0;
+        settings.christie = launcher.choice[CHRISTIE] != 0;
         settings.free_camera = launcher.choice[FREE_CAMERA] != 0;
         settings.swimsuits = launcher.choice[SWIMSUITS] != 0;
         settings.start_favorite = launcher.choice[START_FAVORITE] != 0;
@@ -3506,8 +3993,11 @@ int main(int argc, char **argv)
         settings.texture_dump = kDumps[launcher.choice[TEXTURE_DUMP]];
         settings.keyboard_port = launcher.choice[KEYBOARD_PORT] & 3;
         settings.game_source = launcher.game_source;
-        if (result != 0 && launcher.choice[WIDESCREEN] == shown_screen) settings.screen = loaded.screen;
-        if (!saveSettings(settings_path, settings)) {
+        if (result != 0 && launcher.choice[WIDESCREEN] == loaded_screen) settings.screen = loaded.screen;
+        const bool write_voice_chat = launcher.voice_chat_edited || launcher.choice[VOICE_CHAT] != loaded_voice_chat;
+        const bool write_text_chat = launcher.text_chat_edited || launcher.choice[TEXT_CHAT] != loaded_text_chat;
+        const bool write_cpu_costumes = launcher.cpu_costumes_edited || launcher.choice[CPU_COSTUMES] != loaded_cpu_costumes;
+        if (!saveSettings(settings_path, settings, write_voice_chat, write_text_chat, write_cpu_costumes)) {
             std::fprintf(stderr, "launcher: cannot write %s\n", settings_path.c_str());
             if (result == 0) result = 1;
         }

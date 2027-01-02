@@ -131,6 +131,105 @@ class DecompAuditTests(unittest.TestCase):
         self.assertEqual(report["issues"]["unknown_bound"], [])
         self.assertEqual(report["issues"]["untested_groups"], [])
         self.assertFalse(report["issues"]["readme_out_of_sync"])
+        readme = (decomp_audit.ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(decomp_audit.GRID_START, readme)
+        self.assertIn(decomp_audit.GRID_END, readme)
+        self.assertIn(decomp_audit.REPLACED_START, readme)
+        self.assertIn(decomp_audit.REPLACED_END, readme)
+
+    def test_detects_stale_replaced_code_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fixture(root)
+            table = decomp_audit.audit(root)["replaced_table"]
+            self.assertIn("| Functions | 1 | 2 | 50.00% |", table)
+            readme = root / "README.md"
+            grid = readme.read_text(encoding="utf-8")
+            for body, stale in ((table, False), (table.replace("50.00%", "47%"), True)):
+                readme.write_text(
+                    f"{grid}{decomp_audit.REPLACED_START}\n{body}\n{decomp_audit.REPLACED_END}\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(decomp_audit.audit(root)["issues"]["readme_out_of_sync"], stale)
+
+    def test_rejects_incomplete_inverted_or_duplicate_replaced_code_markers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fixture(root)
+            table = decomp_audit.audit(root)["replaced_table"]
+            stale = table.replace("50.00%", "47%")
+            readme = root / "README.md"
+            grid = readme.read_text(encoding="utf-8")
+            valid_block = f"{decomp_audit.REPLACED_START}\n{table}\n{decomp_audit.REPLACED_END}\n"
+            stale_block = f"{decomp_audit.REPLACED_START}\n{stale}\n{decomp_audit.REPLACED_END}\n"
+            for suffix in (
+                f"{decomp_audit.REPLACED_START}\n{table}\n",
+                f"{table}\n{decomp_audit.REPLACED_END}\n",
+                f"{decomp_audit.REPLACED_END}\n{table}\n{decomp_audit.REPLACED_START}\n",
+                f"{valid_block}{stale_block}",
+                f"{valid_block}{decomp_audit.REPLACED_START}\n",
+                f"{valid_block}{decomp_audit.REPLACED_END}\n",
+            ):
+                readme.write_text(f"{grid}{suffix}", encoding="utf-8")
+                report = decomp_audit.audit(root)
+                self.assertTrue(report["issues"]["readme_replaced_out_of_sync"])
+                self.assertFalse(report["issues"]["readme_grid_out_of_sync"])
+                self.assertTrue(report["issues"]["readme_out_of_sync"])
+
+    def test_format_report_identifies_only_stale_readme_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_fixture(root)
+            base = decomp_audit.audit(root)
+            grid_table = base["registry_table"]
+            replaced_table = base["replaced_table"]
+            readme = root / "README.md"
+
+            # Only function-status grid stale.
+            readme.write_text(
+                f"{decomp_audit.GRID_START}\nstale\n{decomp_audit.GRID_END}\n"
+                f"{decomp_audit.REPLACED_START}\n{replaced_table}\n{decomp_audit.REPLACED_END}\n",
+                encoding="utf-8",
+            )
+            grid_only = decomp_audit.audit(root)
+            self.assertTrue(grid_only["issues"]["readme_grid_out_of_sync"])
+            self.assertFalse(grid_only["issues"]["readme_replaced_out_of_sync"])
+            self.assertTrue(grid_only["issues"]["readme_out_of_sync"])
+            formatted = decomp_audit.format_report(grid_only)
+            self.assertIn("README grid in sync      : no", formatted)
+            self.assertIn("README replaced in sync  : yes", formatted)
+            self.assertIn("Expected function-status grid:", formatted)
+            self.assertNotIn("Expected replaced-code table:", formatted)
+
+            # Only replaced-code table stale.
+            readme.write_text(
+                f"{decomp_audit.GRID_START}\n{grid_table}\n{decomp_audit.GRID_END}\n"
+                f"{decomp_audit.REPLACED_START}\nstale\n{decomp_audit.REPLACED_END}\n",
+                encoding="utf-8",
+            )
+            replaced_only = decomp_audit.audit(root)
+            self.assertFalse(replaced_only["issues"]["readme_grid_out_of_sync"])
+            self.assertTrue(replaced_only["issues"]["readme_replaced_out_of_sync"])
+            self.assertTrue(replaced_only["issues"]["readme_out_of_sync"])
+            formatted = decomp_audit.format_report(replaced_only)
+            self.assertIn("README grid in sync      : yes", formatted)
+            self.assertIn("README replaced in sync  : no", formatted)
+            self.assertNotIn("Expected function-status grid:", formatted)
+            self.assertIn("Expected replaced-code table:", formatted)
+
+            # Both stale.
+            readme.write_text(
+                f"{decomp_audit.GRID_START}\nstale\n{decomp_audit.GRID_END}\n"
+                f"{decomp_audit.REPLACED_START}\nstale\n{decomp_audit.REPLACED_END}\n",
+                encoding="utf-8",
+            )
+            both_stale = decomp_audit.audit(root)
+            self.assertTrue(both_stale["issues"]["readme_grid_out_of_sync"])
+            self.assertTrue(both_stale["issues"]["readme_replaced_out_of_sync"])
+            self.assertTrue(both_stale["issues"]["readme_out_of_sync"])
+            formatted = decomp_audit.format_report(both_stale)
+            self.assertIn("Expected function-status grid:", formatted)
+            self.assertIn("Expected replaced-code table:", formatted)
 
     def test_export_rejects_empty_group_selection(self):
         with tempfile.TemporaryDirectory() as tmp:

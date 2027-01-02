@@ -12,6 +12,7 @@ enum {
     MC_COLLIDER_ELLIPSOID = 4u,
     MC_COLLIDER_OBB = 8u,
     MC_MAX_NODES_PER_LAYER = 4096u,
+    MC_MAX_LAYER_COLLIDERS = 128u,
     MC_MAX_ITEMS_PER_ARRAY = 65536u,
     MC_MAX_SLOT_COLLIDER_WORK = 250000u, /* sum(free_nodes * colliders) across layers */
     MC_MAX_SLOT_EDGES = 65536u, /* sum(edges + thread_links + cohesions + layer_links) across layers */
@@ -201,6 +202,8 @@ typedef struct McChain {
 
 typedef struct McSlot {
     uint32_t generation;
+    bool fitted; /* the skirts' colliders match the body worn, so they need less padding */
+    float floor_y; /* the ground under a fitted slot; others find it at the feet */
     uint32_t layer_count;
     uint32_t layer_link_count;
     McLayerLink *layer_links;
@@ -213,8 +216,20 @@ typedef struct McSlot {
 extern McSlot mc_slots[RECOMP_MULTI_CLOTH_SLOTS];
 extern bool mc_any_loaded;
 
+/* The solver and its data on plain memory, for any owner of a zeroed McSlot. */
+bool mc_load(McSlot *slot, const uint8_t *data, size_t size);
+McSlot *mc_clone(const McSlot *slot);
+void mc_free(McSlot *slot); /* the slot's contents */
+/* One 60 Hz tick on row-vector bone matrices and their inverses. */
+void mc_step(McSlot *slot, const float bone_fwd[MC_BONE_COUNT][16], const float bone_inv[MC_BONE_COUNT][16],
+    bool force_reset, bool paused);
+/* A written vertex's position and normal through `inverse`; false when they are not finite. */
+bool mc_vertex(const McLayer *layer, const McWrite *write, const float inverse[16], float out[6]);
+
 void mc_clear_slot(unsigned slot);
 bool mc_load_mcl_file(unsigned slot, const char *path);
+/* Runs every collider test, as the reference the culled solver must match bit for bit. */
+void mc_disable_culling_for_test(bool disable);
 
 /* Guest RAM offset and byte size of a fighter object's 32-byte vertex buffer,
    or false when the object table entry does not hold a valid one. */

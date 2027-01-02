@@ -121,11 +121,11 @@ int main()
     const RecompRamRange *kept = nullptr, *own = nullptr;
     std::size_t keptCount = 0u, ownCount = 0u;
     recomp_live_hash_spans(&kept, &keptCount, &own, &ownCount);
-    CHECK(keptCount == RECOMP_NETPLAY_SPANS && kept[0].start == 0x00863a8cu && kept[0].stop > 0x0087ae02u);
+    CHECK(keptCount == RECOMP_NETPLAY_SPANS && kept[0].start == 0x00875c10u && kept[0].stop > 0x0087ae02u);
     std::vector<std::uint8_t> ram(RECOMP_XBOX_RAM_SIZE, 0u);
     ram[0x00878390u] = 0x5au; // g_pause_menu_player (in own[])
     ram[0x0087ae02u] = 0xa5u; // g_pause_menu_open (in own[])
-    ram[0x00863a8cu] = 0x42u; // kept byte
+    ram[0x00875c10u] = 0x42u; // kept byte
 
     // More spans than a packet holds: a change in any one still shows in exactly one hash.
     RecompRamRange many[RECOMP_NETPLAY_SPANS * 5u + 2u];
@@ -175,7 +175,7 @@ int main()
     CHECK(!log.writeDump(folder, meta, kept, keptCount, own, ownCount)); // report-only capped at 1
     meta.reportOnly = false;
 
-    ram[0x00863a8cu] = 0x99u;
+    ram[0x00875c10u] = 0x99u;
     CHECK(log.capture(30u, ram.data(), ram.size(), kept, keptCount, own, ownCount));
     CHECK(log.confirm(30u, &confirmedFrame, &confirmedHash) && confirmedFrame == 30u);
     const std::uint64_t hash30 = confirmedHash;
@@ -208,7 +208,7 @@ int main()
     log.resetSession();
     for (std::uint32_t i = 1u; i <= 10u; ++i) {
         const std::uint32_t frame = i * 30u;
-        ram[0x00863a8cu] = static_cast<std::uint8_t>(i);
+        ram[0x00875c10u] = static_cast<std::uint8_t>(i);
         CHECK(log.capture(frame, ram.data(), ram.size(), kept, keptCount, own, ownCount));
         CHECK(log.confirm(frame, &confirmedFrame, &confirmedHash) && confirmedFrame == frame);
     }

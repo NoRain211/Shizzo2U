@@ -59,7 +59,15 @@ typedef struct RecompGuestSnapshots {
    whether either form of tracking is available; otherwise saves compare every
    page. */
 uint8_t *recomp_guest_ram_allocate(size_t size, bool *write_watch);
+/* The same at XBOX_RAM_HOST_BASE, where generated code expects guest RAM, with
+   the rest of its window reserved. NULL when the host already uses that range. */
+uint8_t *recomp_guest_window_allocate(size_t size, bool *write_watch);
 void recomp_guest_ram_free(uint8_t *ram);
+/* A function giving the offset past which nothing has ever written guest RAM,
+   so that saves need not look there. It may only grow. NULL: all is in use. */
+void recomp_guest_ram_set_end(size_t (*end)(void));
+/* The part of the snapshots' RAM in use, by that function. */
+size_t recomp_snapshots_used(const RecompGuestSnapshots *snapshots);
 
 /* Takes the first save point. load can then go up to slot_count saves back. */
 bool recomp_snapshots_init(RecompGuestSnapshots *snapshots, uint8_t *ram, size_t size,

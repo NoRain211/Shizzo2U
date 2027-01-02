@@ -212,20 +212,30 @@ def collision_rows(rows3):
 # {en, jp, sit, inp, alt, moves[6], u8 completed, 3 pad}. DOA3 uses ASCII/CP932
 # strings and X! analog markers; DOA2U uses UTF-16LE strings and 強X/中X markers
 # (command_list_draw_input, 0x2903b0), 6F for Mid/Anti-air Kick Holds (sit 0x0e,
-# 0x14), and sit 0x31 for "While crouching" (DOA3 0x36). Each non-null moves[k]
-# pointer names the LAST u16 of a 0xffff-prefixed sequence (0x28b4c0 walks back).
+# 0x14), and sit 0x31 for "While crouching" (DOA3 0x36). DOA2U has no "While
+# running" label (DOA3 sit 0x31, slot 6 of its 6-language situation table), so
+# DOA3 0x31 maps to COMMAND_SIT_RUNNING (0x39, unused in DOA2U 0x28cf30/0x28af40)
+# and the 6 localized strings are stored in the v2 header for christie_ui.c's
+# 0x28cf30 hook. Each non-null moves[k] pointer names the LAST u16 of a
+# 0xffff-prefixed sequence (0x28b4c0 walks back).
 DOA3_COMMAND_PAGES = (0, 1, 2, 4, 5, 6, 7)
 COMMAND_LIST_HEADER = 40
+COMMAND_LIST_HEADER_RUNNING = COMMAND_LIST_HEADER + 4 * CONTINUE_LANGS
 COMMAND_LIST_ENTRY = 48
-COMMAND_SIT_MAP = {0x36: 0x31, 0x31: 0x00}
+COMMAND_SIT_RUNNING = 0x39
+COMMAND_SIT_RUNNING_SLOT = 6
+COMMAND_SIT_MAP = {0x36: 0x31, 0x31: COMMAND_SIT_RUNNING}
 COMMAND_KICK_HOLD_SITS = (0x0e, 0x14)
 
 
-def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=("2P+K", "8P+K")):
+def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=("2P+K", "8P+K"),
+                 sit_tables=None):
     """Convert a DOA3 fighter's command list to a relocatable DOA2U blob
-    (command_list.bin): {u8 counts[7], u8 0, u32 page_offs[7], u32 title_off}
-    followed by 48-byte entries (non-zero string/move pointers as file offsets),
-    0xffff-prefixed move sequences, and a UTF-16LE string pool."""
+    (command_list.bin): {u8 counts[7], u8 flags, u32 page_offs[7], u32 title_off}
+    plus, when sit_tables is given (flags = 1), 6 u32 offsets to DOA3's
+    localized "While running" situation strings (JP..ES); followed by 48-byte
+    entries (non-zero string/move pointers as file offsets), 0xffff-prefixed
+    move sequences, and a UTF-16LE string pool."""
     def cstr(va, encoding):
         if not va:
             return None
@@ -248,8 +258,19 @@ def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=
             cur -= 2
         raise ValueError(f"unterminated command list move sequence at {va:#x}")
 
+    running_sits = None
+    if sit_tables is not None:
+        running_sits = []
+        for lang in range(CONTINUE_LANGS):
+            lang_tbl = u32(image3, sit_tables + 4 * lang)
+            need(lang_tbl != 0, f"missing DOA3 situation table for language {lang}")
+            text = cstr(u32(image3, lang_tbl + 4 * COMMAND_SIT_RUNNING_SLOT), "cp932" if lang == 0 else "cp1252")
+            need(bool(text), f"missing DOA3 running situation text for language {lang}")
+            running_sits.append(text)
+
     counts3 = struct.unpack_from("<8I", image3, counts_ptr)
     pages_data = []
+    has_running = False
     for pg3 in DOA3_COMMAND_PAGES:
         arr = u32(image3, pages_ptr + 4 * pg3)
         rows_out = []
@@ -267,6 +288,8 @@ def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=
             if en is None and dropped_prev:
                 continue
             dropped_prev = False
+            if sit == COMMAND_SIT_RUNNING:
+                has_running = True
             if sit in COMMAND_KICK_HOLD_SITS and inp == "4F":
                 inp = "6F"
             if alt is not None:
@@ -277,9 +300,12 @@ def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=
         need(len(rows_out) <= 0xff, f"command list page {pg3} exceeds u8 count")
         pages_data.append(rows_out)
 
+    need(not has_running or running_sits is not None,
+         "command list has running entries (sit 0x31) without sit_tables")
+    header_size = COMMAND_LIST_HEADER_RUNNING if running_sits is not None else COMMAND_LIST_HEADER
     counts2 = [len(p) for p in pages_data]
     total_entries = sum(counts2)
-    entries_end = COMMAND_LIST_HEADER + total_entries * COMMAND_LIST_ENTRY
+    entries_end = header_size + total_entries * COMMAND_LIST_ENTRY
     move_pool, move_offs = bytearray(), {}
 
     def put_moves(seq):
@@ -305,12 +331,13 @@ def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=
         return str_offs[text]
 
     title_off = put_str(title)
+    running_offs = [put_str(text) for text in running_sits] if running_sits is not None else []
     page_offs, entries_blob = [], bytearray()
     for page, page_mvs in zip(pages_data, entry_move_offs):
         if not page:
             page_offs.append(0)
             continue
-        page_offs.append(COMMAND_LIST_HEADER + len(entries_blob))
+        page_offs.append(header_size + len(entries_blob))
         for (en, jp, sit, inp, alt, _mvs), mv_offs in zip(page, page_mvs):
             entries_blob.extend(struct.pack(
                 "<11IB3x",
@@ -318,7 +345,10 @@ def command_list(image3, pages_ptr, counts_ptr, title="CHRISTIE", drop_prefixes=
                 *mv_offs, 0,
             ))
 
-    head = struct.pack("<7BB7II", *counts2, 0, *page_offs, title_off)
+    flags = 1 if running_sits is not None else 0
+    head = struct.pack("<7BB7II", *counts2, flags, *page_offs, title_off)
+    if running_offs:
+        head += struct.pack(f"<{CONTINUE_LANGS}I", *running_offs)
     out = bytearray(head + entries_blob + move_pool + str_pool)
     while len(out) % 4:
         out.append(0)

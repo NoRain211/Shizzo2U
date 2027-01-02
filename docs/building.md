@@ -47,6 +47,13 @@ which compiles the boot shaders for every resolution, MSAA count and frame
 generation choice without opening a window or a GPU device, so the first
 launch after a build or update compiles nothing during play. A failed pass
 only warns; the game then compiles those shaders at boot as before.
+The SDL_GPU presenter also keeps a small `.pipeline` record there for each
+graphics pipeline a game draw needed, except those whose vertex program is not
+one of the boot shaders. The next start with the same backend, resolution, MSAA
+and depth format builds the recorded ones in the background at boot, so fewer
+first draws stall. A draw still waits for a pipeline that is being built then,
+and builds one itself that the background pass has not reached or that has no
+record.
 `RECOMP_SHADER_CACHE` names a different folder.
 
 ## Build from the launcher
@@ -119,14 +126,16 @@ lifter or input stops the build before it compiles. The ISO is extracted once
 into `private/imported-disc`, about 4.1 GB, and moved to `private/play-disc`
 once the build succeeds.
 
-`./launcher.sh` opens the same menu as the Windows launcher: resolution, MSAA,
-SMAA, sharpening, ambient occlusion, lighting, widescreen and the intro skip on
-**VIDEO** and stereo or 5.1 on **AUDIO**. **Start Game** on the **GAME** page saves them to
-`private/launcher.json` and starts the game. A
-`private/launcher-background.png` (or `.jpg` on macOS) replaces its backdrop.
-`./run_game.sh` starts the game with the saved choices, and
-`./run_game.sh --play --resolution 1080 --msaa 4 --widescreen` with explicit
-ones. As on Windows, the game keeps its cache and saves in
+`./launcher.sh` opens the same menu as the Windows launcher: choose **DOA2
+Ultimate** or **DOA1 Ultimate** under **Title** on the **GAME** page, plus
+resolution, MSAA, SMAA, sharpening, ambient occlusion, lighting and widescreen on
+**VIDEO**, stereo or 5.1 on **AUDIO** and, for DOA2 Ultimate, the intro skip on
+**GAMEPLAY**. **Start Game** on the **GAME** page saves them to `private/launcher.json` and starts the chosen
+game. A `private/launcher-background.png` (or `.jpg` on macOS) replaces its
+backdrop. `./run_game.sh` starts the last chosen game with the saved choices,
+and `./run_game.sh --play --game doa1u` or
+`./run_game.sh --play --resolution 1080 --msaa 4 --widescreen` starts with
+explicit ones. As on Windows, the game keeps its cache and saves in
 `private/play-disc` and each session's log in `private/play-logs`.
 
 ## Linux and SteamOS
@@ -143,11 +152,14 @@ Debian 13 the same packages are:
 
 ```bash
 sudo apt install build-essential clang cmake ninja-build git python3-venv \
-    libshaderc1 libvulkan1 mesa-vulkan-drivers \
+    libarchive-tools libshaderc1 libvulkan1 mesa-vulkan-drivers \
     libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev \
     libxkbcommon-dev libwayland-dev libegl-dev libasound2-dev libpulse-dev \
     libpipewire-0.3-dev libudev-dev libdbus-1-dev libxtst-dev
 ```
+
+`libarchive-tools` provides `bsdtar`, which unpacks Gultigargar's costume pack;
+without it the build skips that pack.
 
 When no `extract-xiso` is on `PATH`, the build downloads upstream's pinned
 Linux release into `private/` and checks its SHA-256. That binary needs
@@ -197,14 +209,16 @@ by hand, create a container with `distrobox create --name doa2u --image
 ubuntu:24.04`, enter it and run `./install_deps.sh` and `./build_game.sh`.
 
 `./launcher.sh` opens a
-gamepad-friendly settings screen with the Windows launcher's pages (GAME,
-VIDEO including VRR, AUDIO including Import DOA4 Voices, GAMEPLAY including Key
-Bindings, JUKEBOX with Import Disc and Music Folder, and UPDATES), then starts
+gamepad-friendly settings screen with the Windows launcher's pages (GAME with
+Start Game, Disc 2 ISO and Import Disc, VIDEO including VRR, AUDIO, GAMEPLAY
+including Key Bindings, JUKEBOX with Music Folder, and UPDATES), then starts
 the game; `./run_game.sh` starts the game with the saved choices. Disc images
 dropped on the launcher are detected with `tools/import_soundtrack.py --detect`:
 Disc 2 starts a build, and DOA3, DOA4, DOAXBV or Dimensions imports its
-soundtrack (DOA4 also its hit voices; DOA4 imports on Linux require `ffmpeg`
-with the `xma1` decoder installed on the system running the launcher). The launcher draws crisp TrueType text
+soundtrack and supported extras (DOA3 costumes and Christie, DOA4 hit voices,
+costumes and slope throws, DOAXBV swimsuits; DOA4 imports on Linux require `ffmpeg`
+with the `xma1` decoder installed on the system running the launcher). PlayStation
+DOA and DOA2: Hardcore discs import their costumes. The launcher draws crisp TrueType text
 with the system sans-serif font through `tools/stb_truetype.h`, falling back
 to SDL's built-in font when none is installed.
 
@@ -216,11 +230,16 @@ that shortcut.
 ## Updating
 
 Release ZIP installs update from the launcher's **Updates** page and rebuild
-automatically on the next launch.
+automatically on the next launch. A game started without the launcher
+(`DOA2U.exe`, `run_game.sh`) also asks GitHub for a newer release in the
+background, and shows a notice at the start and on entering DOA ONLINE. The
+launcher's **Check at Startup** row (`checkUpdates` in `private/launcher.json`)
+or `RECOMP_UPDATE_CHECK=0` turns that off.
 
 For a source checkout, pull into the same clone and rebuild with `--update`;
 the build reuses the disc in `private/play-disc`, keeps Capstone pinned,
-imports any missing DOA3 Booster Pack costumes, and leaves your saves there.
+imports any missing DOA3 Booster Pack costumes and mod costume packs, and
+leaves your saves there.
 Check out the latest release tag (e.g. `git checkout v0.8.1`) if you want a
 clone to match release players in online matchmaking:
 

@@ -3,6 +3,8 @@
 #include "costume_asset.h"
 
 #include "d3d_draw_model.h"
+#include "multi_cloth_internal.h"
+#include "suit_refit.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +23,13 @@ static bool read_all(Image *f, void *p, size_t n)
     return true;
 }
 
+/* Synthetic guest addresses, one range per cache slot, so cached assets do not
+   collide in the presenter's texture cache. */
+static uint32_t texture_address(unsigned slot, uint32_t texture)
+{
+    return 0xd0000000u + slot * 0x00800000u + texture * 0x00008000u;
+}
+
 static bool load_textures(Image *f, RecompCostumeAsset *a, uint32_t count, unsigned slot)
 {
     a->texture_count = count;
@@ -37,7 +46,7 @@ static bool load_textures(Image *f, RecompCostumeAsset *a, uint32_t count, unsig
         x->desc.bits_per_pixel = t[4];
         x->desc.linear = t[5] != 0u;
         x->desc.pitch = t[6];
-        x->desc.data = 0xd0000000u + slot * 0x00800000u + i * 0x00008000u;
+        x->desc.data = texture_address(slot, i);
         x->byte_count = t[7];
         x->palette_count = t[8];
         x->bytes = malloc(t[7] ? t[7] : 1u);
@@ -255,6 +264,33 @@ static bool load_v7_sections(Image *f, RecompCostumeAsset *a, uint32_t version)
                     return false;
         }
     }
+
+    uint32_t cloth_size = 0;
+    if (version >= 10u && !read_all(f, &cloth_size, 4)) return false;
+    if (cloth_size) {
+        if (cloth_size > f->n - f->at) return false;
+        a->cloth = calloc(1, sizeof *a->cloth);
+        if (!a->cloth || !mc_load(a->cloth, f->p + f->at, cloth_size)) return false;
+        f->at += cloth_size;
+        a->cloth->fitted = true;
+        for (uint32_t i = 0; i < a->cloth->layer_count; ++i)
+            for (uint32_t w = 0; w < a->cloth->layers[i].write_count; ++w) {
+                const McWrite *wr = &a->cloth->layers[i].writes[w];
+                if (wr->obj >= a->part_count || (wr->vb_offset & 0x7fffffffu) / 32u >= a->parts[wr->obj].vertex_count)
+                    return false;
+            }
+    }
+
+    uint32_t rope_count = 0;
+    if (version >= 11u && !read_all(f, &rope_count, 4)) return false;
+    for (uint32_t i = 0; i < rope_count; ++i) {
+        uint32_t chain;
+        if (!read_all(f, &chain, 4) || chain >= a->chain_count || a->chains[chain].shape.nodes < 2u ||
+            !read_all(f, &a->chains[chain].rope, sizeof a->chains[chain].rope) ||
+            a->chains[chain].rope.bone >= RECOMP_COSTUME_DOAX_BONES)
+            return false;
+        a->chains[chain].tied = true;
+    }
     return true;
 }
 
@@ -277,25 +313,33 @@ static void sort_parts_and_remap(RecompCostumeAsset *a)
     for (uint32_t i = 0; i < a->chain_count; ++i)
         for (uint32_t r = 0; r < a->chains[i].ref_count; ++r)
             a->chains[i].ref[r].part = remap[a->chains[i].ref[r].part];
+    for (uint32_t i = 0; a->cloth && i < a->cloth->layer_count; ++i)
+        for (uint32_t w = 0; w < a->cloth->layers[i].write_count; ++w)
+            a->cloth->layers[i].writes[w].obj = (uint16_t)remap[a->cloth->layers[i].writes[w].obj];
     free(remap);
 }
 
-bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
+static bool load_native_asset(RecompSuitPack *pack, uint32_t pack_index,
     unsigned slot, RecompSuitDisc *disc, RecompCostumeAsset *a)
 {
-    if (!pack || !disc || !a) return false;
+    if (!pack || !a) return false;
     uint8_t *recipe = NULL, *built = NULL;
     size_t recipe_size = 0, built_size = 0;
     if (!recomp_suit_pack_recipe(pack, pack_index, &recipe, &recipe_size)) return false;
-    const bool built_ok = recomp_suit_recipe_build(recipe, recipe_size, disc, &built, &built_size);
-    free(recipe);
-    if (!built_ok) return false;
+    if (recipe_size >= 4u && memcmp(recipe, "DXC1", 4) == 0) { /* already built (DOAX2) */
+        built = recipe;
+        built_size = recipe_size;
+    } else {
+        const bool built_ok = recomp_suit_recipe_build(recipe, recipe_size, disc, &built, &built_size);
+        free(recipe);
+        if (!built_ok) return false;
+    }
 
     Image image = {built, built_size, 0u}, *f = &image;
     char magic[4];
     uint32_t head[4];
     bool ok = read_all(f, magic, 4) && memcmp(magic, "DXC1", 4) == 0 &&
-        read_all(f, head, sizeof head) && head[0] >= 2u && head[0] <= 9u && head[1] <= 16u;
+        read_all(f, head, sizeof head) && head[0] >= 2u && head[0] <= 11u && head[1] <= 16u;
     if (ok) {
         a->relative_count = head[1];
         for (uint32_t i = 0; ok && i < head[1]; ++i)
@@ -315,6 +359,25 @@ bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
     free(built);
     if (ok) sort_parts_and_remap(a);
     return ok && a->part_count > 0u;
+}
+
+bool recomp_costume_asset_load(RecompSuitPack *pack, uint32_t pack_index,
+    unsigned slot, RecompSuitDisc *disc, RecompCostumeAsset *a)
+{
+    if (!pack || !a) return false;
+    uint32_t body_index = 0u, suit_index = 0u;
+    if (recomp_suit_pack_refit_sources(pack, pack_index, &body_index, &suit_index)) {
+        RecompCostumeAsset *body_src = calloc(1, sizeof *body_src);
+        RecompCostumeAsset *suit_src = calloc(1, sizeof *suit_src);
+        const bool ok = body_src && suit_src &&
+            load_native_asset(pack, body_index, 0u, disc, body_src) &&
+            load_native_asset(pack, suit_index, 0u, disc, suit_src) &&
+            recomp_suit_refit_compose(body_src, suit_src, slot, a);
+        recomp_costume_asset_free(body_src);
+        recomp_costume_asset_free(suit_src);
+        return ok;
+    }
+    return load_native_asset(pack, pack_index, slot, disc, a);
 }
 
 void recomp_costume_asset_free(RecompCostumeAsset *a)
@@ -350,6 +413,10 @@ void recomp_costume_asset_free(RecompCostumeAsset *a)
         for (uint32_t i = 0; i < a->chain_count; ++i) free(a->chains[i].ref);
     }
     free(a->chains);
+    if (a->cloth) mc_free(a->cloth);
+    free(a->cloth);
+    free(a->body);
+    free(a->draped);
     free(a->textures);
     free(a->parts);
     free(a);
@@ -362,22 +429,23 @@ static bool asset_in_use(const RecompCostumeAsset *a, RecompCostumeAsset *const 
     return false;
 }
 
-RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
-    RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
-    RecompCostumeAsset *const *worn, unsigned worn_count)
+RecompCostumeAsset *recomp_costume_cache_find(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index)
 {
-    if (!cache || !pack || index < 0 || (uint32_t)index >= recomp_suit_pack_suit_count(pack) ||
-        (failed && failed[index]))
-        return NULL;
-    ++cache->clock;
-    int slot = -1;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k)
         if (cache->slots[k].asset && cache->slots[k].index == index &&
             cache->slots[k].pack == pack && cache->slots[k].disc == disc) {
-            cache->slots[k].used = cache->clock;
+            cache->slots[k].used = ++cache->clock;
             return cache->slots[k].asset;
         }
-    if (!disc) return NULL;
+    return NULL;
+}
+
+RecompCostumeAsset *recomp_costume_cache_put(RecompCostumeCache *cache,
+    const RecompSuitPack *pack, const RecompSuitDisc *disc, int index, RecompCostumeAsset *a,
+    RecompCostumeAsset *const *worn, unsigned worn_count)
+{
+    int slot = -1;
     for (int k = 0; k < RECOMP_COSTUME_CACHE_SLOTS; ++k) {
         if (cache->slots[k].asset && asset_in_use(cache->slots[k].asset, worn, worn_count)) continue;
         if (slot < 0 || !cache->slots[k].asset ||
@@ -385,17 +453,14 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
             slot = k;
         if (!cache->slots[k].asset) break;
     }
-    if (slot < 0) return NULL;
-    RecompCostumeAsset *a = calloc(1, sizeof *a);
-    if (!a) return NULL;
-    a->serial = ++cache->serial;
-    const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, (uint32_t)index);
-    if (!recomp_costume_asset_load(pack, (uint32_t)index, (unsigned)slot, disc, a)) {
-        fprintf(stderr, "recomp costume inject: failed to load %s\n", su->name);
+    if (slot < 0) {
         recomp_costume_asset_free(a);
-        if (failed) failed[index] = true;
         return NULL;
     }
+    a->serial = ++cache->serial;
+    for (uint32_t i = 0; i < a->texture_count; ++i)
+        a->textures[i].desc.data = texture_address(cache->first_slot + (unsigned)slot, i);
+    const RecompSuitPackSuit *su = recomp_suit_pack_suit(pack, (uint32_t)index);
     const RecompSuitPackGirl *gi = recomp_suit_pack_girl(pack, su->girl);
     a->head_up = gi->head_up / 100.0f;
     a->head_forward = gi->head_forward / 100.0f;
@@ -404,6 +469,27 @@ RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
     cache->slots[slot].index = index;
     cache->slots[slot].pack = pack;
     cache->slots[slot].disc = disc;
-    cache->slots[slot].used = cache->clock;
+    cache->slots[slot].used = ++cache->clock;
     return a;
+}
+
+RecompCostumeAsset *recomp_costume_cache_get(RecompCostumeCache *cache,
+    RecompSuitPack *pack, RecompSuitDisc *disc, int index, bool *failed,
+    RecompCostumeAsset *const *worn, unsigned worn_count)
+{
+    if (!cache || !pack || index < 0 || (uint32_t)index >= recomp_suit_pack_suit_count(pack) ||
+        (failed && failed[index]))
+        return NULL;
+    RecompCostumeAsset *a = recomp_costume_cache_find(cache, pack, disc, index);
+    if (a) return a;
+    a = calloc(1, sizeof *a);
+    if (!a) return NULL;
+    if (!recomp_costume_asset_load(pack, (uint32_t)index, 0u, disc, a)) {
+        fprintf(stderr, "recomp costume inject: failed to load %s\n",
+            recomp_suit_pack_suit(pack, (uint32_t)index)->name);
+        recomp_costume_asset_free(a);
+        if (failed) failed[index] = true;
+        return NULL;
+    }
+    return recomp_costume_cache_put(cache, pack, disc, index, a, worn, worn_count);
 }

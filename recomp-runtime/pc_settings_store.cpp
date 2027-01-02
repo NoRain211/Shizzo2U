@@ -3,7 +3,9 @@
 #include "combo_hud.h"
 #include "settings_file.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <utility>
@@ -12,6 +14,8 @@
 namespace {
 
 using Entries = RecompSettingsEntries;
+
+constexpr const char *SOCDS[] = {"neutral", "up", "last", "off"}; // in RecompInputSocd's order
 
 const std::string *find(const Entries &entries, const char *key)
 {
@@ -42,6 +46,59 @@ std::string text(const Entries &entries, const char *key, const std::string &fal
     const std::string *v = find(entries, key);
     std::string out;
     return v != nullptr && recomp_settings_string(*v, &out) ? out : fallback;
+}
+
+// A JSON string with its escapes undone, which text() refuses: a launcher that saves the file again
+// may escape a device name's apostrophe or accents. "" for anything else.
+std::string unescaped(const std::string *value)
+{
+    if (value == nullptr || value->size() < 2u || value->front() != '"') return "";
+    std::string out;
+    std::uint32_t high = 0u;
+    for (std::size_t i = 1u; i + 1u < value->size(); ++i) {
+        char c = (*value)[i];
+        if (c != '\\') {
+            out += c;
+            continue;
+        }
+        c = (*value)[++i];
+        if (c != 'u') {
+            static const char codes[] = "b\bf\fn\nr\rt\t";
+            for (std::size_t at = 0u; at < 10u; at += 2u)
+                if (codes[at] == c) {
+                    c = codes[at + 1u];
+                    break;
+                }
+            out += c;
+            continue;
+        }
+        unsigned unit = 0u;
+        if (std::sscanf(value->substr(i + 1u, 4u).c_str(), "%4x", &unit) != 1) return "";
+        i += 4u;
+        if (unit >= 0xd800u && unit < 0xdc00u) {
+            high = unit;
+            continue;
+        }
+        const std::uint32_t code = unit >= 0xdc00u && unit < 0xe000u
+            ? 0x10000u + ((high & 0x3ffu) << 10) + (unit & 0x3ffu) : unit;
+        if (code < 0x80u) out += static_cast<char>(code);
+        else {
+            const unsigned tail = code < 0x800u ? 1u : code < 0x10000u ? 2u : 3u;
+            out += static_cast<char>((0xff00u >> (tail + 1u) & 0xffu) | code >> 6u * tail);
+            for (unsigned left = tail; left-- > 0u;) out += static_cast<char>(0x80u | (code >> 6u * left & 0x3fu));
+        }
+    }
+    return out;
+}
+
+std::string escaped(const std::string &value)
+{
+    std::string out = "\"";
+    for (const char c : value) {
+        if (c == '"' || c == '\\') out += '\\';
+        if (static_cast<unsigned char>(c) >= 0x20u) out += c; // no device name needs a control character
+    }
+    return out + "\"";
 }
 
 // A HUD panel's scope; legacy true maps to Always so upgrading keeps online display.
@@ -85,7 +142,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_AUDIO] = boolean(entries, "surround", false) ? 1u : 0u;
     choices[RECOMP_PC_INTRO] = boolean(entries, "skipIntro", false) ? 1u : 0u;
     choices[RECOMP_PC_UNLOCKS] = boolean(entries, "unlockAll", true) ? 0u : 1u;
-    choices[RECOMP_PC_CPU_COSTUMES] = boolean(entries, "randomCpuCostumes", false) ? 1u : 0u;
+    choices[RECOMP_PC_CPU_COSTUMES] = !boolean(entries, "randomCpuCostumes", false) ? 0u
+        : boolean(entries, "cpuDoa1Costumes", true) ? 1u : 2u;
     choices[RECOMP_PC_FREE_CAMERA] = boolean(entries, "freeCamera", false) ? 1u : 0u;
     choices[RECOMP_PC_DEDICATION] = boolean(entries, "dedicationCard", true) ? 0u : 1u;
     const RecompLifeBarColour *const colours = recomp_life_bar_colours();
@@ -124,7 +182,26 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     const std::string chat = text(entries, "textChat", "left");
     choices[RECOMP_PC_TEXT_CHAT] = chat == "stretch" ? 1u : chat == "float" ? 2u : chat == "off" ? 3u : 0u;
     choices[RECOMP_PC_SPARRING_DUMMY] = boolean(entries, "sparringDummy2P", false) ? 1u : 0u;
+    choices[RECOMP_PC_DUMMY_PLAYBACK] = boolean(entries, "dummyPlaybackLoop", false) ? 1u : 0u;
     choices[RECOMP_PC_STAGE_SELECT] = boolean(entries, "classicStageSelect", false) ? 1u : 0u;
+    // Options is choice 0; an explicit Versus CPU level 1..8 is that choice.
+    const int vsCpu = integer(entries, "versusCpuLevel", 0);
+    choices[RECOMP_PC_VERSUS_CPU] = 1 <= vsCpu && vsCpu <= 8 ? static_cast<std::uint8_t>(vsCpu) : 0u;
+    const int percent = std::clamp(integer(entries, "voiceVolume", 100), 0, 200);
+    choices[RECOMP_PC_CHAT_VOLUME] =
+        static_cast<std::uint8_t>((percent + RECOMP_PC_CHAT_VOLUME_STEP / 2) / RECOMP_PC_CHAT_VOLUME_STEP);
+    // Default is choice 0, and also shows for a device the host does not list.
+    const auto mic = std::find(store.microphones.begin(), store.microphones.end(), unescaped(find(entries, "voiceMic")));
+    choices[RECOMP_PC_MICROPHONE] = mic == store.microphones.end() ? 0u
+        : static_cast<std::uint8_t>(mic - store.microphones.begin() + 1);
+    const std::string socd = text(entries, "socd", SOCDS[0]);
+    choices[RECOMP_PC_SOCD] = 0u;
+    for (std::uint8_t i = 1u; i < std::size(SOCDS); ++i)
+        if (socd == SOCDS[i]) choices[RECOMP_PC_SOCD] = i;
+    const int deadzone = integer(entries, "stickDeadzone", 0);
+    choices[RECOMP_PC_STICK_DEADZONE] = 0u;
+    for (std::uint8_t i = 1u; i < std::size(RECOMP_PC_DEADZONES); ++i)
+        if (deadzone == RECOMP_PC_DEADZONES[i]) choices[RECOMP_PC_STICK_DEADZONE] = i;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -148,6 +225,14 @@ bool recomp_pc_settings_read(const std::string &path, const RecompPcSettingsStor
     if (!read) entries.clear();
     choose(entries, store, choices);
     return read;
+}
+
+std::string recomp_pc_settings_microphone(const std::string &path)
+{
+    Entries entries;
+    std::string content;
+    if (!recomp_settings_read(path, &content) || !recomp_settings_parse(content, &entries)) return "";
+    return unescaped(find(entries, "voiceMic"));
 }
 
 std::uint32_t recomp_pc_settings_custom_life_bar(const std::string &path)
@@ -196,7 +281,8 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "surround", flag(choices[RECOMP_PC_AUDIO] == 1u));
     put(&entries, "skipIntro", flag(choices[RECOMP_PC_INTRO] == 1u));
     put(&entries, "unlockAll", flag(choices[RECOMP_PC_UNLOCKS] == 0u));
-    put(&entries, "randomCpuCostumes", flag(choices[RECOMP_PC_CPU_COSTUMES] == 1u));
+    put(&entries, "randomCpuCostumes", flag(choices[RECOMP_PC_CPU_COSTUMES] != 0u));
+    put(&entries, "cpuDoa1Costumes", flag(choices[RECOMP_PC_CPU_COSTUMES] != 2u));
     put(&entries, "freeCamera", flag(choices[RECOMP_PC_FREE_CAMERA] == 1u));
     put(&entries, "dedicationCard", flag(choices[RECOMP_PC_DEDICATION] == 0u));
     put(&entries, "lifeBarColour", std::string("\"") +
@@ -232,7 +318,21 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     static const char *const TEXT_CHATS[4] = {"left", "stretch", "float", "off"};
     put(&entries, "textChat", std::string("\"") + TEXT_CHATS[choices[RECOMP_PC_TEXT_CHAT] & 3u] + "\"");
     put(&entries, "sparringDummy2P", flag(choices[RECOMP_PC_SPARRING_DUMMY] == 1u));
+    put(&entries, "dummyPlaybackLoop", flag(choices[RECOMP_PC_DUMMY_PLAYBACK] == 1u));
     put(&entries, "classicStageSelect", flag(choices[RECOMP_PC_STAGE_SELECT] == 1u));
+    if (choices[RECOMP_PC_VERSUS_CPU] >= 1u && choices[RECOMP_PC_VERSUS_CPU] <= 8u)
+        put(&entries, "versusCpuLevel", std::to_string(choices[RECOMP_PC_VERSUS_CPU]));
+    else
+        put(&entries, "versusCpuLevel", "\"options\"");
+    put(&entries, "voiceVolume", std::to_string(std::min<unsigned>(choices[RECOMP_PC_CHAT_VOLUME],
+        RECOMP_PC_CHAT_VOLUMES - 1u) * RECOMP_PC_CHAT_VOLUME_STEP));
+    // Only a new choice is saved, so a name the host does not list stays.
+    const std::size_t mic = choices[RECOMP_PC_MICROPHONE];
+    if (mic != saved[RECOMP_PC_MICROPHONE] && mic <= store.microphones.size())
+        put(&entries, "voiceMic", mic == 0u ? "\"\"" : escaped(store.microphones[mic - 1u]));
+    put(&entries, "socd", std::string("\"") + SOCDS[choices[RECOMP_PC_SOCD] % std::size(SOCDS)] + "\"");
+    put(&entries, "stickDeadzone",
+        std::to_string(RECOMP_PC_DEADZONES[choices[RECOMP_PC_STICK_DEADZONE] % std::size(RECOMP_PC_DEADZONES)]));
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

@@ -4,6 +4,7 @@
 
 #include "guest_snapshot.h"
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -22,7 +23,8 @@ typedef struct RecompGameRollbackConfig {
         uint32_t match_exclude_addr;
         uint8_t match_exclude_value;
         uint32_t tasks_suspended_addr;
-        uint32_t round_timer_addr;
+        uint32_t round_timer_addr;            /* whole seconds left */
+        uint32_t round_timer_hundredths_addr; /* the last second runs on in these */
         uint32_t fighter_life_addr;
         uint32_t fighter_life_stride;
         uint32_t round_live_battle_state_addr;
@@ -58,6 +60,7 @@ typedef struct RecompGameRollbackConfig {
         uint32_t lockstep_flags;        /* g_online_lockstep_flags */
         uint32_t lockstep_player0;      /* g_lockstep_player0_id (8 bytes) */
         uint32_t lockstep_player1;      /* g_lockstep_player1_id (8 bytes) */
+        uint32_t lockstep_player0_side; /* g_lockstep_player0_side, 0 = not found for this title */
         uint32_t online_host_task;      /* g_online_host_task */
         uint32_t frontend_active_pad;   /* g_frontend_active_pad */
 
@@ -95,6 +98,9 @@ typedef struct RecompGameRollbackConfig {
         size_t session_clear_range_count;
         const RecompRamRange *round_start_clear_ranges;
         size_t round_start_clear_range_count;
+
+        /* live_fight.c keeps a desynced match out of the rankings. */
+        bool desync_voids_ranking;
 
         /* Persistent fight byte flipped by RECOMP_ROLLBACK_FLIP (0 disables). */
         uint32_t test_flip_address;

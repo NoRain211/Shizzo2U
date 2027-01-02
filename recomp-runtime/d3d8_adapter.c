@@ -65,6 +65,7 @@ void recomp_d3d8_set_save_waits_for_visibility(bool waits)
     save_waits_for_visibility = waits;
 }
 void (*recomp_d3d_frame_boundary_hook)(uint32_t swap_counter);
+void (*recomp_d3d8_intercept_flush_hook)(void);
 /* Counts host draws for the first-draw log only. It stays out of the saved
    state: the F3 readout draws on shown frames alone, so SyncTest's replayed
    frames would count differently. */
@@ -966,6 +967,7 @@ static void clear(void)
 {
     const uint32_t entry = recomp_runtime.registers.esp;
     recomp_d3d8_require_device();
+    if (recomp_d3d8_intercept_flush_hook != NULL) recomp_d3d8_intercept_flush_hook();
     RecompD3dPresenterTarget target;
     recomp_d3d8_target(&target);
     load(&device_state.viewport, DEVICE + VIEWPORT, sizeof device_state.viewport);
@@ -1009,6 +1011,7 @@ static void swap(void)
     const uint32_t entry = recomp_runtime.registers.esp;
     swap_caller = *recomp_memory_u32(entry);
     recomp_d3d8_require_device();
+    if (recomp_d3d8_intercept_flush_hook != NULL) recomp_d3d8_intercept_flush_hook();
     const uint32_t completed_bank = frame_state.swap_counter & 1u;
     RecompD3dFrameResult result = recomp_d3d_frame_swap(&frame_state, argument(entry, 0u));
     if (result.error != RECOMP_D3D_FRAME_OK) recomp_stop(2, "d3d8:swap:%u", (unsigned)result.error);
@@ -1106,16 +1109,9 @@ static void game_vblank_tail_bridge(void)
     recomp_runtime.registers.esp += 4u;
 }
 
-void recomp_d3d8_present_overlay(void (*draw)(const RecompD3dPresenterTarget *target))
+void recomp_d3d8_present_again(void)
 {
     recomp_d3d8_require_device();
-    RecompD3dPresenterTarget target;
-    resolve_target(color_header(0u), 0u, &target);
-    /* A rewound frame may have left GPU work off. */
-    const bool suppressed = gpu_work_suppressed;
-    gpu_work_suppressed = false;
-    draw(&target);
-    gpu_work_suppressed = suppressed;
     RecompD3dPresenterCommand command = {.type = RECOMP_D3D_PRESENTER_COMMAND_PRESENT};
     command.data.present.effective_flags = 5u;
     command.data.present.swap_counter = frame_state.swap_counter;
@@ -1283,6 +1279,7 @@ static void copy_rects(void)
     const uint32_t source = argument(entry, 0u), rects = argument(entry, 1u),
         count = argument(entry, 2u), destination = argument(entry, 3u), points = argument(entry, 4u);
     recomp_d3d8_require_device();
+    if (recomp_d3d8_intercept_flush_hook != NULL) recomp_d3d8_intercept_flush_hook();
     RecompD3dTextureDesc target, main_color;
     target_surface(destination, false, &target);
     target_surface(color_header(0u), false, &main_color);

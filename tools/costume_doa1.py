@@ -5,7 +5,7 @@ DOA1U shares DOA3's compact mesh container and bone axes, but swaps whole hand
 meshes and face textures where DOA2U morphs. Each hand or face variant becomes
 part of one mesh, and DOA2U's own shape sets collapse the ones not in use.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import struct
 
 try:
@@ -13,17 +13,21 @@ try:
 except ImportError:
     np = None
 
-from costume_doa1_physics import borrow_colliders, chain_offsets, physics_section, replace_section_b, section_b
+from costume_doa1_joints import bend_joints, joint_section, triangles
+from costume_doa1_physics import (
+    borrow_colliders, chain_offsets, leg_capsules, physics_section, replace_section_b, section_b, split_skirt)
 from costume_doa3 import _canonical_w, convert_xpr, triangle_count
 from costume_doa3_physics import adapt_doa3_skeleton
 from costume_doa4_rig import PARENT
 from costume_format import (
     CAT_LIMIT,
+    SLOT_OBJECTS,
     XPR_SLOT_LIMIT,
     apa_block,
     apv_sets,
     check_physics_limits,
     f32s,
+    matmul,
     pack_apv_section,
     parse_xpr,
     pose_tables,
@@ -32,6 +36,8 @@ from costume_format import (
 )
 
 CHEST, HEAD, LEFT_HAND, RIGHT_HAND = 0, 1, 5, 11
+LEGS = 6, 12, 7, 13  # thighs, then shins
+SKIRT_SPLITS = 2          # each doubles a skirt's strands
 MIRRORED = 0x80000000     # shape set of a left-hand mesh, stored with X negated
 
 # DOA2U hand pose keys that look like DOA1U's fist (shape 1) and flat hand (shape 4).
@@ -143,22 +149,33 @@ def _placements(bones):
 
 
 def _turned(points, turn):
-    """`points @ turn.T` without the matrix library, whose last bit depends on the CPU."""
-    x, y, z = points.astype(float).T[:, :, None]
-    return x * turn[:, 0] + y * turn[:, 1] + z * turn[:, 2]
+    return matmul(points.astype(float), turn.T)
 
 
-def _light(meshes, head):
-    """Let the stage light every mesh but the face.
+def _smooth_normals(mesh):
+    """Rebuild a mesh's normals from its triangles.
 
-    DOA1U draws texture stages 2 and 3 unlit. DOA2U's stages 0 and 1 are the lit
-    versions, but the face mesh is too coarse for them and turns grey at the mouth.
+    DOA1U gives each vertex the flat normal of one polygon around it, so the two
+    corners of a mouth can face different ways and light the face in patches.
     """
-    for i, mesh in enumerate(meshes):
+    points = mesh.verts[:, :3].astype(float)
+    corner = np.unique(points.round(4), axis=0, return_inverse=True)[1].reshape(-1)
+    total = np.zeros_like(points)
+    for _record, strip in mesh.strips:
+        tris = triangles(strip)
+        a, b, c = points[tris].transpose(1, 0, 2)
+        np.add.at(total, corner[tris], np.cross(b - a, c - a)[:, None])
+    normals = total[corner]
+    length = np.linalg.norm(normals, axis=1)
+    found = length > 1e-9  # a card with two sides has no sum of its own
+    mesh.verts[found, 3:6] = normals[found] / length[found, None]
+
+
+def _light(meshes):
+    """Let the stage light every mesh: DOA1U draws texture stages 2 and 3 unlit, DOA2U's 0 and 1 are the lit versions."""
+    for mesh in meshes:
         for record, _strip in mesh.strips:
             struct.pack_into("<I", record, MAT_NO_SPECULAR, 1)
-            if i == head:
-                continue
             for stage in range(u32(record, MAT_TEXTURES)):
                 at = MAT_STAGES + STAGE_BYTES * stage + STAGE_KIND
                 kind = u32(record, at)
@@ -314,11 +331,25 @@ def _chest_set(meshes, chest, shapes, reference):
     return _shape_set(chest, index, out)
 
 
-def convert_doa1_costume(costume, src_xpr, stock_xpr, stock_cat, stock_offsets, host_cats):
+def _bridge_materials(bridges, meshes, chest):
+    """`bridges` of convert_doa1_costume with a material each, in the shape bend_joints takes."""
+    out = {}
+    for bone, parts in bridges.items():
+        for corners, uv, blended in parts:
+            record = bytearray(meshes[chest].strips[0][0])  # any lit material of the atlas
+            struct.pack_into("<I", record, 0, 0x80000000 | blended)
+            struct.pack_into("<I", record, 12, 0)  # draw both sides
+            struct.pack_into("<I", record, MAT_STAGES + STAGE_KIND, int(blended))
+            out.setdefault(bone, []).append((record, corners, uv))
+    return out
+
+
+def convert_doa1_costume(costume, src_xpr, stock_xpr, stock_cat, stock_offsets, host_cats, bridges=None):
     """Convert one costume from costume_doa1_exe.read_costumes into a DOA2U (xpr, cat) pair.
 
     `stock_xpr` and `stock_cat` are the host fighter's decrypted <host>00 costume, `stock_offsets`
-    its joint offsets, and `host_cats` all of its decrypted .cat files.
+    its joint offsets, and `host_cats` all of its decrypted .cat files. `bridges` lists the
+    triangles that span a joint as {bone: [([three (bone, vertex)], uv, blended)]}.
     """
     require_numpy()
     frames = _canonical_w()
@@ -333,13 +364,21 @@ def convert_doa1_costume(costume, src_xpr, stock_xpr, stock_cat, stock_offsets, 
             points[costume.chest["index"]] = costume.chest["rest"]  # the game replaces these at load
         return points
 
-    section, chained = physics_section(costume, positions, frames)
-    draws = _placements(costume.bones)
-    draws = [draw for draw in draws if draw[1] not in chained]
+    chained = {link.obj for chain in costume.chains for link in chain.links}
+    draws = [draw for draw in _placements(costume.bones) if draw[1] not in chained]
     turns = {obj: frames[bone] for bone, obj, _shift in draws}
     turns.update({obj: frames[bone] for bone, hands in costume.hands.items() for obj in hands.values()})
     regular = convert_xpr(src_xpr, turns, [])
     meshes = _decode(regular)
+    skirt = None
+    if costume.skirt is not None:
+        bone, skirt, strands = costume.skirt
+        strands = [(root, [[vertex] for vertex in rows]) for root, rows in strands]
+        for _ in range(SKIRT_SPLITS):
+            strands = split_skirt(meshes[skirt], strands)
+        costume = replace(costume, skirt=(bone, skirt, strands))
+    section, chained = physics_section(
+        costume, lambda obj: meshes[obj].verts[:, :3].astype(float) if obj == skirt else positions(obj), frames)
     for _bone, obj, shift in draws:
         meshes[obj].verts[:, :3] += shift
     for obj, (turn, shift) in chained.items():
@@ -347,7 +386,9 @@ def convert_doa1_costume(costume, src_xpr, stock_xpr, stock_cat, stock_offsets, 
         verts[:, :3], verts[:, 3:6] = _turned(verts[:, :3], turn) + shift, _turned(verts[:, 3:6], turn)
     if costume.chest is not None:
         meshes[chest].verts[costume.chest["index"], :3] = costume.chest["rest"]
-    _light(meshes, head)
+    if costume.fighter != "ps1":  # PlayStation costumes have their own vertex normals
+        _smooth_normals(meshes[head])
+    _light(meshes)
 
     offsets = {bone: costume.bones[bone].pos for bone in PARENT}
     section = _hold_head(meshes, {obj for bone, obj, _shift in draws if bone == HEAD}, section,
@@ -374,9 +415,18 @@ def convert_doa1_costume(costume, src_xpr, stock_xpr, stock_cat, stock_offsets, 
     listed = _tag_offset(stock_cat, 5) + 1
     meshes += [stock_meshes[obj] for obj in stock_cat[listed:listed + 15]]
 
-    xpr = _encode(meshes, regular)
+    legs = leg_capsules({bone: meshes[costume.bones[bone].obj].verts[:, :3] for bone in LEGS})
     cat = replace_section_b(_build_cat(draws, stock_cat, shadows, sets), section)
-    cat = borrow_colliders(cat, host_cats, stock_offsets)
+    cat = borrow_colliders(cat, host_cats, stock_offsets, legs)
+    joints = []
+    limbs = {bone: meshes[node.obj] for bone, node in enumerate(costume.bones)}
+    for bone, verts, strips, weights in bend_joints(
+            limbs, stock_offsets, _bridge_materials(bridges or {}, meshes, chest)):
+        joints.append((len(meshes), bone, stock_offsets[bone], verts, weights))
+        meshes.append(_Mesh(verts, strips))
+    if len(meshes) > SLOT_OBJECTS:
+        raise ValueError(f"{len(meshes)} objects exceed the limit of {SLOT_OBJECTS}")
+    xpr, cat = _encode(meshes, regular), cat[:u32(cat, 16)] + joint_section(joints)
     _verify(xpr, cat, references)
     return xpr, cat
 

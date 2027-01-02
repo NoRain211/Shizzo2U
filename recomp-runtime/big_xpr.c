@@ -5,7 +5,6 @@
 #include "stop_report.h"
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 /* The game uses a fighter's .xpr where it was read. xpr_bank_load (0x28a080,
@@ -15,9 +14,9 @@
    data section kept elsewhere needs only the resources' data offsets moved by
    the distance between the two. Each file in use owns one fixed block of
    the memory above the game's 64 MB, until its slot is read again.
-   A rewind puts back the table of blocks and, for any block that no longer
-   holds the model it names, its data section, so a rollback across a model
-   load replays onto the same bytes; frames that load no model do no I/O. */
+   The blocks' bytes rewind with guest RAM (guest_snapshot.c), and the table of
+   blocks beside them, so a rollback across a model load replays onto the same
+   bytes. */
 enum {
     BANK_LOAD = 0x0028a080u,
     BANK_FIXUP_MODELS = 0x00289e90u,
@@ -73,33 +72,13 @@ typedef struct Loaded {
     int xpr; /* its registry entry in mod_loader.c, which names the file */
 } Loaded;
 
-/* Keep one copy per distinct resident block state, only if a frame saves it.
-   Unchanged saves share the same Payload; in-place writes (such as skinned
-   strand vertices) allocate a new Payload on save and are reverted on restore. */
-typedef struct Payload {
-    unsigned refs;
-    uint8_t bytes[];
-} Payload;
-
-typedef struct Saved {
-    Loaded slots[MAX_LOADED];
-    Payload *payloads[MAX_LOADED];
-} Saved;
-
 static Loaded loaded[MAX_LOADED];
-static Payload *resident[MAX_LOADED];
+/* Blocks ever written, lowest first. A reboot keeps guest RAM, so a reset keeps this. */
+static uint32_t blocks_used;
 
-static void release(Payload **payload)
-{
-    if (*payload != NULL && --(*payload)->refs == 0u) free(*payload);
-    *payload = NULL;
-}
+void recomp_big_xpr_reset(void) { memset(loaded, 0, sizeof loaded); }
 
-void recomp_big_xpr_reset(void)
-{
-    memset(loaded, 0, sizeof loaded);
-    for (unsigned i = 0u; i < MAX_LOADED; ++i) release(&resident[i]);
-}
+size_t recomp_big_xpr_ram_end(void) { return XBOX_MOD_RAM_BASE + (size_t)blocks_used * BLOCK_BYTES; }
 
 static uint32_t block_at(unsigned entry)
 {
@@ -123,13 +102,11 @@ static int place_data(uint32_t file)
                the block is stale; then keep the block and read it again. */
             if (noted < 0 || noted == loaded[i].xpr) return (int)i;
             loaded[i] = (Loaded){0};
-            release(&resident[i]);
             free_entry = i;
             break;
         }
         if (in_use) continue;
         loaded[i] = (Loaded){0}; /* its slot was read again or reused */
-        release(&resident[i]);
         if (free_entry == MAX_LOADED) free_entry = i;
     }
     const uint32_t total = *recomp_memory_u32(file + 4u), header_size = *recomp_memory_u32(file + 8u);
@@ -144,6 +121,7 @@ static int place_data(uint32_t file)
     }
     const uint32_t block = block_at(free_entry);
     int xpr = -1;
+    if (blocks_used <= free_entry) blocks_used = free_entry + 1u;
     const int status = recomp_mod_xpr_data(file, header, header_size, total, recomp_memory(block, data_size), &xpr);
     if (status == 0) return -1;
     if (status < 0) recomp_stop(2, "big-xpr:data");
@@ -181,86 +159,19 @@ static void bank_fixup_models(void)
 
 size_t recomp_big_xpr_state_size(void)
 {
-    return sizeof(Saved) + recomp_mod_xpr_notes_state_size();
+    return sizeof loaded + recomp_mod_xpr_notes_state_size();
 }
 
 void recomp_big_xpr_state_save(void *state)
 {
-    Saved *out = state;
-    memcpy(out->slots, loaded, sizeof loaded);
-    for (unsigned i = 0u; i < MAX_LOADED; ++i) {
-        if (loaded[i].file != 0u) {
-            const uint32_t size = loaded[i].total - loaded[i].header;
-            const uint8_t *live = recomp_memory(block_at(i), size);
-            if (resident[i] == NULL || memcmp(resident[i]->bytes, live, size) != 0) {
-                release(&resident[i]);
-                Payload *payload = malloc(sizeof *payload + size);
-                /* No memory: this save has no copy, so recomp_big_xpr_state_restorable refuses it. */
-                if (payload != NULL) {
-                    payload->refs = 1u;
-                    memcpy(payload->bytes, live, size);
-                }
-                resident[i] = payload;
-            }
-        }
-        out->payloads[i] = resident[i];
-        if (resident[i] != NULL) ++resident[i]->refs;
-    }
-    recomp_mod_xpr_notes_state_save(out + 1);
-}
-
-void recomp_big_xpr_state_release(void *state)
-{
-    Saved *saved = state;
-    for (unsigned i = 0u; i < MAX_LOADED; ++i) release(&saved->payloads[i]);
-}
-
-bool recomp_big_xpr_state_restorable(const void *state, size_t size)
-{
-    const Saved *saved = state;
-    (void)size;
-    for (unsigned i = 0u; i < MAX_LOADED; ++i)
-        if (saved->slots[i].file != 0u && saved->payloads[i] == NULL) return false;
-    return true;
-}
-
-bool recomp_big_xpr_state_equal(const void *left, const void *right, size_t size)
-{
-    const Saved *a = left, *b = right;
-    if (size != recomp_big_xpr_state_size() || memcmp(a->slots, b->slots, sizeof loaded) != 0 ||
-        memcmp(a + 1, b + 1, size - sizeof *a) != 0) return false;
-    /* A replay can load identical bytes into a different allocation. */
-    for (unsigned i = 0u; i < MAX_LOADED; ++i) {
-        if (a->payloads[i] == b->payloads[i]) continue;
-        if (a->payloads[i] == NULL || b->payloads[i] == NULL) return false;
-        if (memcmp(a->payloads[i]->bytes, b->payloads[i]->bytes,
-            a->slots[i].total - a->slots[i].header) != 0) return false;
-    }
-    return true;
+    memcpy(state, loaded, sizeof loaded);
+    recomp_mod_xpr_notes_state_save((uint8_t *)state + sizeof loaded);
 }
 
 void recomp_big_xpr_state_restore(const void *state)
 {
-    const Saved *saved = state;
-    for (unsigned i = 0u; i < MAX_LOADED; ++i) {
-        Payload *want = saved->payloads[i];
-        if (want == NULL) {
-            release(&resident[i]);
-            continue;
-        }
-        const uint32_t size = saved->slots[i].total - saved->slots[i].header;
-        uint8_t *live = recomp_memory(block_at(i), size);
-        if (want == resident[i]) {
-            if (memcmp(live, want->bytes, size) != 0) memcpy(live, want->bytes, size);
-            continue;
-        }
-        release(&resident[i]);
-        memcpy(live, want->bytes, size);
-        ++want->refs;
-        resident[i] = want;
-    }
-    memcpy(loaded, saved->slots, sizeof loaded);
-    recomp_mod_xpr_notes_state_restore(saved + 1);
+    memcpy(loaded, state, sizeof loaded);
+    recomp_mod_xpr_notes_state_restore((const uint8_t *)state + sizeof loaded);
 }
 
 RecompFunction recomp_big_xpr_lookup_manual(uint32_t guest_address)

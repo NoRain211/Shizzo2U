@@ -1048,17 +1048,29 @@ def _settings_stamp(root):
     return info.st_mtime_ns, info.st_size
 
 
-def _sync_doa4(source_path, settings_before):
-    """Import a DOA4 disc added via Jukebox: its voices, costumes and Christie slope throws.
+def _has_christie_doa3_source(root):
+    if optional_discs._saved_christie_doa3(root) is not None:
+        return True
+    queued = optional_discs._queued_extras(root).get("doa3")
+    return bool(queued and optional_discs.probe_disc(queued) == "doa3"
+                and optional_discs._doa3_supports_christie(Path(queued)))
+
+
+def _sync_doa4(source_path, settings_before, *, refresh=False, ffmpeg_error=None):
+    """Import a DOA4 disc added via the launcher or Jukebox: its voices, costumes and Christie slope throws.
 
     settings_before is the _settings_stamp from before the album import: a later save is the player's."""
     root = Path(ROOT)
     disc_path = Path(source_path).resolve()
+    queued_before = optional_discs._queued_extras(root).get("doa4")
     player_saved = _settings_stamp(root) != settings_before
     _save_doa4_disc(root, disc_path, replace=False)
     settings_before = _settings_stamp(root)  # the line above may have saved too
 
-    if optional_discs._has_doa4_voices(root):
+    voices_were_present = optional_discs._has_doa4_voices(root)
+    if ffmpeg_error is not None:
+        print(f"Warning: DOA4 soundtrack and hit voices need FFmpeg ({ffmpeg_error}).", flush=True)
+    elif not refresh and voices_were_present:
         if player_saved:
             print(HIT_VOICES_KEPT, flush=True)
     else:
@@ -1068,79 +1080,169 @@ def _sync_doa4(source_path, settings_before):
             if code == 0:
                 if player_saved or _settings_stamp(root) != settings_before:
                     print(HIT_VOICES_KEPT, flush=True)
-                else:
+                elif not voices_were_present:
                     optional_discs.enable_hit_voices(root)
+            elif player_saved or _settings_stamp(root) != settings_before:
+                print(HIT_VOICES_KEPT, flush=True)
         except OSError as error:
+            if player_saved or _settings_stamp(root) != settings_before:
+                print(HIT_VOICES_KEPT, flush=True)
             print(f"Warning: DOA4 hit voices import failed ({error}); soundtrack was still imported.", flush=True)
         else:
             if code == 0:
-                print("DOA4 hit voices imported.", flush=True)
+                print("DOA4 hit voices refreshed." if voices_were_present else "DOA4 hit voices imported.", flush=True)
             else:
                 print(f"Warning: DOA4 hit voices import exited with {code}; "
                       "soundtrack was still imported.", flush=True)
 
     costumes_needed = (optional_discs._doa4_costumes_available(root)
-                       and not optional_discs._has_doa4_costumes(root))
-    slopes_needed = not optional_discs._has_christie_slope_throws(root)
+                       and (refresh or not optional_discs._has_doa4_costumes(root)))
+    slopes_needed = (
+        not optional_discs._has_christie_slope_throws(root)
+        or (refresh and optional_discs._christie_available(root) and optional_discs._has_christie_core(root))
+    )
     if not costumes_needed and not slopes_needed:
+        if ffmpeg_error is not None:
+            raise SystemExit(ffmpeg_error)
         _save_doa4_disc(root, disc_path, replace=True)
         return
     label = _doa4_mods_label(costumes_needed, slopes_needed)
     try:
         import game_process
     except ImportError as error:
+        if ffmpeg_error is not None:
+            raise SystemExit(ffmpeg_error)
         print(f"Warning: {label} could not check if the game is running ({error}); "
               "soundtrack was still imported.", flush=True)
         return
     if game_process.game_running(root):
         _save_doa4_disc(root, disc_path, replace=True)
-        if optional_discs.remembered_discs(root, needed=("doa4",)):
-            print(f"DOA4 soundtrack imported; restart the game to load {label}.", flush=True)
+        deferred_slopes = slopes_needed
+        if (refresh and slopes_needed and optional_discs._has_christie_slope_throws(root)
+                and not _has_christie_doa3_source(root)):
+            deferred_slopes = False
+            print("Kept the existing Christie DOA4 slope throws "
+                  "(refreshing them needs a DOA3 Japan 3.1 or Europe 3.2 disc).", flush=True)
+        if not costumes_needed and not deferred_slopes:
+            if ffmpeg_error is not None:
+                raise SystemExit(ffmpeg_error)
+            return
+        deferred_label = _doa4_mods_label(costumes_needed, deferred_slopes)
+        queued_ok = False
+        if refresh:
+            try:
+                optional_discs.queue_extras(root, disc_path)
+                queued_ok = True
+            except (OSError, ValueError):
+                queued_ok = False
+        can_restart = (queued_ok if refresh
+                       else optional_discs.remembered_discs(root, needed=("doa4",)).get("doa4") == disc_path)
+        if can_restart:
+            if ffmpeg_error is None:
+                print(f"DOA4 soundtrack imported; restart the game to load {deferred_label}.", flush=True)
+            else:
+                print(f"Restart the game to load {deferred_label}.", flush=True)
         else:
-            print(f"Warning: {label} cannot use the saved disc on restart. "
+            print(f"Warning: {deferred_label} cannot use the saved disc on restart. "
                   "Import the disc again with the game closed.", flush=True)
+        if ffmpeg_error is not None:
+            raise SystemExit(ffmpeg_error)
         return
     disc_dir = optional_discs._christie_disc_dir(root)
     if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
         _save_doa4_disc(root, disc_path, replace=True)
+        if ffmpeg_error is not None:
+            raise SystemExit(ffmpeg_error)
         print(f"DOA4 soundtrack imported; build the game to finish importing {label}.", flush=True)
         return
     failed = False  # a refusal because the game runs is none: the next start imports from this disc
+    running_costumes = False
+    running_slopes = False
+    any_imported = False
+    suffix = "" if ffmpeg_error is not None else "; soundtrack was still imported"
+
+    def run_slopes():
+        nonlocal failed, running_slopes, any_imported
+        print("Importing Christie DOA4 slope throws...", flush=True)
+        had_slopes = optional_discs._has_christie_slope_throws(root)
+        try:
+            before = optional_discs._christie_identity(root)
+            if refresh and had_slopes and optional_discs._saved_christie_doa3(root) is None:
+                print("Kept the existing Christie DOA4 slope throws "
+                      "(refreshing them needs a DOA3 Japan 3.1 or Europe 3.2 disc).", flush=True)
+                code = None
+            else:
+                code = (optional_discs._import_christie_slope_throws(root, disc_path, subprocess.call, force=True)
+                        if refresh else optional_discs._import_christie_slope_throws(root, disc_path, subprocess.call))
+        except OSError as error:
+            failed = True
+            print(f"Warning: DOA4 slope throws import failed ({error}){suffix}.", flush=True)
+        else:
+            if code is None:
+                pass
+            elif code == optional_discs.RUNNING_EXIT:
+                running_slopes = True
+            elif code != 0:
+                failed = True
+                print(f"Warning: DOA4 slope throws import exited with {code}{suffix}.", flush=True)
+            elif optional_discs._has_christie_slope_throws(root):
+                any_imported = True
+                print("Christie DOA4 slope throws imported.", flush=True)
+            elif optional_discs._christie_identity(root) == before:  # else a newer import won, as its line said
+                print(f"Warning: DOA4 slope throws need a DOA3 Japan (3.1) or Europe (3.2) disc{suffix}.", flush=True)
+
+    # An interrupted Christie install lacking cos00.cat must be repaired first so DOA4 costumes include her.
+    christie_dir = root / "private" / "christie"
+    repair_christie_first = (slopes_needed and (christie_dir / ".installing").exists()
+                             and not (christie_dir / "cos00.cat").is_file())
+    if repair_christie_first:
+        run_slopes()
+        costumes_needed = (optional_discs._doa4_costumes_available(root)
+                           and (refresh or not optional_discs._has_doa4_costumes(root)))
     if costumes_needed:
         print("Importing DOA4 costumes...", flush=True)
         try:
             code = optional_discs._import_doa4_costumes(root, disc_path, subprocess.call)
         except OSError as error:
             failed = True
-            print(f"Warning: DOA4 costumes import failed ({error}); soundtrack was still imported.", flush=True)
+            print(f"Warning: DOA4 costumes import failed ({error}){suffix}.", flush=True)
         else:
             if code == 0:
+                any_imported = True
                 print("DOA4 costumes imported.", flush=True)
+            elif code == optional_discs.RUNNING_EXIT:
+                running_costumes = True
             else:
-                failed = code != optional_discs.RUNNING_EXIT
-                print(f"Warning: DOA4 costumes import exited with {code}; "
-                      "soundtrack was still imported.", flush=True)
-    if slopes_needed:
-        print("Importing Christie DOA4 slope throws...", flush=True)
-        try:
-            before = optional_discs._christie_identity(root)
-            code = optional_discs._import_christie_slope_throws(root, disc_path, subprocess.call)
-        except OSError as error:
-            failed = True
-            print(f"Warning: DOA4 slope throws import failed ({error}); "
-                  "soundtrack was still imported.", flush=True)
-        else:
-            if code != 0:
-                failed = failed or code != optional_discs.RUNNING_EXIT
-                print(f"Warning: DOA4 slope throws import exited with {code}; "
-                      "soundtrack was still imported.", flush=True)
-            elif optional_discs._has_christie_slope_throws(root):
-                print("Christie DOA4 slope throws imported.", flush=True)
-            elif optional_discs._christie_identity(root) == before:  # else a newer import won, as its line said
-                print("Warning: DOA4 slope throws need a DOA3 Japan (3.1) or Europe (3.2) disc; "
-                      "soundtrack was still imported.", flush=True)
+                failed = True
+                print(f"Warning: DOA4 costumes import exited with {code}{suffix}.", flush=True)
+    if slopes_needed and not repair_christie_first:
+        run_slopes()
+    running_refused = running_costumes or running_slopes
     if not failed:
         _save_doa4_disc(root, disc_path, replace=True)
+    if running_refused:
+        running_label = _doa4_mods_label(running_costumes, running_slopes)
+        queued_ok = False
+        if refresh:
+            try:
+                optional_discs.queue_extras(root, disc_path)
+                queued_ok = True
+            except (OSError, ValueError):
+                queued_ok = False
+        can_restart = (queued_ok if refresh
+                       else optional_discs.remembered_discs(root, needed=("doa4",)).get("doa4") == disc_path)
+        if can_restart:
+            if ffmpeg_error is None:
+                print(f"DOA4 soundtrack imported; restart the game to load {running_label}.", flush=True)
+            else:
+                print(f"Restart the game to load {running_label}.", flush=True)
+        else:
+            print(f"Warning: {running_label} cannot use the saved disc on restart. "
+                  "Import the disc again with the game closed.", flush=True)
+    elif not failed and queued_before is not None:
+        optional_discs._unqueue(root, "doa4", queued_before)
+    if ffmpeg_error is not None and not any_imported:
+        raise SystemExit(ffmpeg_error)
 
 
 _NO_SNAPSHOT = object()
@@ -1223,38 +1325,154 @@ def _sync_doaxbv(source_path, *, before_path_state=_NO_SNAPSHOT, swimsuit_disc_o
     optional_discs.remember_discs(root, {"doaxbv": disc_path})
 
 
-def _sync_doa3_costumes(source_path):
-    """Remember a DOA3 disc added via Jukebox and import its costumes when safe."""
+def _doaxbv_swimsuit_folder(path):
+    """Return the extracted DOAXBV folder for a swimsuit-only folder or its datahdd/datadvd archive."""
+    candidate = Path(path)
+    if candidate.is_file() and candidate.name.lower() in ("datahdd.afs", "datadvd.afs"):
+        candidate = candidate.parent
+    if optional_discs._is_doaxbv_folder(candidate):
+        return candidate
+    return None
+
+
+def _sync_doaxbv_swimsuits_only(folder, *, swimsuit_disc_ok=None):
+    """Save a swimsuit-only DOAXBV folder to private/doaxbv-path.txt when it has readable archives."""
+    root = Path(ROOT)
+    disc = Path(folder).resolve()
+    if swimsuit_disc_ok is False:
+        raise SystemExit(f"{disc.name} is missing readable datahdd.afs or datadvd.afs.")
+    path_file = root / "private" / "doaxbv-path.txt"
+    path_file.parent.mkdir(parents=True, exist_ok=True)
+    atomic_text(str(path_file), str(disc) + "\n")
+    print(f"DOAXBV swimsuits disc set to {disc.name}.", flush=True)
+
+
+def _doa3_mods_label(costumes, christie):
+    if costumes and christie:
+        return "DOA3 costumes and Christie"
+    return "DOA3 costumes" if costumes else "DOA3 Christie"
+
+
+_DOA3_CHRISTIE_REGION_NOTE = "Note: playable Christie requires a DOA3 Japan (3.1) or Europe (3.2) disc."
+
+
+def _sync_doa3(source_path, *, refresh=False):
+    """Remember a DOA3 disc added via the launcher or Jukebox and import its costumes and Christie when safe."""
     root = Path(ROOT)
     disc_path = Path(source_path).resolve()
+    queued_before = optional_discs._queued_extras(root).get("doa3")
     optional_discs.remember_discs(root, {"doa3": disc_path})
     optional_discs.retry_doa3_costumes(root)
     optional_discs.retry_doa4_imports(root, ("christie-slopes",))  # they are converted from both discs
-    if not optional_discs._doa3_costumes_available(root) or optional_discs._has_doa3_costumes(root):
+    costumes_needed = (optional_discs._doa3_costumes_available(root)
+                       and (refresh or not optional_discs._has_doa3_costumes(root)))
+    christie_available = optional_discs._christie_available(root)
+    christie_missing = christie_available and not optional_discs._has_christie(root)
+    christie_supported = optional_discs._doa3_supports_christie(disc_path) if christie_available else False
+    christie_needed = christie_available and christie_supported and (refresh or christie_missing)
+    region_note = christie_missing and not christie_supported
+    # A US DOA3 refresh must not downgrade a remembered JP/EU disc's 31 costumes back to 29.
+    costumes_disc = disc_path
+    if refresh and costumes_needed and not christie_supported:
+        saved_jp = optional_discs._saved_christie_doa3(root)
+        if saved_jp is not None:
+            costumes_disc = saved_jp
+    if not costumes_needed and not christie_needed:
+        if region_note:
+            print(_DOA3_CHRISTIE_REGION_NOTE, flush=True)
         return
+    label = _doa3_mods_label(costumes_needed, christie_needed)
     try:
         import game_process
     except ImportError as error:
-        print(f"Warning: DOA3 costumes could not check if the game is running ({error}); "
+        if region_note:
+            print(_DOA3_CHRISTIE_REGION_NOTE, flush=True)
+        print(f"Warning: {label} could not check if the game is running ({error}); "
               "soundtrack was still imported.", flush=True)
         return
     if game_process.game_running(root):
-        if optional_discs.remembered_discs(root, needed=("doa3",)).get("doa3") == disc_path:
-            print("DOA3 soundtrack imported; restart the game to load DOA3 costumes.", flush=True)
+        need_queue = christie_needed or refresh
+        queued_ok = False
+        if need_queue:
+            try:
+                optional_discs.queue_extras(root, costumes_disc if not christie_needed else disc_path)
+                queued_ok = True
+            except (OSError, ValueError):
+                queued_ok = False
+        saved_ok = optional_discs.remembered_discs(root, needed=("doa3",)).get("doa3") == disc_path
+        if region_note:
+            print(_DOA3_CHRISTIE_REGION_NOTE, flush=True)
+        if (not need_queue and saved_ok) or (need_queue and queued_ok):
+            print(f"DOA3 soundtrack imported; restart the game to load {label}.", flush=True)
         else:
-            print("Warning: DOA3 costumes cannot use the saved disc on restart. "
+            print(f"Warning: {label} cannot use the saved disc on restart. "
                   "Import the disc again with the game closed.", flush=True)
         return
     disc_dir = optional_discs._christie_disc_dir(root)
     if resolve_disc_file(disc_dir, "DOA2/datahdd2.afs") is None:
-        print("DOA3 soundtrack imported; build the game to finish importing DOA3 costumes.", flush=True)
+        if region_note:
+            print(_DOA3_CHRISTIE_REGION_NOTE, flush=True)
+        print(f"DOA3 soundtrack imported; build the game to finish importing {label}.", flush=True)
         return
-    print("Importing DOA3 costumes...", flush=True)
-    code = optional_discs._import_doa3_costumes(root, disc_path, subprocess.call, disc_dir=disc_dir)
-    if code == 0:
-        print("DOA3 soundtrack and costumes imported.", flush=True)
-    else:
-        print(f"Warning: DOA3 costumes import exited with {code}; soundtrack was still imported.", flush=True)
+    christie_ok = False
+    costumes_ok = False
+    running_christie = False
+    running_costumes = False
+    if region_note:
+        print(_DOA3_CHRISTIE_REGION_NOTE, flush=True)
+    if christie_needed:
+        print("Importing playable Christie...", flush=True)
+        try:
+            code = optional_discs._import_christie(root, disc_path, subprocess.call)
+        except OSError as error:
+            print(f"Warning: DOA3 Christie import failed ({error}); soundtrack was still imported.", flush=True)
+        else:
+            if code == 0:
+                christie_ok = True
+                print("Playable Christie imported.", flush=True)
+            elif code == optional_discs.RUNNING_EXIT:
+                running_christie = True
+            else:
+                print(f"Warning: DOA3 Christie import exited with {code}; soundtrack was still imported.", flush=True)
+    if costumes_needed:
+        print("Importing DOA3 costumes...", flush=True)
+        try:
+            code = optional_discs._import_doa3_costumes(root, costumes_disc, subprocess.call, disc_dir=disc_dir)
+        except OSError as error:
+            print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
+        else:
+            if code == 0:
+                costumes_ok = True
+                if not christie_needed:
+                    print("DOA3 soundtrack and costumes imported.", flush=True)
+                else:
+                    print("DOA3 costumes imported.", flush=True)
+            elif code == optional_discs.RUNNING_EXIT:
+                running_costumes = True
+            else:
+                print(f"Warning: DOA3 costumes import exited with {code}; soundtrack was still imported.", flush=True)
+    running_refused = running_christie or running_costumes
+    if running_refused:
+        running_label = _doa3_mods_label(running_costumes, running_christie)
+        need_queue = running_christie or refresh
+        queued_ok = False
+        if need_queue:
+            try:
+                optional_discs.queue_extras(root, disc_path if running_christie else costumes_disc)
+                queued_ok = True
+            except (OSError, ValueError):
+                queued_ok = False
+        saved_ok = optional_discs.remembered_discs(root, needed=("doa3",)).get("doa3") in (disc_path, costumes_disc)
+        if (not need_queue and saved_ok) or (need_queue and queued_ok):
+            print(f"DOA3 soundtrack imported; restart the game to load {running_label}.", flush=True)
+        else:
+            print(f"Warning: {running_label} cannot use the saved disc on restart. "
+                  "Import the disc again with the game closed.", flush=True)
+    if (not running_refused and not region_note and queued_before is not None
+            and (not christie_needed or christie_ok) and (not costumes_needed or costumes_ok)):
+        optional_discs._unqueue(root, "doa3", queued_before)
+    if christie_ok and costumes_ok:
+        print("DOA3 soundtrack, costumes, and playable Christie imported.", flush=True)
 
 
 def main():
@@ -1263,9 +1481,11 @@ def main():
     parser.add_argument("--out", default=DEFAULT_OUT, help="the Jukebox's albums (default jukebox)")
     parser.add_argument("--ffmpeg", help="ffmpeg with the xma1 decoder (default: the build's tools/ffmpeg, else PATH)")
     parser.add_argument("--adx-encoder", help="recomp_adx_encode (default: the one the game's build made)")
-    parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4, doaxbv or doad and stop")
+    parser.add_argument("--detect", action="store_true", help="print doa2u, doa3, doa4, doaxbv, doax2, doad or playstation and stop")
     parser.add_argument("--level", action="store_true",
                         help="level the loudness of every album already imported (no disc needed)")
+    parser.add_argument("--refresh", action="store_true",
+                        help="re-import costumes, Christie, and hit voices even when already installed")
     parser.add_argument("--soundtrack-only", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.level:
@@ -1278,57 +1498,103 @@ def main():
         return 0
     if not args.source:
         parser.error("give a disc, or --level")
+    if not args.soundtrack_only and optional_discs.doa5_folder(Path(args.source)):
+        if args.detect:
+            print("doa5")
+            return 0
+        if _is_install_jukebox_out(args.out):  # DOA5 gives costumes only
+            return optional_discs.import_costumes(ROOT, args.source)
+    if not args.soundtrack_only and optional_discs.playstation_costumes(Path(args.source)):
+        if args.detect:
+            print("playstation")
+            return 0
+        if _is_install_jukebox_out(args.out):  # these discs give costumes only
+            return optional_discs.import_costumes(ROOT, args.source)
+    source_arg = args.source
+    doaxbv_folder = _doaxbv_swimsuit_folder(source_arg)
+    if doaxbv_folder is not None:
+        source_arg = str(doaxbv_folder)
     try:
-        source = open_source(args.source)
+        source = open_source(source_arg)
     except (OSError, ValueError) as error:
         if args.detect:
             print("unknown")
             return 0
         raise SystemExit(str(error))
     ffmpeg = None
+    doa4_ffmpeg_error = None
     sync_doa3 = False
     sync_doa4 = False
     sync_doaxbv = False
+    sync_doaxbv_suits_only = False
+    sync_doad = False
     settings_before = None
     before_doaxbv_path = _NO_SNAPSHOT
     doaxbv_suits_ok = None
     try:
         game = detect(source)
-        if args.detect:
+        if game is None and doaxbv_folder is not None:
+            if args.detect:
+                print("doaxbv")
+                return 0
+            if not args.soundtrack_only and _is_install_jukebox_out(args.out):
+                doaxbv_suits_ok = _has_doaxbv_suit_archives(source)
+                sync_doaxbv_suits_only = True
+            else:
+                raise SystemExit("Not a Dead or Alive 3, Dead or Alive 4, Dead or Alive Xtreme "
+                                 "Beach Volleyball or Dead or Alive Dimensions disc.")
+        elif args.detect:
             print(game or "unknown")
             return 0
-        if game == "doa3":
+        elif game == "doax2" and not args.soundtrack_only and _is_install_jukebox_out(args.out):
+            return optional_discs.import_costumes(ROOT, source_arg)  # it gives swimsuits only
+        elif game == "doa3":
             import_doa3(source, args.out, find_encoder(args.adx_encoder))
-            sync_doa3 = (not args.soundtrack_only and source.find("loadfile.afs") is not None
+            sync_doa3 = (not args.soundtrack_only
+                         and _is_disc_or_folder_source(source_arg)
+                         and source.find("loadfile.afs") is not None
                          and _is_install_jukebox_out(args.out))
         elif game == "doaxbv":
             before_doaxbv_path = _read_doaxbv_path_state(ROOT)
             import_doax(source, args.out, find_encoder(args.adx_encoder))
             sync_doaxbv = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
-                           and _is_disc_or_folder_source(args.source))
+                           and _is_disc_or_folder_source(source_arg))
             if sync_doaxbv:
                 doaxbv_suits_ok = _has_doaxbv_suit_archives(source)
         elif game == "doa4":
-            ffmpeg = resolve_ffmpeg(args.ffmpeg)
             sync_doa4 = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
-                         and _is_disc_or_folder_source(args.source))
+                         and _is_disc_or_folder_source(source_arg))
+            try:
+                ffmpeg = resolve_ffmpeg(args.ffmpeg)
+            except FileNotFoundError as error:
+                if not sync_doa4:
+                    raise
+                doa4_ffmpeg_error = missing_message(error, error.filename)
+            except ValueError as error:
+                if not sync_doa4:
+                    raise
+                doa4_ffmpeg_error = str(error)
             if sync_doa4:
                 # Without a saved DOA4 disc, record this one before publishing tracks.txt so closing
                 # or soft-resetting right after album publish still lets Play resume extras.
-                try:
-                    _save_doa4_disc(Path(ROOT), Path(args.source).resolve(), replace=False)
-                except OSError:
-                    pass
+                if doa4_ffmpeg_error is None:
+                    try:
+                        _save_doa4_disc(Path(ROOT), Path(source_arg).resolve(), replace=False)
+                    except OSError:
+                        pass
                 # Another disc's failure stays recorded: Play still finishes its extras from the saved one.
                 optional_discs.retry_doa4_imports(ROOT, [
                     key for key in optional_discs.FAILED_DOA4
-                    if optional_discs.doa4_import_failed(ROOT, key, args.source)])
+                    if optional_discs.doa4_import_failed(ROOT, key, source_arg)])
                 settings_before = _settings_stamp(ROOT)
-            import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
+            if doa4_ffmpeg_error is None:
+                import_doa4(source, args.out, ffmpeg, find_encoder(args.adx_encoder))
         elif game == "doa2u":
             import_doa2u(source, args.out, find_encoder(args.adx_encoder))
         elif game == "doad":
             import_doad(source, args.out, find_encoder(args.adx_encoder))
+            sync_doad = (not args.soundtrack_only and _is_install_jukebox_out(args.out)
+                         and _is_disc_or_folder_source(source_arg))
         else:
             raise SystemExit("Not a Dead or Alive 3, Dead or Alive 4, Dead or Alive Xtreme "
                              "Beach Volleyball or Dead or Alive Dimensions disc.")
@@ -1340,21 +1606,33 @@ def main():
         source.close()
     if sync_doa3:
         try:
-            _sync_doa3_costumes(args.source)
+            _sync_doa3(source_arg, refresh=args.refresh)
         except OSError as error:
-            print(f"Warning: DOA3 costumes import failed ({error}); soundtrack was still imported.", flush=True)
+            print(f"Warning: DOA3 extras import failed ({error}); soundtrack was still imported.", flush=True)
     if sync_doa4:
         try:
-            _sync_doa4(args.source, settings_before)
+            _sync_doa4(source_arg, settings_before, refresh=args.refresh, ffmpeg_error=doa4_ffmpeg_error)
         except OSError as error:
+            if doa4_ffmpeg_error is not None:
+                raise SystemExit(doa4_ffmpeg_error)
             print(f"Warning: DOA4 extras import failed ({error}); soundtrack was still imported.", flush=True)
     if sync_doaxbv:
         try:
-            _sync_doaxbv(args.source, before_path_state=before_doaxbv_path,
+            _sync_doaxbv(source_arg, before_path_state=before_doaxbv_path,
                          swimsuit_disc_ok=doaxbv_suits_ok)
         except OSError as error:
             print(f"Warning: DOAXBV disc path could not be saved ({error}); soundtrack was still imported.",
                   flush=True)
+    if sync_doaxbv_suits_only:
+        try:
+            _sync_doaxbv_swimsuits_only(source_arg, swimsuit_disc_ok=doaxbv_suits_ok)
+        except OSError as error:
+            raise SystemExit(f"DOAXBV disc path could not be saved ({error}).")
+    if sync_doad:
+        try:
+            optional_discs.remember_discs(Path(ROOT), {"doad": Path(source_arg).resolve()})
+        except OSError:
+            pass
     return 0
 
 

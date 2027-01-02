@@ -12,6 +12,7 @@ extern "C" {
 enum {
     RECOMP_PC_CATEGORIES = 6,
     RECOMP_PC_MAX_CHOICES = 18,
+    RECOMP_PC_SHORTCUTS = 10, /* the rows of Controllers' shortcut list */
 };
 
 typedef struct RecompPcLanguage {
@@ -26,6 +27,9 @@ typedef struct RecompPcLanguage {
     const recomp_utf16 *port_help; /* a controller row */
     const recomp_utf16 *import_row[2]; /* Gameplay's import row: its label and value */
     const recomp_utf16 *import_help;
+    const recomp_utf16 *shortcut_row; /* Controllers' row that opens the shortcut list */
+    const recomp_utf16 *shortcut_names[RECOMP_PC_SHORTCUTS]; /* what each key does, under 32 units */
+    const recomp_utf16 *shortcut_help;
 } RecompPcLanguage;
 
 /* The game's language (0x212e0): Japanese, English, French, German, Italian, Spanish.

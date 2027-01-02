@@ -456,6 +456,23 @@ void recomp_input_bindings_apply_keyboard(
             write_binding(gamepad, i, 0xffu);
 }
 
+uint16_t recomp_input_bindings_socd(RecompInputSocdState *state, unsigned mode, uint16_t buttons)
+{
+    static const uint16_t axes[2] = {XBOX_DPAD_UP | XBOX_DPAD_DOWN, XBOX_DPAD_LEFT | XBOX_DPAD_RIGHT};
+    const uint16_t pressed = buttons & (uint16_t)~state->held;
+    uint16_t out = buttons;
+    for (unsigned i = 0u; i < 2u; ++i) {
+        const uint16_t axis = axes[i], fresh = pressed & axis;
+        if (fresh != 0u) state->latest = (uint16_t)((state->latest & ~axis) | (fresh != axis ? fresh : 0u));
+        if ((buttons & axis) != axis || mode == RECOMP_INPUT_SOCD_OFF) continue;
+        out &= (uint16_t)~axis;
+        if (mode == RECOMP_INPUT_SOCD_LAST) out |= state->latest & axis;
+        else if (mode == RECOMP_INPUT_SOCD_UP) out |= XBOX_DPAD_UP & axis;
+    }
+    state->held = buttons;
+    return out;
+}
+
 bool recomp_input_bindings_key_bound(int vk)
 {
     if (vk < 0) return false;

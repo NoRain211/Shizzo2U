@@ -65,6 +65,8 @@ enum {
     LIVE_DONE_BYTES = 4u + 4u,
     LIVE_PUSH_BYTES = 1u + 8u + 8u,
     LIVE_CHAT_MSG_BYTES = 8u + 8u + 16u + 1u, /* kid, xuid, gamertag, length, then text */
+    LIVE_NOTICE_VERSION = 4u + 1u, /* after the request and code: the version, 16 bytes ending in a zero */
+    LIVE_NOTICE_BYTES = LIVE_NOTICE_VERSION + 16u,
     LIVE_MUTELIST_BYTES = 4u + 4u + 1u,
     LIVE_STATROW_BYTES = 4u + 4u + 1u + 1u + 4u + 8u + 16u + 4u + 1u,
     LIVE_STAT_BYTES = 11u, /* a stat in an answer: id, type, value */
@@ -158,11 +160,13 @@ typedef struct LiveRequestState {
 } LiveRequestState;
 
 /* A CONNECT this side sent for one peer, kept so the pairing's LPEER can stop
-   its repeats and so an introduction this side did not ask for is answered
-   once, not on every repeat. */
+   its repeats, a build-mismatch refusal holds across transport retries for the
+   same attempt, and an introduction this side did not ask for is answered once,
+   not on every repeat. */
 typedef struct LiveConnect {
     uint32_t virtual_ina; /* 0 when the slot is free */
     bool repeating;       /* the peer's LPEER has not come yet */
+    bool refused;         /* refused for a build mismatch until a new attempt or peer change */
     uint64_t last_ms;     /* the last send */
     uint64_t until_ms;    /* the repeats stop here, outlasting a lost packet */
     uint8_t token[8];     /* the pairing its last LPEER named */
@@ -227,6 +231,7 @@ typedef struct LiveClient {
 /* One player per process: Live runs with the game, not beside it. */
 static LiveClient live;
 static RecompLiveChatHandler live_chat_handler;
+static RecompLiveNoticeHandler live_notice_handler;
 static RecompLiveNameReader live_name_reader;
 
 /* A gamertag field: the ASCII before its first zero, at most max and 15 bytes. */
@@ -434,19 +439,32 @@ static bool build_connect(uint8_t *packet, size_t capacity, uint32_t id, uint32_
     return true;
 }
 
+/* Clears stored build-mismatch refusals when a new attempt or peer change makes
+   retry appropriate (0 clears every slot). */
+static void connect_clear_refused(uint32_t virtual_ina)
+{
+    for (uint32_t i = 0u; i < LIVE_CONNECT_SLOTS; ++i) {
+        LiveConnect *ask = &live.connects[i];
+        if (ask->virtual_ina == 0u || !ask->refused) continue;
+        if (virtual_ina == 0u || ask->virtual_ina == virtual_ina) ask->refused = false;
+    }
+}
+
 /* Asks the matchmaker to pair this player with another, and keeps the ask so it
    can repeat with the same request id until the other player is heard: its
    repeats also re-send the other side's LPEER, which may be the one lost. A
    joiner asks when its first datagram needs a route, and again when the
    transport hears nothing back; a host asks after the joiner's LPEER, which is
    how the matchmaker comes to grant each side the other's stats. An ask still
-   repeating is left alone, so LPEERs never start a ping-pong of CONNECTs. */
+   repeating, or refused for a build mismatch on this attempt, is left alone, so
+   LPEERs never start a ping-pong of CONNECTs and transport retries do not repeat
+   a refused join. */
 static void ask_connect(uint32_t virtual_ina)
 {
     uint8_t packet[LIVE_CONNECT_BYTES];
     if (!live.logged_on || virtual_ina == 0u) return;
     LiveConnect *ask = connect_find(virtual_ina);
-    if (ask != NULL && ask->repeating) return;
+    if (ask != NULL && (ask->repeating || ask->refused)) return;
     if (ask == NULL) ask = connect_claim(virtual_ina);
     if (ask == NULL) return;
     const uint32_t id = next_request_id();
@@ -459,6 +477,7 @@ static void ask_connect(uint32_t virtual_ina)
     ask->last_ms = live.now_ms;
     ask->until_ms = live.now_ms + LIVE_CONNECT_GIVE_UP_MS;
     ask->repeating = true;
+    ask->refused = false;
     send_packet(ask->packet, ask->size);
 }
 
@@ -1009,6 +1028,7 @@ static void handle_logged(LiveRequestState *slot, const uint8_t *body, size_t si
         live.virtual_ina = slot->virtual_ina;
         live.logged_on = true;
         bump_logon_generation();
+        connect_clear_refused(0u);
         live.heartbeat_ms = live.now_ms;
         live.heartbeat_due = false;
         live.lan_due = true;
@@ -1059,6 +1079,7 @@ static void handle_result(LiveRequestState *slot, const uint8_t *body, size_t si
     session->host.xuid = get64be(row + 24u);
     copy_tag(session->host.gamertag, row + 32u);
     memcpy(&session->host.address.virtual_ina, row + 48u, 4u);
+    connect_clear_refused(session->host.address.virtual_ina);
     session->host.address.port = LIVE_PORT;
     for (unsigned i = 0u; i < RECOMP_LIVE_SESSION_SLOTS; ++i) session->slots[i] = get32be(row + 52u + 4u * i);
     session->attributes_size = attributes_size;
@@ -1236,7 +1257,9 @@ static void introduce(const RecompLivePeerIntro *intro)
        after the old one lapsed. This side's own ask, or the same pairing
        again, is left alone, so LPEERs never start a ping-pong of CONNECTs. */
     LiveConnect *ask = connect_find(intro->virtual_ina);
-    if (ask == NULL || (!ask->repeating && memcmp(ask->token, intro->token, sizeof ask->token) != 0)) {
+    const bool was_refused = ask != NULL && ask->refused;
+    if (was_refused) ask->refused = false;
+    if (ask == NULL || was_refused || (!ask->repeating && memcmp(ask->token, intro->token, sizeof ask->token) != 0)) {
         ask_connect(intro->virtual_ina);
         ask = connect_find(intro->virtual_ina);
     }
@@ -1331,7 +1354,10 @@ static void handle_heartbeat(const LiveRequestState *slot, const uint8_t *body)
     uint32_t virtual_ina;
     memcpy(&virtual_ina, body + 8u, 4u);
     const bool moved = virtual_ina != 0u && virtual_ina != live.virtual_ina;
-    if (slot->relogon || moved) bump_logon_generation();
+    if (slot->relogon || moved) {
+        bump_logon_generation();
+        connect_clear_refused(0u);
+    }
     if (!moved) return;
     live.virtual_ina = virtual_ina;
     fill_address(&live.user);
@@ -1352,6 +1378,25 @@ static void handle_chat_msg(const uint8_t *body, size_t size)
     memcpy(text, body + LIVE_CHAT_MSG_BYTES, length);
     text[length] = '\0';
     live_chat_handler(kid, xuid, gamertag, text);
+}
+
+static void handle_notice(const uint8_t *body, size_t size)
+{
+    if (size < LIVE_NOTICE_BYTES || body[LIVE_NOTICE_BYTES - 1u] != 0u) return;
+    /* A refused CONNECT gets the same answer each second: stop asking and keep
+       the refusal across transport retries until a new attempt or peer change. */
+    bool duplicate = false;
+    if (body[4] == RECOMP_LIVE_NOTICE_BUILD_MISMATCH) {
+        for (uint32_t i = 0u; i < LIVE_CONNECT_SLOTS; ++i) {
+            LiveConnect *ask = &live.connects[i];
+            if (ask->virtual_ina == 0u || memcmp(ask->packet + MATCH_ASKED, body, 4u) != 0) continue;
+            if (ask->refused) duplicate = true;
+            ask->repeating = false;
+            ask->refused = true;
+        }
+    }
+    if (duplicate) return;
+    if (live_notice_handler != NULL) live_notice_handler(body[4], (const char *)body + LIVE_NOTICE_VERSION);
 }
 
 static void handle_tv_row(LiveRequestState *slot, const uint8_t *body, size_t size)
@@ -1417,6 +1462,10 @@ static void handle_answer(uint8_t kind, const uint8_t *body, size_t size)
     }
     if (kind == LIVE_CHAT_MSG) {
         handle_chat_msg(body, size);
+        return;
+    }
+    if (kind == LIVE_NOTICE) {
+        handle_notice(body, size);
         return;
     }
     if (kind == LIVE_TV_STATE) {
@@ -1508,6 +1557,7 @@ static RecompLiveRequest client_session_create(void *self, const uint32_t slots[
     static const uint8_t zero_kid[8] = {0u};
     uint8_t packet[RECOMP_LIVE_PACKET_BYTES];
     (void)self;
+    connect_clear_refused(0u);
     return build_session_put(packet, sizeof packet, zero_kid, slots, attributes, attributes_size);
 }
 
@@ -1545,6 +1595,7 @@ static RecompLiveRequest client_search(void *self, uint32_t procedure, const uin
     if (filters == NULL && filters_size != 0u) return refused_request(LIVE_SEARCH, LIVE_HRESULT_INVALIDARG);
     if (filters_size > RECOMP_LIVE_PACKET_BYTES - LIVE_SEARCH_BYTES)
         return refused_request(LIVE_SEARCH, LIVE_HRESULT_INVALIDARG);
+    connect_clear_refused(0u);
     return build_search(packet, sizeof packet, procedure, filters, filters_size);
 }
 
@@ -1553,6 +1604,7 @@ static RecompLiveRequest client_find(void *self, const uint8_t kid[8])
     uint8_t packet[LIVE_FIND_BYTES];
     (void)self;
     if (kid == NULL) return refused_request(LIVE_FIND, LIVE_HRESULT_INVALIDARG);
+    connect_clear_refused(0u);
     return build_find(packet, sizeof packet, kid);
 }
 
@@ -1661,6 +1713,7 @@ static RecompLiveRequest client_answer_invite(void *self, uint64_t xuid, RecompL
 {
     static const uint8_t zero_kid[8] = {0u};
     if (answer > RECOMP_LIVE_NEVER) return refused_request(LIVE_FRIEND_OP, LIVE_HRESULT_INVALIDARG);
+    if (answer == RECOMP_LIVE_YES) connect_clear_refused(0u);
     const uint8_t *kid = remembered_invite(xuid);
     return client_friend_op(self, 6u, xuid, (uint8_t)answer, kid != NULL ? kid : zero_kid);
 }
@@ -1972,6 +2025,11 @@ void recomp_live_client_set_chat_handler(RecompLiveChatHandler handler)
     live_chat_handler = handler;
 }
 
+void recomp_live_client_set_notice_handler(RecompLiveNoticeHandler handler)
+{
+    live_notice_handler = handler;
+}
+
 void recomp_live_client_set_name_reader(RecompLiveNameReader reader)
 {
     live_name_reader = reader;
@@ -2099,6 +2157,7 @@ void recomp_live_client_detach(void)
     }
     recomp_live_transport_set_server_handler(NULL);
     live_chat_handler = NULL;
+    live_notice_handler = NULL;
     live_name_reader = NULL;
     memset(&live, 0, sizeof live);
 }

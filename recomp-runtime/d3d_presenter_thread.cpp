@@ -3,6 +3,8 @@
 #include "d3d_presenter_common.h"
 #include "d3d_presenter_replay.h"
 #include "d3d_vblank.h"
+#include "d3d_window_events.h"
+#include "kernel_abi.h"
 #include "xapi_time_adapter.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -302,26 +304,35 @@ bool runPacket(PresenterThread &thread, RecompD3dPresenter *backend, bool &query
         --thread.pending;
     }
     thread.changed.notify_all();
+    recomp_kernel_signal_host_wait(); // Swap's guest wait for this slot
     return true;
 }
 
 thread_local HWND timer_window;
 thread_local HHOOK modal_hook;
 
-/* Dragging or resizing the window runs Windows' own message loop inside
-   d3d_backend_pump() until the mouse is released. Arming the timer only
-   between WM_ENTERSIZEMOVE and WM_EXITSIZEMOVE keeps normal gameplay free of
-   10 ms idle timer wakeups and pump jitter while still drawing live during
-   drag/resize on both D3D11 and SDL_GPU. in_run_packet remains a defensive
+/* Dragging or resizing the window, or opening its title-bar menu, runs Windows'
+   own message loop inside d3d_backend_pump() until the player lets go. Arming
+   the timer only for that loop (recompModalLoop) keeps normal gameplay free of
+   10 ms idle timer wakeups and pump jitter while still drawing live during it
+   on both D3D11 and SDL_GPU. in_run_packet remains a defensive
    guard against unexpected driver-internal message pumping. */
 VOID CALLBACK drawDuringModalLoop(HWND, UINT, UINT_PTR, DWORD)
 {
     if (in_run_packet || timer_thread == nullptr || timer_backend == nullptr) return;
     fail(*timer_thread, catchHostError("in modal loop", [] {
-        // At most one queue's worth, so the modal loop still gets the mouse release.
-        for (unsigned packets = 0u;
-            packets < kPacketCount && runPacket(*timer_thread, timer_backend, timer_querying);
+        // At most one queue's worth, so the modal loop still gets the player's input.
+        unsigned packets = 0u;
+        for (; packets < kPacketCount && runPacket(*timer_thread, timer_backend, timer_querying);
             ++packets) {
+        }
+        // Keep polling pending visibility queries on idle timer ticks while the modal loop runs.
+        if (packets == 0u && timer_querying) {
+            struct Guard {
+                Guard() { in_run_packet = true; }
+                ~Guard() { in_run_packet = false; }
+            } guard;
+            timer_querying = resolveVisibility(*timer_thread, timer_backend);
         }
         return RECOMP_D3D_PRESENTER_OK;
     }));
@@ -332,9 +343,10 @@ LRESULT CALLBACK modalLoopHook(int code, WPARAM wparam, LPARAM lparam)
     if (code >= 0 && lparam != 0 && timer_window != nullptr) {
         const auto *msg = reinterpret_cast<const CWPSTRUCT *>(lparam);
         if (msg->hwnd == timer_window) {
-            if (msg->message == WM_ENTERSIZEMOVE) {
+            const RecompModalLoop loop = recompModalLoop(msg->message);
+            if (loop == RecompModalLoop::Enter) {
                 SetTimer(timer_window, 1, USER_TIMER_MINIMUM, drawDuringModalLoop);
-            } else if (msg->message == WM_EXITSIZEMOVE) {
+            } else if (loop == RecompModalLoop::Exit) {
                 KillTimer(timer_window, 1);
             }
         }

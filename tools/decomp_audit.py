@@ -24,6 +24,8 @@ LIB_TEXT_END = 0x00340F70
 
 GRID_START = "<!-- function-status-grid:start -->"
 GRID_END = "<!-- function-status-grid:end -->"
+REPLACED_START = "<!-- replaced-code:start -->"
+REPLACED_END = "<!-- replaced-code:end -->"
 AREA_LABELS = {
     "GAME": "Game",
     "CRI_MIDDLEWARE": "CRI middleware",
@@ -239,7 +241,7 @@ def expected_readme_table(entries):
         return 0 if not tot else (val * 100 + tot // 2) // tot
 
     lines = [
-        "| Area | Named | Decompiled | Bound / tested | Total | Progress |",
+        "| Area | Named | Annotated | Bound / tested | Total | Past named |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     total_named = total_decompiled = total_ported = total_all = 0
@@ -263,19 +265,37 @@ def expected_readme_table(entries):
     return "\n".join(lines)
 
 
-def check_readme_grid(root, registry):
-    """Return True if README.md's function-status grid matches registry."""
+def expected_replaced_table(game_text):
+    """Generate the README table of game-owned code replaced by hand-written C."""
+    lines = [
+        "| Game-owned code replaced by hand-written C | Replaced | Total | Share |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for label, part, whole in (
+        ("Functions", game_text["bound_funcs"], game_text["funcs"]),
+        ("x86 code bytes", game_text["bound_bytes"], game_text["bytes"]),
+    ):
+        lines.append(f"| {label} | {part:,} | {whole:,} | {_pct(part, whole):.2f}% |")
+    return "\n".join(lines)
+
+
+def check_readme_block(root, start_marker, end_marker, expected):
+    """Return True unless README.md has an incomplete, duplicate or stale marked block."""
     readme_path = root / "README.md"
     if not readme_path.is_file():
         return True
     text = readme_path.read_text(encoding="utf-8")
-    if GRID_START not in text or GRID_END not in text:
+    start_count = text.count(start_marker)
+    end_count = text.count(end_marker)
+    if start_count == 0 and end_count == 0:
         return True
-    start = text.index(GRID_START) + len(GRID_START)
-    end = text.index(GRID_END, start)
-    actual = text[start:end].strip()
-    expected = expected_readme_table(registry).strip()
-    return actual == expected
+    if start_count != 1 or end_count != 1:
+        return False
+    start = text.index(start_marker) + len(start_marker)
+    end = text.find(end_marker, start)
+    if end == -1:
+        return False
+    return text[start:end].strip() == expected.strip()
 
 
 def audit(root=ROOT):
@@ -392,7 +412,13 @@ def audit(root=ROOT):
         for base in sorted(cluster_map)
     ]
 
-    readme_in_sync = check_readme_grid(root, registry)
+    registry_table = expected_readme_table(registry)
+    replaced_table = expected_replaced_table(regions["game_text"])
+    grid_in_sync = check_readme_block(root, GRID_START, GRID_END, registry_table)
+    replaced_in_sync = check_readme_block(
+        root, REPLACED_START, REPLACED_END, replaced_table
+    )
+    readme_in_sync = grid_in_sync and replaced_in_sync
 
     return {
         "totals": {
@@ -403,12 +429,16 @@ def audit(root=ROOT):
             "registry_entries": len(registry),
         },
         "regions": regions,
+        "registry_table": registry_table,
+        "replaced_table": replaced_table,
         "groups": group_summaries,
         "clusters": clusters,
         "issues": {
             "duplicates": duplicates,
             "unknown_bound": unknown_bound,
             "untested_groups": untested_groups,
+            "readme_grid_out_of_sync": not grid_in_sync,
+            "readme_replaced_out_of_sync": not replaced_in_sync,
             "readme_out_of_sync": not readme_in_sync,
             "unregistered_bound": unregistered_bound,
         },
@@ -480,9 +510,20 @@ def format_report(report, show_clusters=False):
         f"Untested decomp groups   : {len(issues['untested_groups'])}"
         + (f" ({', '.join(issues['untested_groups'])})" if issues["untested_groups"] else "")
     )
+    grid_stale = issues.get("readme_grid_out_of_sync", False)
+    replaced_stale = issues.get("readme_replaced_out_of_sync", False)
     lines.append(
-        f"README grid in sync      : {'no' if issues['readme_out_of_sync'] else 'yes'}"
+        f"README grid in sync      : {'no' if grid_stale else 'yes'}"
     )
+    lines.append(
+        f"README replaced in sync  : {'no' if replaced_stale else 'yes'}"
+    )
+    if grid_stale:
+        lines.append("Expected function-status grid:")
+        lines.append(report["registry_table"])
+    if replaced_stale:
+        lines.append("Expected replaced-code table:")
+        lines.append(report["replaced_table"])
     lines.append(
         f"Registry drift (unbound) : {len(issues['unregistered_bound'])} bound functions not yet marked bound/tested in function_status.json"
     )

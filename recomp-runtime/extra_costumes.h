@@ -8,21 +8,31 @@
 extern "C" {
 #endif
 
-/* Each complete costumes/CC/NN.xpr + .cat pair adds one group after character
+/* Each distinct costumes/CC/NN.xpr + .cat outfit adds one group after character
    CC's unlocked groups. Both numbers are decimal; NN has two digits below 100
    and three above. */
 void recomp_extra_costumes_install(void);
+/* How many added lines this player has installed for a fighter, open or not. */
+unsigned recomp_extra_costumes_added_lines(unsigned character);
+/* The profile's stock count after one more outfit opens, recolors included.
+   The same count when every outfit is open. A fighter without added costumes
+   or replacements keeps the game's list, where each color is its own line. */
+unsigned recomp_extra_costumes_next_stock(unsigned character, unsigned unlocked);
 
 /* One installed outfit with its colors and hairstyles, as two players compare
-   it: equal hash and shape is the same outfit, whatever its file name. */
-enum { RECOMP_COSTUME_STANDALONE = 0xffu, RECOMP_COSTUME_IDS = 25u * 160u /* the most a player can add */ };
+   it: equal hash and shape is the same outfit, whatever its file name.
+   DOA4's hairstyles only use the slots no outfit needs, so how many fit differs
+   between players. Each is a RECOMP_COSTUME_HAIR of its own, listed after its
+   outfit, and leaves the outfit the same with or without it. */
+enum { RECOMP_COSTUME_STANDALONE = 0xffu, RECOMP_COSTUME_HAIR = 0xfeu,
+    RECOMP_COSTUME_IDS = 25u * 160u /* the most a player can add */ };
 typedef struct RecompCostumeUnit {
     uint64_t hash;     /* of its files' contents */
     uint32_t bones;    /* recomp_mod_cat_bones */
     uint16_t hairs;    /* each color's extra hairstyles, 2 bits each */
     uint8_t character;
-    uint8_t group;     /* the stock line it joins, or RECOMP_COSTUME_STANDALONE */
-    uint8_t variants;  /* its colors */
+    uint8_t group;     /* the stock line it joins, or RECOMP_COSTUME_STANDALONE or _HAIR */
+    uint8_t variants;  /* its colors; for a hairstyle, which color of its outfit it is for, from 1 */
     uint8_t source;    /* RecompCostumeSource */
 } RecompCostumeUnit;
 
@@ -35,7 +45,8 @@ unsigned recomp_extra_costumes_blends(const uint32_t **blends);
 /* A Live match: both machines run both menus, and hash the costume IDs, so
    both build the same list from both players' outfits, in the same order. An
    outfit only its owner can pick shows as the stock one where it is missing;
-   one whose bones are not that stock one's needs both. christie: she is
+   one whose bones are not that stock one's needs both, and so does a
+   RECOMP_COSTUME_HAIR, which comes after every outfit. christie: she is
    playable in the match. */
 typedef struct RecompCostumeShare {
     const RecompCostumeUnit *units[2];
@@ -78,6 +89,8 @@ typedef enum RecompCostumeSource {
     RECOMP_COSTUME_SOURCE_DOA4 = 3,
     RECOMP_COSTUME_SOURCE_DOA1U = 4,
     RECOMP_COSTUME_SOURCE_DOA5 = 5,
+    RECOMP_COSTUME_SOURCE_DOA1 = 6,   /* PlayStation */
+    RECOMP_COSTUME_SOURCE_DOA2HC = 7, /* Hardcore, PlayStation 2 */
 } RecompCostumeSource;
 
 typedef struct RecompCostumeEntry {
@@ -86,6 +99,7 @@ typedef struct RecompCostumeEntry {
     uint8_t raw_id;
     RecompCostumeSource source;
     char label[32];
+    bool shares_previous_tile; /* Browser only. Both variants still have their own IDs. */
 } RecompCostumeEntry;
 
 /* Enumerates unlocked stock and add-on outfits for (character, side) in menu

@@ -454,6 +454,69 @@ int main()
         texture[8] = 0xffu;
     }
 
+    /* Standing copies against guest rewrites of a span large enough to be
+       sampled. Sample i of 128 is the word at (size - 8) * i / 127. */
+    {
+        std::vector<uint8_t> big(4096u, 0x10u);
+        const auto bigDraw = [&] {
+            RecompD3dPresenterCommand command = standingDraw(false);
+            command.data.draw.texture.data = 0xa00000u;
+            command.data.draw.texture_bytes = big.data();
+            command.data.draw.texture_byte_count = static_cast<uint32_t>(big.size());
+            return command;
+        };
+        const auto queued = [](const D3dCapturePacket &from, size_t index) {
+            return static_cast<const uint8_t *>(from.command(index).data.draw.texture_bytes);
+        };
+        // Between two draws with no lock: every sampled word is read again (#668).
+        for (size_t i = 0u; i < 128u; ++i) {
+            const size_t at = (big.size() - 8u) * i / 127u;
+            D3dCapturePacket fill;
+            CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+            big[at] ^= 0x80u;
+            CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+            fill.seal();
+            CHECK(queued(fill, 0)[at] == static_cast<uint8_t>(big[at] ^ 0x80u) && queued(fill, 1)[at] == big[at]);
+            big[at] ^= 0x80u;
+        }
+        // The top bit of two words in different lanes does not cancel out.
+        {
+            D3dCapturePacket fill;
+            CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+            const size_t second = (big.size() - 8u) / 127u;
+            big[7] ^= 0x80u;
+            big[second + 7u] ^= 0x80u;
+            CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+            fill.seal();
+            CHECK(queued(fill, 1)[7] == big[7] && queued(fill, 1)[second + 7u] == big[second + 7u]);
+        }
+
+        // Between frames, and after a lock that only an unsampled byte answers for.
+        D3dCapturePacket fill;
+        CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+        fill.clear();
+        big[(big.size() - 8u) * 5u / 127u] = 0x55u;
+        CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+        fill.seal();
+        CHECK(std::memcmp(queued(fill, 0), big.data(), big.size()) == 0);
+        fill.clear();
+        big[9] = 0x66u;
+        CHECK(fill.addInvalidate(0xa00000u, 4096u) == RECOMP_D3D_PRESENTER_OK);
+        CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+        fill.seal();
+        CHECK(queued(fill, 1)[9] == 0x66u);
+
+        // A drop while the packet is in flight leaves its queued bytes; the next fill copies again.
+        const uint8_t *flying = queued(fill, 1);
+        big[9] = 0x77u;
+        fill.dropResident(0xa00000u, 4096u);
+        CHECK(fill.command(1).data.draw.texture_bytes == flying && flying[9] == 0x66u);
+        fill.clear();
+        CHECK(fill.add(bigDraw()) == RECOMP_D3D_PRESENTER_OK);
+        fill.seal();
+        CHECK(queued(fill, 0)[9] == 0x77u);
+    }
+
     // A moved-from packet keeps no resident counts and can fill again.
     {
         D3dCapturePacket source, target;

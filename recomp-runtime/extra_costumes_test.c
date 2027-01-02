@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "costume_unlocks.h"
 #include "extra_costumes.h"
 #include "big_xpr.h"
 #include "christie.h"
@@ -38,7 +39,15 @@ RecompRuntime recomp_runtime;
 uint8_t *recomp_fast_ram;
 static uint8_t ram[0xe00000];
 static uint32_t cursor = 0x2000u, unlocked = 20u, unlocked_side1 = 0u;
-static bool mods = true;
+static bool mods = true, zack_child_mod = false;
+static bool earn;
+static unsigned added_open = UINT32_MAX;
+bool recomp_costume_unlocks_earn(void) { return earn; }
+unsigned recomp_costume_unlocks_added_open(unsigned character, unsigned total)
+{
+    (void)character;
+    return added_open < total ? added_open : total;
+}
 static const char *test_paths[5];
 static uint8_t pad_held_override;
 static bool stub_left, stub_right, stub_online, stub_online_apply, stub_confirm, stub_close, stub_up_down;
@@ -194,7 +203,10 @@ static bool christie_team_mods = false;
 static bool many_mods = false; /* Christie: slots 00..127, plus _1 colors from slot 100 */
 static unsigned christie_base_count = 5u;
 static bool manifest_mods = false;
+static bool duplicate_mod = false;
 static const char *manifest_paths[8];
+static struct { char stem[12], path[2][48]; } hair_mods[RECOMP_EXTRA_COSTUME_SLOTS + 32u]; /* Kasumi's only mods while there are any */
+static unsigned hair_mod_count;
 static void stub_christie_unlocked(void)
 {
     if ((uint8_t)kernel_arg(1u) == 20u) kernel_return_caller_cleanup(christie_base_count);
@@ -205,7 +217,26 @@ static void stub_fallback_read(void) { kernel_return_caller_cleanup(7u); }
 const char *recomp_mod_replacement(const char *key)
 {
     if (!mods) return NULL;
+    for (unsigned i = 0u; i < hair_mod_count && strncmp(key, "costumes/05/", 12u) == 0; ++i) {
+        const size_t length = strlen(hair_mods[i].stem);
+        if (strncmp(key + 12u, hair_mods[i].stem, length) == 0 && key[12u + length] == '.')
+            return hair_mods[i].path[key[13u + length] == 'c'];
+    }
+    if (hair_mod_count != 0u) return NULL;
     if (manifest_mods) {
+        if (duplicate_mod) {
+            if (strcmp(key, "costumes/05/04.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/04.cat") == 0) return manifest_paths[1];
+            if (strcmp(key, "costumes/05/05.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/05.cat") == 0) return manifest_paths[3];
+            if (strcmp(key, "costumes/05/06.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/06.cat") == 0) return manifest_paths[1];
+            if (strcmp(key, "costumes/05/06.mcl") == 0) return "cloth.mcl";
+            if (strcmp(key, "costumes/05/07.xpr") == 0) return manifest_paths[0];
+            if (strcmp(key, "costumes/05/07.cat") == 0) return manifest_paths[1];
+            if (strcmp(key, "costumes/05/07h1.xpr") == 0) return manifest_paths[2];
+            if (strcmp(key, "costumes/05/07h1.cat") == 0) return manifest_paths[3];
+        }
         if (strcmp(key, "costumes/05/00.xpr") == 0) return manifest_paths[0];
         if (strcmp(key, "costumes/05/00.cat") == 0) return manifest_paths[1];
         if (strcmp(key, "costumes/05/01.xpr") == 0) return manifest_paths[2];
@@ -243,10 +274,14 @@ const char *recomp_mod_replacement(const char *key)
     }
     if (strcmp(key, "costumes/00/r02.xpr") == 0) return test_paths[2]; /* stock replacement for Zack raw ID 2 */
     if (strcmp(key, "costumes/00/r02.cat") == 0) return test_paths[3];
+    if (zack_child_mod && strcmp(key, "costumes/00/s05_0.xpr") == 0) return test_paths[0]; /* locked merge-child of Zack group 1 */
+    if (zack_child_mod && strcmp(key, "costumes/00/s05_0.cat") == 0) return test_paths[1];
     if (strcmp(key, "costumes/00/s07_0.xpr") == 0) return test_paths[0]; /* stock-attached variant on Zack Cos. 8 */
     if (strcmp(key, "costumes/00/s07_0.cat") == 0) return test_paths[1];
     if (strcmp(key, "costumes/00/s07_0h1.xpr") == 0) return test_paths[0]; /* hairstyle 1 of s07_0 */
     if (strcmp(key, "costumes/00/s07_0h1.cat") == 0) return test_paths[1];
+    if (zack_child_mod && strcmp(key, "costumes/00/s07_1.xpr") == 0) return test_paths[0]; /* second color on Zack Cos. 8 */
+    if (zack_child_mod && strcmp(key, "costumes/00/s07_1.cat") == 0) return test_paths[1];
     if (strncmp(key, "costumes/05/", 12u) != 0) return NULL;
     if (strcmp(key + 12, "00.xpr") == 0) return test_paths[0];
     if (strcmp(key + 12, "00.cat") == 0) return test_paths[1];
@@ -272,9 +307,12 @@ const char *recomp_mod_replacement(const char *key)
 
 uint64_t recomp_mod_replacement_hash(const char *key)
 {
+    /* The Team Battle fixture reuses two files for six distinct costumes. */
     const char *path = recomp_mod_replacement(key);
+    if (!path) return 0u;
+    if (christie_team_mods || many_mods) path = key;
     uint64_t hash = 7u;
-    for (; path != NULL && *path != '\0'; ++path) hash = hash * 31u + (uint8_t)*path;
+    for (; *path != '\0'; ++path) hash = hash * 31u + (uint8_t)*path;
     return hash;
 }
 /* Zack's replaced Cos. 3 (r02) has bones of its own, as Christie's outfits do, the last two others. */
@@ -499,6 +537,344 @@ static void test_share(void)
         const char *stem = recomp_extra_costume_stem(CHARACTER, RECOMP_EXTRA_COSTUME_FIRST + i);
         CHECK(strcmp(stem != NULL ? stem : "", own_stems[i]) == 0);
     }
+}
+
+static void add_hair_mod(const char *mod, const char *stem)
+{
+    snprintf(hair_mods[hair_mod_count].stem, sizeof hair_mods[0].stem, "%s", stem);
+    for (unsigned k = 0u; k < 2u; ++k) {
+        char *path = hair_mods[hair_mod_count].path[k];
+        snprintf(path, sizeof hair_mods[0].path[0], "ec_hair_test/%s/costumes/05/%s.%s", mod, stem, k == 0u ? "xpr" : "cat");
+        FILE *from = fopen(test_paths[k], "rb"), *to = fopen(path, "wb");
+        uint8_t bytes[61];
+        CHECK(from != NULL && to != NULL);
+        if (from == NULL || to == NULL) exit(1);
+        CHECK(fwrite(bytes, 1u, fread(bytes, 1u, sizeof bytes, from), to) == sizeof bytes);
+        fclose(from);
+        fclose(to);
+    }
+    ++hair_mod_count;
+}
+
+/* Another name for the files of the last mod added as stem. */
+static void copy_hair_mod(const char *stem, const char *copy)
+{
+    unsigned from = hair_mod_count;
+    while (from-- > 0u && strcmp(hair_mods[from].stem, stem) != 0) {}
+    CHECK(from < hair_mod_count);
+    if (from >= hair_mod_count) return;
+    hair_mods[hair_mod_count] = hair_mods[from];
+    snprintf(hair_mods[hair_mod_count++].stem, sizeof hair_mods[0].stem, "%s", copy);
+}
+
+static void remove_hair_mods(void)
+{
+    for (unsigned i = 0u; i < hair_mod_count; ++i)
+        for (unsigned k = 0u; k < 2u; ++k) remove(hair_mods[i].path[k]);
+    hair_mod_count = 0u;
+}
+
+static void reinstall_hair_mods(void)
+{
+    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+    ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+    recomp_extra_costumes_install();
+}
+
+/* A player with one DOA4 outfit on Cos. 1, one of two colors in slot 30, their other
+   hairstyles, and outfits of their own from first up. */
+static unsigned install_hair_mods(unsigned first, unsigned own, const char *own_style, RecompCostumeUnit *units)
+{
+    static const char *const DOA4[] = {"s00_0", "s00_0h1", "s00_0h2", "s00_0h3",
+        "30", "30h1", "30h2", "30_1", "30_1h1", "30_1h2"};
+    remove_hair_mods();
+    for (unsigned i = 0u; i < sizeof DOA4 / sizeof DOA4[0]; ++i)
+        add_hair_mod(own_style != NULL && strcmp(DOA4[i], own_style) == 0 ? "mine" : "doa4", DOA4[i]);
+    const unsigned per_slot = own <= 2u ? 1u : 4u;
+    for (unsigned i = 0u; i < own; ++i) {
+        char stem[12];
+        unsigned slot = first + i / per_slot;
+        if (slot >= 30u) ++slot;
+        const unsigned col = i % per_slot;
+        snprintf(stem, sizeof stem, col == 0u ? "%02u" : "%02u_%u", slot, col);
+        add_hair_mod("mine", stem);
+    }
+    reinstall_hair_mods();
+    const RecompCostumeUnit *mine;
+    const unsigned count = recomp_extra_costumes_units(&mine);
+    memcpy(units, mine, count * sizeof *units);
+    return count;
+}
+
+/* Outfits of eight colors each, from slot 01 up. */
+static void fill_slots(unsigned costumes)
+{
+    for (unsigned i = 0u; i < costumes; ++i) {
+        char stem[12];
+        snprintf(stem, sizeof stem, i % 8u == 0u ? "%02u" : "%02u_%u", 1u + i / 8u, i % 8u);
+        add_hair_mod("mine", stem);
+    }
+}
+
+/* Duplicates are found whatever the slots left, and take none. */
+static void test_duplicate_outfits(void)
+{
+    const RecompCostumeUnit *units;
+    uint8_t g = 0u, c = 0u;
+    char stem[12];
+    remove_hair_mods();
+    add_hair_mod("mine", "00");
+    add_hair_mod("mine", "00_1");
+    const unsigned filled = RECOMP_EXTRA_COSTUME_SLOTS - 3u;
+    const unsigned fill_groups = (filled + 7u) / 8u;
+    fill_slots(filled); /* MAX - 1 of MAX */
+    copy_hair_mod("00", "25");
+    copy_hair_mod("00_1", "25_1");
+    copy_hair_mod("00", "26"); /* shares only its first color, and has one slot left */
+    add_hair_mod("mine", "26_1");
+    copy_hair_mod("00", "27"); /* no slot left */
+    copy_hair_mod("00_1", "27_1");
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 2u + fill_groups && units[1u + fill_groups].variants == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "25_1", 20u, &g, &c) && g == 20u && c == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "26", 20u, &g, &c) && g == 21u + fill_groups && c == 0u);
+    CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "26_1", 20u, &g, &c));
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "27_1", 20u, &g, &c) && g == 20u && c == 1u);
+
+    /* More discarded files than slots, one with a hairstyle that cannot load. */
+    remove_hair_mods();
+    add_hair_mod("mine", "00");
+    add_hair_mod("mine", "00_1");
+    add_hair_mod("mine", "00_2");
+    for (unsigned slot = 1u; slot < 20u; ++slot) {
+        for (unsigned col = 0u; col < 3u; ++col) {
+            char from[12];
+            snprintf(from, sizeof from, col == 0u ? "00" : "00_%u", col);
+            snprintf(stem, sizeof stem, col == 0u ? "%02u" : "%02u_%u", slot, col);
+            copy_hair_mod(from, stem);
+        }
+    }
+    add_hair_mod("mine", "19h1");
+    remove(hair_mods[hair_mod_count - 1u].path[1]);
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 1u);
+    for (unsigned slot = 1u; slot < 20u; ++slot) {
+        snprintf(stem, sizeof stem, "%02u_2", slot);
+        CHECK(recomp_extra_costume_resolve_stem(CHARACTER, stem, 20u, &g, &c) && g == 20u && c == 2u);
+    }
+
+    /* Outfits on a stock row, whose duplicate has a hairstyle too. */
+    remove_hair_mods();
+    add_hair_mod("mine", "s00_0");
+    add_hair_mod("mine", "s00_0h1");
+    copy_hair_mod("s00_0", "s00_1");
+    copy_hair_mod("s00_0h1", "s00_1h1");
+    copy_hair_mod("s00_0", "s00_2"); /* without the hairstyle */
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 2u);
+    uint8_t kept = 0u;
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "s00_0h1", 20u, &g, &kept));
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "s00_1h1", 20u, &g, &c) && c == kept);
+
+    /* A missing color number leaves no gap in the menu, so it does not tell outfits apart. */
+    remove_hair_mods();
+    add_hair_mod("mine", "00");
+    add_hair_mod("mine", "00_2");
+    add_hair_mod("mine", "00_2h1");
+    copy_hair_mod("00", "01");
+    copy_hair_mod("00_2", "01_1");
+    copy_hair_mod("00_2h1", "01_1h1");
+    copy_hair_mod("00", "02"); /* the first color only */
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 2u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "01_1", 20u, &g, &c) && g == 20u && c == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "01_1h1", 20u, &g, &c) && g == 20u && c == 2u);
+    CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "01_2", 20u, &g, &c));
+
+    /* A player's own style keeps its slot, though DOA4's copy of the outfit is listed first. */
+    remove_hair_mods();
+    add_hair_mod("doa4", "30");
+    add_hair_mod("doa4", "30h1");
+    copy_hair_mod("30", "00");
+    copy_hair_mod("30h1", "00h1");
+    fill_slots(RECOMP_EXTRA_COSTUME_SLOTS - 1u);
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "00h1", 20u, &g, &c) && c == 1u);
+
+    /* One that cannot load is nobody's, whoever's it would be. */
+    remove_hair_mods();
+    add_hair_mod("doa4", "30");
+    add_hair_mod("doa4", "30h1");
+    copy_hair_mod("30", "00");
+    copy_hair_mod("30h1", "00h1");
+    remove(hair_mods[1].path[1]);
+    reinstall_hair_mods();
+    CHECK(recomp_extra_costumes_units(&units) == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, "00", 20u, &g, &c) && g == 20u && c == 0u);
+    remove_hair_mods();
+}
+
+static unsigned file_of(unsigned id) { return WORD(WORD(PAIRS_AT) + id * 4u) & 0xffffu; }
+
+/* DOA4's hairstyles fill what the outfits leave, for one player and for two, and
+   never change which outfits two players have in common. */
+static void test_doa4_hairs(void)
+{
+    enum { MAX = RECOMP_EXTRA_COSTUME_SLOTS, FILL = MAX - 8u, FULL = 21u + MAX };
+    static RecompCostumeUnit units[3][MAX];
+    unsigned count[3];
+    static const char *const DIRS[] = {"ec_hair_test", "ec_hair_test/doa4", "ec_hair_test/doa4/costumes",
+        "ec_hair_test/doa4/costumes/05", "ec_hair_test/mine", "ec_hair_test/mine/costumes", "ec_hair_test/mine/costumes/05"};
+    for (unsigned i = 0u; i < sizeof DIRS / sizeof DIRS[0]; ++i) test_mkdir(DIRS[i]);
+    FILE *manifest = fopen("ec_hair_test/doa4/costumes/._doa4_manifest.json", "wb");
+    CHECK(manifest != NULL);
+    if (manifest == NULL) return;
+    fputs("{\"stems\": {\"a\": \"costumes/05/s00_0\", \"ah1\": \"costumes/05/s00_0h1\", \"ah2\": \"costumes/05/s00_0h2\", "
+          "\"ah3\": \"costumes/05/s00_0h3\", \"b\": \"costumes/05/30\", \"bh1\": \"costumes/05/30h1\", \"bh2\": \"costumes/05/30h2\", "
+          "\"c\": \"costumes/05/30_1\", \"ch1\": \"costumes/05/30_1h1\", \"ch2\": \"costumes/05/30_1h2\"}}", manifest);
+    fclose(manifest);
+    unlocked = 20u;
+    ram[ORDER] = CHARACTER;
+
+    /* Two of their own: everything fits, each style after its color's. */
+    count[0] = install_hair_mods(0u, 2u, NULL, units[0]);
+    CHECK(count[0] == 4u + 7u && call(0x11e410u, CHARACTER, 0u, 0u) == 23u && ram[COUNT_AT] == 21u + 12u);
+    CHECK(ram[WORD(WIDTHS_AT)] == 2u + 4u && ram[WORD(WIDTHS_AT) + 20u] == 6u);
+    CHECK(recomp_extra_costumes_hairs(CHARACTER, 0u, 0u, 1u) == 4u);
+    uint8_t g = 0u, c = 0u;
+    static const char *const ROW30[] = {"30", "30h1", "30h2", "30_1", "30_1h1", "30_1h2"};
+    unsigned own_file[2][6], own_stock[2][4];
+    for (unsigned i = 0u; i < 6u; ++i) {
+        CHECK(recomp_extra_costume_resolve_stem(CHARACTER, ROW30[i], 20u, &g, &c) && g == 20u && c == i);
+        own_file[0][i] = file_of(ram[WORD(IDS_AT) + 2u + 4u + 19u + i]);
+    }
+    for (unsigned h = 0u; h < 4u; ++h) own_stock[0][h] = file_of(ram[WORD(IDS_AT) + 2u + h]);
+    /* Each outfit is the same unit whatever styles it has, and is followed by them. */
+    for (unsigned i = 0u; i < count[0]; ++i)
+        CHECK(units[0][i].hairs == 0u && (units[0][i].group == RECOMP_COSTUME_HAIR) ==
+            ((i >= 1u && i <= 3u) || (i >= 5u && i <= 8u)));
+    const uint32_t *blends;
+    CHECK(recomp_extra_costumes_blends(&blends) == 12u);
+
+    /* FILL of their own leave five slots: the first style for each color, then the second for two. */
+    count[1] = install_hair_mods(3u, FILL, NULL, units[1]);
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(count[1] == (FILL + 3u) / 4u + 2u + 5u && ram[COUNT_AT] == FULL);
+    CHECK(recomp_extra_costumes_hairs(CHARACTER, 0u, 0u, 1u) == 3u);
+    for (unsigned i = 0u; i < 6u; ++i) {
+        const bool fits = recomp_extra_costume_resolve_stem(CHARACTER, ROW30[i], 20u, &g, &c);
+        CHECK(fits == (i != 5u));
+        unsigned at = 0u;
+        for (unsigned k = 0u; k < g; ++k) at += ram[WORD(WIDTHS_AT) + k];
+        own_file[1][i] = fits ? file_of(ram[WORD(IDS_AT) + at + c]) : 0u;
+    }
+    for (unsigned h = 0u; h < 3u; ++h) own_stock[1][h] = file_of(ram[WORD(IDS_AT) + 2u + h]);
+
+    /* Together: 3 colors, 2 and FILL leave three slots, one style for each color, the same on both machines. */
+    uint8_t ids[3][FULL], widths[3][24];
+    uint8_t hair_id = 0u;
+    RecompCostumePin pin = {0};
+    for (unsigned local = 0u; local < 2u; ++local) {
+        if (local == 0u) (void)install_hair_mods(0u, 2u, NULL, units[2]);
+        else (void)install_hair_mods(3u, FILL, NULL, units[2]);
+        recomp_extra_costumes_share(&(RecompCostumeShare){.units = {units[0], units[1]}, .count = {count[0], count[1]}, .local = (int)local});
+        (void)call(0x11e410u, CHARACTER, 0u, 0u);
+        CHECK(ram[COUNT_AT] == FULL && ram[WORD(WIDTHS_AT)] == 2u + 2u);
+        memcpy(ids[local], ram + WORD(IDS_AT), FULL);
+        memcpy(widths[local], ram + WORD(WIDTHS_AT), 24u);
+        const uint8_t *row30 = ram + WORD(IDS_AT) + 4u + 19u;
+        CHECK(ram[WORD(WIDTHS_AT) + 20u] == 4u);
+        CHECK(file_of(ram[WORD(IDS_AT) + 2u]) == own_stock[local][0] && file_of(ram[WORD(IDS_AT) + 3u]) == own_stock[local][1]);
+        CHECK(file_of(row30[0]) == own_file[local][0] && file_of(row30[1]) == own_file[local][1] &&
+              file_of(row30[2]) == own_file[local][3] && file_of(row30[3]) == own_file[local][4]);
+        hair_id = row30[3];
+        CHECK(recomp_extra_costumes_pin(CHARACTER, hair_id, &pin) && pin.unit.group == RECOMP_COSTUME_HAIR &&
+              pin.first + 80u == hair_id && recomp_extra_costumes_watchable(&pin.unit));
+        recomp_extra_costumes_unshare(false);
+    }
+    CHECK(memcmp(ids[0], ids[1], FULL) == 0 && memcmp(widths[0], widths[1], 24u) == 0);
+
+    /* A viewer finds the files of the hairstyle in a fight by its ID alone. */
+    recomp_extra_costumes_show_pins(&pin, 1u, false);
+    CHECK(file_of(hair_id) == own_file[1][4]);
+
+    /* A spectator with none of it builds the same list, with the fight's blending for the style's stand-in. */
+    remove_hair_mods();
+    mods = false;
+    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+    ram[COUNT_AT] = 21u;
+    recomp_extra_costumes_install();
+    static uint32_t their_blends[RECOMP_COSTUME_IDS];
+    their_blends[1] = 0x0304u; /* s00_0h1, after s00_0 */
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {units[0], units[1]}, .count = {count[0], count[1]},
+        .local = -1, .blends = their_blends});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    memcpy(ids[2], ram + WORD(IDS_AT), FULL);
+    CHECK(memcmp(ids[0], ids[2], FULL) == 0);
+    (void)call(0x5c240u, 1u, CHARACTER, ids[2][3]);
+    CHECK(WORD(0x00850714u) == 0x0304u);
+
+    /* Another player may send anything: a style with no outfit, for no color, or of someone else's. */
+    RecompCostumeUnit bad[] = {units[0][1], units[0][0], units[0][1], units[0][1], units[0][1], units[0][1], units[0][1]};
+    bad[2].variants = 0u;
+    bad[3].variants = 200u;
+    bad[4].character = 99u;
+    bad[5].variants = 2u; /* of an outfit with one color */
+    bad[6].hairs = 0xffffu;
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {bad, bad}, .count = {7u, 7u}, .local = -1});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(ram[COUNT_AT] == 22u && ram[WORD(WIDTHS_AT)] == 3u);
+
+    /* The same outfit installed twice, each with a style of its own. */
+    RecompCostumeUnit twice[] = {units[0][0], units[0][1], units[0][0], units[0][1]};
+    twice[0].group = twice[2].group = RECOMP_COSTUME_STANDALONE;
+    ++twice[3].hash;
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {twice, twice}, .count = {4u, 4u}, .local = -1});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(ram[WORD(WIDTHS_AT) + 20u] == 2u && ram[WORD(WIDTHS_AT) + 21u] == 2u);
+    /* A style listed after another outfit, or without the one before it, is not that outfit's. */
+    RecompCostumeUnit moved[] = {units[0][0], units[0][4], units[0][1]}, gap[] = {units[0][0], units[0][2], units[0][3]};
+    const RecompCostumeUnit wrong[] = {units[0][0], twice[3], units[0][2], units[0][3]};
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {moved, units[0]}, .count = {3u, count[0]}, .local = -1});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(ram[WORD(WIDTHS_AT)] == 3u && ram[WORD(WIDTHS_AT) + 20u] == 2u);
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {units[0], gap}, .count = {4u, 3u}, .local = -1});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(ram[WORD(WIDTHS_AT)] == 3u);
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {wrong, units[0]}, .count = {4u, 4u}, .local = -1});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(ram[WORD(WIDTHS_AT)] == 3u);
+    /* One only the first player has stays without, whatever follows it. */
+    recomp_extra_costumes_share(&(RecompCostumeShare){.units = {twice, twice + 1}, .count = {2u, 1u}, .local = -1});
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    CHECK(ram[COUNT_AT] == 22u && ram[WORD(WIDTHS_AT) + 20u] == 1u);
+    mods = true;
+
+    /* A player's own style is the outfit's, and DOA4's come after it. */
+    (void)install_hair_mods(0u, 0u, "30h1", units[2]);
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    for (unsigned i = 0u; i < 6u; ++i)
+        CHECK(recomp_extra_costume_resolve_stem(CHARACTER, ROW30[i], 20u, &g, &c) && g == 20u && c == i);
+    CHECK(units[2][4].group == RECOMP_COSTUME_STANDALONE && units[2][4].hairs == 1u && units[2][4].variants == 2u);
+    /* Theirs after a DOA4 one gets both their slots before any other style. */
+    (void)install_hair_mods(3u, MAX - 5u, "30h2", units[2]);
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    for (unsigned i = 0u; i < 6u; ++i)
+        CHECK(recomp_extra_costume_resolve_stem(CHARACTER, ROW30[i], 20u, &g, &c) == (i < 4u));
+    CHECK(units[2][1].hairs == 0u && units[2][3].group == RECOMP_COSTUME_HAIR && ram[WORD(WIDTHS_AT)] == 3u);
+    /* But no costume's slot: one is left here, which theirs could not use. */
+    (void)install_hair_mods(3u, MAX - 4u, "30h2", units[2]);
+    (void)call(0x11e410u, CHARACTER, 0u, 0u);
+    char last_own[12];
+    const unsigned last_idx = MAX - 5u;
+    const unsigned last_slot = 3u + last_idx / 4u + (3u + last_idx / 4u >= 30u ? 1u : 0u);
+    snprintf(last_own, sizeof last_own, last_idx % 4u == 0u ? "%02u" : "%02u_%u", last_slot, last_idx % 4u);
+    CHECK(recomp_extra_costume_resolve_stem(CHARACTER, last_own, 20u, &g, &c) && ram[WORD(WIDTHS_AT)] == 4u);
+    CHECK(!recomp_extra_costume_resolve_stem(CHARACTER, "30h1", 20u, &g, &c));
+
+    test_duplicate_outfits();
+    remove("ec_hair_test/doa4/costumes/._doa4_manifest.json");
+    for (unsigned i = sizeof DIRS / sizeof DIRS[0]; i-- > 0u;) test_rmdir(DIRS[i]);
 }
 
 int main(void)
@@ -928,21 +1304,146 @@ int main(void)
     recomp_extra_costumes_set_online(true);
     CHECK(WORD(0x693b54u) != ZACK_PAIRS && WORD(WORD(0x693b54u) + 2u * 4u) == zack_pair2);
     recomp_extra_costumes_set_online(false);
-    /* In Earn mode (unlocked=3), Cos.6 & Cos.7 are still locked so Cos.2 stays width 1 and unlocked returns 3. */
+    /* In Earn mode (unlocked=3), folded stock recolors Cos.6->Cos.2 and Cos.7->Cos.3
+       unlock with their merge parents, while stock-attached s07_0 (on locked stock
+       group 7) stays selectable as promoted row 3. */
     unlocked = 3u;
-    CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[WORD(0x6e0fa0u) + 1u] == 1u);
-    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 0);
-    /* Locked merged variant (id 5) is not substituted on preset return in Earn mode. */
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 4u && ram[WORD(0x6e0fa0u) + 1u] == 2u &&
+        ram[WORD(0x6e0fa0u) + 2u] == 2u && ram[WORD(0x6e0fa0u) + 3u] == 2u);
+    CHECK(ram[0x6e0ee8u] == 10u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_0", 3u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_0h1", 3u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 6u, 3u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_legacy_stock(0u, 5u, 3u, &g_pos, &c_pos) && g_pos == 1u && c_pos == 1u);
+    CHECK(!recomp_extra_costume_resolve_legacy_stock(0u, 7u, 3u, &g_pos, &c_pos));
+    /* Earned, s07_0 waits for its outfit but stays in the full list. */
+    earn = true;
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 3u && ram[0x6e0ee8u] == 10u);
+    CHECK(!recomp_extra_costume_resolve_stem(0u, "s07_0", 3u, &g_pos, &c_pos));
+    CHECK(call(0x11e490u, 0u, 80u, 0x90u) == 3u && ram[0x90] == 0u);
+    recomp_extra_costumes_set_online(true); /* both machines need the same list */
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 4u);
+    recomp_extra_costumes_set_online(false);
+    earn = false;
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 4u);
+    /* Merged variant (id 5) is visible and substituted on preset return in Earn mode. */
     ram[STATE + 0x12u] = 0u;
     ram[STATE + 0x13u] = 5u;
     recomp_runtime.registers.esi = STATE;
     WORD(STACK) = 0x11fe88u;
     call(0x12e890u, 0u, 0u, 1u);
-    CHECK(stub_last_set_costume == 1u);
+    CHECK(stub_last_set_costume == 5u);
     WORD(STACK) = 0u;
     unlocked = 20u;
 
     test_share();
+
+    /* Earn mode with both a locked merge-child stock add-on (s05_0, merge parent group 1)
+       and a locked two-color stock add-on (s07_0/h1 + s07_1, group 7): merged stock recolors
+       5->1 and 6->2 unlock with their parents, and both add-ons stay selectable and listed
+       while unmerged locked stock group 7 stays locked. */
+    WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES; ram[COUNT_AT] = 21u;
+    WORD(0x6e0f28u) = ZACK_IDS; WORD(0x6e0fa0u) = ZACK_WIDTHS; WORD(0x693b54u) = ZACK_PAIRS; WORD(0x6b2870u) = ZACK_VALUES;
+    ram[0x6e0ee8u] = 8u;
+    zack_child_mod = true;
+    recomp_extra_costumes_install();
+    recomp_extra_costumes_set_online(false);
+    unlocked = 3u;
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 4u);
+    CHECK(ram[0x6e0ee8u] == 12u);
+    CHECK(ram[WORD(0x6e0fa0u) + 1u] == 3u); /* stock id 1 + folded stock id 5 + s05_0 (id 80) */
+    CHECK(ram[WORD(0x6e0fa0u) + 2u] == 2u); /* stock id 2 + folded stock id 6 */
+    CHECK(ram[WORD(0x6e0fa0u) + 3u] == 3u); /* promoted s07_0 (81/82) + s07_1 (83) */
+    CHECK(recomp_extra_costume_resolve_stock(0u, 5u, 3u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(0u, 6u, 3u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s05_0", 3u, &g_pos, &c_pos) && g_pos == 1u && c_pos == 2u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_0", 3u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_0h1", 3u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_1", 3u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 2u);
+    {
+        RecompCostumeEntry earn_entries[8];
+        const unsigned earn_n = recomp_extra_costumes_list_entries(0u, 0u, earn_entries, 8u);
+        CHECK(earn_n == 8u);
+        CHECK(earn_entries[1].group == 1u && earn_entries[1].variant == 0u && earn_entries[1].raw_id == 1u);
+        CHECK(earn_entries[2].group == 1u && earn_entries[2].variant == 1u && earn_entries[2].raw_id == 5u);
+        CHECK(earn_entries[3].group == 1u && earn_entries[3].variant == 2u && earn_entries[3].raw_id == 80u);
+        CHECK(earn_entries[4].group == 2u && earn_entries[4].variant == 0u && earn_entries[4].raw_id == 2u);
+        CHECK(earn_entries[5].group == 2u && earn_entries[5].variant == 1u && earn_entries[5].raw_id == 6u);
+        CHECK(earn_entries[6].group == 3u && earn_entries[6].variant == 0u && earn_entries[6].raw_id == 81u);
+        CHECK(earn_entries[7].group == 3u && earn_entries[7].variant == 1u && earn_entries[7].raw_id == 83u);
+    }
+    /* Cross-unlock mirror collision regression: P1 (unlocked=8) has stock ID 3 at group 3,
+       while P2 (unlocked_side1=3) has promoted s07_0 (81) & s07_1 (83) at group 3. Neither a
+       confirmed stock ID 3 nor a live P1 cursor on (group 3, id 3) may block P2's variant 0 (81). */
+    {
+        unlocked = 8u;
+        unlocked_side1 = 3u;
+        CHECK(call(0x11e410u, 0u, 1u, 0u) == 4u); /* sync row to side 1's 3 unlocks */
+        memset(ram + 0x00df5898u, 0xff, 14u);
+        memset(ram + 0x00855bf4u, 0xff, 14u);
+        memset(ram + 0x0087d3b8u, 0, 14u);
+        memset(ram + 0x00df56b0u, 0, 4u * 0x40u);
+        memset(ram + 0x008a56d4u, 0, 4u);
+        memset(stub_pad_has_side, 0, sizeof stub_pad_has_side);
+        ram[P2_STATE + 0u] = 3u;      /* promoted group 3: s07_0 (81/82), s07_1 (83) */
+        ram[P2_STATE + 0x12u] = 0u;   /* Zack */
+        ram[P2_STATE + 0x13u] = 81u;  /* s07_0 */
+        ram[P2_STATE + 0x14u] = 0u;   /* cursor 0 */
+        ram[P2_STATE + 0x18u] = 1u;   /* side 1 */
+        WORD(P2_STATE + 0x38u) = 1u;
+        stub_pick_slot = 1u;
+        /* Confirmed unrelated stock pick: team 0 confirmed Zack group 3, stock ID 3. */
+        ram[0x00df5898u + 0u] = 3u;
+        ram[0x00855bf4u + 0u] = 0u;
+        ram[0x0087d3b8u + 0u] = 3u;
+        recomp_runtime.registers.edi = P2_STATE;
+        CHECK(call(0x121300u, 3u, 0u, 0u) == 0u);
+        CHECK(call(0x1214b0u, P2_STATE, 0u, 0u) == 1u && ram[P2_STATE + 0x13u] == 81u);
+        call(0x123e90u, 0u, P2_STATE, 0u);
+        CHECK(ram[P2_STATE + 0x13u] == 81u);
+        stub_confirm = true;
+        call(0x123e90u, 0u, P2_STATE, 0u);
+        CHECK(stub_confirmed_col == 0u);
+        stub_confirm = false;
+        /* Live opposite-side cursor on unrelated stock pick: P1 hovers (group 3, stock ID 3). */
+        memset(ram + 0x00df5898u, 0xff, 14u);
+        ram[P1_STATE + 0u] = 3u;
+        ram[P1_STATE + 0x12u] = 0u;
+        ram[P1_STATE + 0x13u] = 3u;
+        ram[P1_STATE + 0x14u] = 0u;
+        ram[P1_STATE + 0x18u] = 0u;
+        ram[0x008a56f4u + 0u] = 0u;
+        ram[0x008a56d4u + 0u] = 1u;
+        stub_pad_has_side[0] = true;
+        ram[P2_STATE + 0x13u] = 81u;
+        CHECK(call(0x1214b0u, P2_STATE, 0u, 0u) == 1u && ram[P2_STATE + 0x13u] == 81u);
+        call(0x123e90u, 0u, P2_STATE, 0u);
+        CHECK(ram[P2_STATE + 0x13u] == 81u);
+        stub_right = true;
+        call(0x123e90u, 0u, P2_STATE, 0u);
+        CHECK(ram[P2_STATE + 0x13u] == 83u);
+        stub_right = false;
+        stub_left = true;
+        call(0x123e90u, 0u, P2_STATE, 0u);
+        CHECK(ram[P2_STATE + 0x13u] == 81u);
+        stub_left = false;
+        /* Unknown ID (0xff) on the same group index still falls back to blocking variant 0. */
+        ram[P1_STATE + 0x13u] = 0xffu;
+        CHECK(call(0x1214b0u, P2_STATE, 0u, 0u) == 1u && ram[P2_STATE + 0x13u] == 83u);
+        ram[0x008a56d4u + 0u] = 0u;
+        stub_pad_has_side[0] = false;
+        stub_pick_slot = 0u;
+        unlocked_side1 = 0u;
+    }
+    /* Unlocking all 8 stock groups folds s05_0 after stock id 5 on group 1 and s07_0/s07_1 onto group 5. */
+    unlocked = 8u;
+    CHECK(call(0x11e410u, 0u, 0u, 0u) == 6u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s05_0", 8u, &g_pos, &c_pos) && g_pos == 1u && c_pos == 2u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_0", 8u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(0u, "s07_1", 8u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 3u);
+    zack_child_mod = false;
+    unlocked = 20u;
 
     /* With mods disabled, retail Zack (8 stock groups matching stock_merges) must
        stay untouched on the stock tables rather than folding down to 6 rows. */
@@ -983,14 +1484,14 @@ int main(void)
     CHECK(offered(20u, 1u, 60u) && !offered(20u, 1u, 61u) && offered(20u, 3u, 61u) && !offered(20u, 3u, 60u));
     CHECK(offered(20u, RECOMP_COSTUME_STANDALONE, 60u) && !offered(20u, RECOMP_COSTUME_STANDALONE, 0u));
     recomp_extra_costumes_unshare(true);
-    /* Chained unlocked_groups_with_base: 5 Christie base + 2 extra = 7 offline, 5 online. */
+    /* Chained unlocked_groups_with_base: her 5 base costumes are 3 outfits, + 2 extra = 5. */
     recomp_runtime.registers.esp = 0x2000u;
     WORD(0x2004u) = 20u;
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-    CHECK(recomp_runtime.registers.eax == 7u);
+    CHECK(recomp_runtime.registers.eax == 5u);
     CHECK(strcmp(recomp_extra_costume_stem(20u, 80u), "00") == 0);
-    CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 6u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stem(20u, "01", 5u, &g_pos, &c_pos) && g_pos == 4u && c_pos == 0u);
     /* Chained start_read_with_fallback delegates non-extra file IDs (e.g. Christie's 0x7f10) to fallback,
        and pre-zeroes size_out so a stale value cannot invalidate unrelated multi-cloth records. */
     recomp_runtime.registers.esp = 0x2000u;
@@ -1005,10 +1506,10 @@ int main(void)
     WORD(0x2004u) = 20u;
     WORD(0x2008u) = 0u;
     recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-    CHECK(recomp_runtime.registers.eax == 7u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
+    CHECK(recomp_runtime.registers.eax == 5u && WORD(0x693b54u + 20u * 8u) != CRI_PAIRS);
     /* Regression: repeated unlocked-group queries for Christie across Random rolls,
        Versus rematch, Survival, and Earn mode (Kasumi unlocked=2 < 5) must keep her
-       5 base + 2 extra groups without hitting extra-costumes:count. */
+       3 base + 2 extra outfits without hitting extra-costumes:count. */
     recomp_extra_costumes_set_online(false);
     unlocked = 2u;
     unlocked_side1 = 2u;
@@ -1017,17 +1518,27 @@ int main(void)
         WORD(0x2004u) = 20u;
         WORD(0x2008u) = side;
         recomp_extra_costumes_unlocked_groups_with_base(stub_christie_unlocked);
-        CHECK(recomp_runtime.registers.eax == 7u);
+        CHECK(recomp_runtime.registers.eax == 5u);
     }
     CHECK(ram[0x6e0f08u + 20u] == 5u && ram[0x6e0ee8u + 20u] == 7u);
-    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 5u, &g_pos, &c_pos) == 1 && g_pos == 4u && c_pos == 0u);
-    CHECK(recomp_extra_costume_resolve_stem(20u, "00", 5u, &g_pos, &c_pos) && g_pos == 5u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 5u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 2u, 5u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stem(20u, "00", 5u, &g_pos, &c_pos) && g_pos == 3u && c_pos == 0u);
     {
         RecompCostumeEntry cri_list[16];
         CHECK(recomp_extra_costumes_list_entries(20u, 0u, cri_list, 16u) == 7u &&
             cri_list[4].raw_id == 4u && cri_list[4].source == RECOMP_COSTUME_SOURCE_DOA3 &&
             cri_list[5].raw_id == 80u && cri_list[6].raw_id == 81u);
     }
+    /* Under Earn her first two are whole outfits, and the next clear opens the third whole. */
+    earn = true;
+    CHECK(recomp_extra_costume_resolve_stock(20u, 0u, 2u, &g_pos, &c_pos) == 1 && g_pos == 0u && c_pos == 0u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 2u, 2u, &g_pos, &c_pos) == 1 && g_pos == 1u && c_pos == 1u);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 3u, 3u, &g_pos, &c_pos) == 0);
+    CHECK(recomp_extra_costume_resolve_stock(20u, 4u, 4u, &g_pos, &c_pos) == 1 && g_pos == 2u && c_pos == 1u);
+    CHECK(recomp_extra_costumes_next_stock(20u, 2u) == 5u && recomp_extra_costumes_next_stock(20u, 3u) == 5u &&
+        recomp_extra_costumes_next_stock(20u, 4u) == 4u && recomp_extra_costumes_next_stock(20u, 5u) == 5u);
+    earn = false;
     unlocked = 8u;
     unlocked_side1 = 0u;
 
@@ -1046,9 +1557,9 @@ int main(void)
         const unsigned cri_n = recomp_extra_costumes_list_entries(20u, 0u, list, 32u);
         CHECK(cri_n == 7u);
         CHECK(list[0].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[0].label, "COS. 1") == 0);
-        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[4].label, "COS. 5") == 0);
-        CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[5].label, "COS. 6") == 0);
-        CHECK(list[6].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[6].label, "COS. 7") == 0);
+        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA3 && strcmp(list[4].label, "COS. 3 (2/2)") == 0);
+        CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[5].label, "COS. 4") == 0);
+        CHECK(list[6].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strcmp(list[6].label, "COS. 5") == 0);
 
         /* Set up 4 mod directories: DOA3 manifest, DOA4 manifest, unlabelled "kas06", and dual-manifest conflict. */
         test_mkdir("ec_src_test");
@@ -1085,7 +1596,7 @@ int main(void)
             CHECK(mf != NULL);
             if (mf) {
                 fputs("{\"version\": 1, \"ok\": true, \"nil\": null, \"arr\": [false, -3.5e+1], "
-                      "\"stems\": {\"kas06\": \"costumes/05/01\"}, \"note\": \"a\\nb\\u0020\"}\n", mf);
+                      "\"stems\": {\"kas06\": \"costumes/05/01\", \"style\": \"costumes/05/07h1\"}, \"note\": \"a\\nb\\u0020\"}\n", mf);
                 fclose(mf);
             }
             mf = fopen("ec_src_test/m_both/costumes/._doa3_manifest.json", "wb");
@@ -1114,6 +1625,22 @@ int main(void)
         CHECK(list[4].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[4].label, "kas06") == NULL);
         CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN);
 
+        /* Only 04 duplicates 00. Keep 05's different CAT, 06's cloth and 07's deferred DOA4 hairstyle. */
+        duplicate_mod = true;
+        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+        recomp_extra_costumes_install();
+        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 9u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "04", 2u, &g_pos, &c_pos) && g_pos == 2u && c_pos == 0u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "05", 2u, &g_pos, &c_pos) && g_pos == 6u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "06", 2u, &g_pos, &c_pos) && g_pos == 7u);
+        CHECK(recomp_extra_costume_resolve_stem(5u, "07h1", 2u, &g_pos, &c_pos) && g_pos == 8u && c_pos == 1u);
+        const RecompCostumeUnit *installed;
+        const uint32_t *blends;
+        CHECK(recomp_extra_costumes_units(&installed) == 8u);
+        CHECK(recomp_extra_costumes_blends(&blends) == 8u);
+        duplicate_mod = false;
+
         /* Mixed ownership: a later mod overrides only the CAT while the winning
            XPR stays in the manifest mod's directory. Both resolved files must
            belong to the same mod, so attribution falls back to UNKNOWN. */
@@ -1132,18 +1659,27 @@ int main(void)
         /* Restore the same-mod pair before the remaining checks, and claim the
            "kas06" folder's costume for the DOA1U importer. */
         manifest_paths[3] = doa4_cat;
-        {
-            FILE *mf = fopen("ec_src_test/kas06/costumes/._doa1_manifest.json", "wb");
+        /* Whichever slot it has, an older game's costume is listed before DOA3's and DOA4's. */
+        static const struct { const char *manifest; RecompCostumeSource source; } older[] = {
+            { "ec_src_test/kas06/costumes/._doa1ps1_manifest.json", RECOMP_COSTUME_SOURCE_DOA1 },
+            { "ec_src_test/kas06/costumes/._doa2hc_manifest.json", RECOMP_COSTUME_SOURCE_DOA2HC },
+            { "ec_src_test/kas06/costumes/._doa1_manifest.json", RECOMP_COSTUME_SOURCE_DOA1U },
+        };
+        for (unsigned k = 0u; k < 3u; ++k) {
+            if (k != 0u) remove(older[k - 1u].manifest);
+            FILE *mf = fopen(older[k].manifest, "wb");
             CHECK(mf != NULL);
             if (mf) { fputs("{\"stems\": {\"tra00\": \"costumes/05/02\"}}\n", mf); fclose(mf); }
+            WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
+            ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
+            recomp_extra_costumes_install();
+            recomp_extra_costumes_set_online(false);
+            CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
+            CHECK(list[2].source == older[k].source && strstr(list[2].label, "tra00") != NULL);
+            CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA3 && strstr(list[3].label, "kasa2") != NULL);
+            CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[4].label, "kas06") != NULL);
+            CHECK(list[5].source == RECOMP_COSTUME_SOURCE_UNKNOWN);
         }
-        WORD(IDS_AT) = IDS; WORD(WIDTHS_AT) = WIDTHS; WORD(PAIRS_AT) = PAIRS; WORD(VALUES_AT) = VALUES;
-        ram[COUNT_AT] = 21u; ram[GROUPS_AT] = 20u;
-        recomp_extra_costumes_install();
-        recomp_extra_costumes_set_online(false);
-        CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
-        CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA4 && strstr(list[3].label, "kas06") != NULL);
-        CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA1U && strstr(list[4].label, "tra00") != NULL);
         {
             /* Online, the same files are one outfit, whichever importer or mod each player has them from. */
             const RecompCostumeUnit *units, *doa1u = NULL;
@@ -1226,7 +1762,7 @@ int main(void)
             recomp_extra_costumes_install();
             recomp_extra_costumes_set_online(false);
             CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
-            CHECK(list[3].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[3].label, "kas06") == NULL);
+            CHECK(list[4].source == RECOMP_COSTUME_SOURCE_UNKNOWN && strstr(list[4].label, "kas06") == NULL);
         }
 
         /* The DOA5 importer's manifest names its source too. */
@@ -1240,7 +1776,7 @@ int main(void)
             recomp_extra_costumes_install();
             recomp_extra_costumes_set_online(false);
             CHECK(recomp_extra_costumes_list_entries(5u, 0u, list, 32u) == 6u);
-            CHECK(list[4].source == RECOMP_COSTUME_SOURCE_DOA5 && strstr(list[4].label, "kas61") != NULL);
+            CHECK(list[3].source == RECOMP_COSTUME_SOURCE_DOA5 && strstr(list[3].label, "kas61") != NULL);
         }
 
         /* Stock-only preview must reset selected_var[side] after a nonzero modded variant on the same side. */
@@ -1262,8 +1798,11 @@ int main(void)
         ram[st + 0x18u] = 0u;
         CHECK(recomp_extra_costumes_preview_entry(0x1234u, st, 1u, 1u, RECOMP_EXTRA_COSTUME_HAIR_NATIVE, true, false));
         CHECK(recomp_extra_costumes_selected_variant(0u) == 1u);
-        /* Hair count syncs per side: side 1 with fewer unlocks must not hide side 0's variant. */
+        /* Hair count syncs per side: side 1 with fewer unlocks still sees merged variant 1
+           when parent group 1 is unlocked, and hides it when parent group 1 is locked. */
         unlocked_side1 = 3u;
+        CHECK(recomp_extra_costumes_hairs(0u, 1u, 1u, 1u) == 1u);
+        unlocked_side1 = 1u;
         CHECK(recomp_extra_costumes_hairs(0u, 1u, 1u, 1u) == 0u);
         CHECK(recomp_extra_costumes_hairs(0u, 0u, 1u, 1u) == 1u);
         unlocked_side1 = 0u;
@@ -1396,7 +1935,42 @@ int main(void)
         CHECK(recomp_extra_costume_stock_id(5u, 0u, 4u, &sid) == 0);
         CHECK(recomp_extra_costume_stock_id(1u, 0u, 0u, &sid) == -1);
 
-        /* Kasumi Story manual path (0xc6f28 / 0xc6f3f / 0xc6f50 / shared 0xc7010):
+        /* Earned: two outfits at the start, each with its recolor (0+1, 2+3), then one more a clear. */
+        earn = true;
+        added_open = 0u;
+        const uint32_t earn_ids = WORD(0x6e0f28u + 5u * 4u), earn_widths = WORD(0x6e0fa0u + 5u * 4u);
+        CHECK(recomp_extra_costumes_added_lines(5u) == 2u && recomp_extra_costumes_added_lines(255u) == 0u);
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 2u); /* the same count: only the setting changed */
+        CHECK(ram[earn_widths] == 8u && ram[earn_widths + 1u] == 8u && ram[earn_ids + 8u] == 8u);
+        uint8_t earn_g = 0xffu, earn_c = 0xffu;
+        CHECK(recomp_extra_costume_resolve_stock(5u, 14u, 2u, &earn_g, &earn_c) == 1 && earn_g == 1u && earn_c == 6u);
+        CHECK(recomp_extra_costume_resolve_legacy_stock(5u, 3u, 2u, &earn_g, &earn_c) && earn_g == 1u && earn_c == 4u);
+        CHECK(!recomp_extra_costume_resolve_legacy_stock(5u, 4u, 2u, &earn_g, &earn_c));
+        CHECK(!recomp_extra_costume_position(5u, 80u, 2u, &earn_g, &earn_c));
+        added_open = 1u; /* the same stock count: only the added one changed */
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 3u);
+        CHECK(recomp_extra_costume_position(5u, 80u, 2u, &earn_g, &earn_c) && earn_g == 2u && earn_c == 0u);
+        CHECK(!recomp_extra_costume_position(5u, 87u, 2u, &earn_g, &earn_c));
+        unsigned clears = 0u;
+        for (unsigned next; (next = recomp_extra_costumes_next_stock(5u, unlocked)) != unlocked; ++clears) {
+            unlocked = next;
+            CHECK(call(0x11e410u, 5u, 0u, 0u) == 4u + clears);
+            bool seen[88] = { false }; /* every ID stays in the full list, once */
+            for (unsigned i = 0u; i < 88u; ++i) {
+                const uint8_t id = ram[earn_ids + i];
+                CHECK(id < 88u && !seen[id]);
+                if (id < 88u) seen[id] = true;
+            }
+        }
+        CHECK(clears == 12u && unlocked == 20u);
+        unlocked = 2u;
+        CHECK(recomp_extra_costumes_next_stock(1u, 2u) == (ram[0x6e0f08u + 1u] > 2u ? 3u : 2u)); /* no added costumes */
+        earn = false;
+        added_open = UINT32_MAX;
+        CHECK(call(0x11e410u, 5u, 0u, 0u) == 3u);
+
+        /* Kasumi Story manual path (0xc6f28 / 0xc6f3f / 0xc6f50 / shared 0xc7010)
+           and retail Default / Earn-unlock battle callers (Survival, Story, Time Attack):
            test both Earn mode (unlocked=2) and Unlock All (unlocked=20). */
         const unsigned kas_unlocks[2] = { 2u, 20u };
         for (unsigned ui = 0u; ui < 2u; ++ui) {
@@ -1405,9 +1979,32 @@ int main(void)
             /* Clone lookup (5,2,0,0) from 0xc6f28 returns original stock id 8. */
             WORD(STACK) = 0x000c6f28u;
             CHECK(call(0x11e570u, 5u, 2u, 0u) == 8u);
-            /* Shared return 0xc7010 preserves (5,3,0,0) -> original stock id 12. */
+            /* Shared return 0xc7010 preserves (5,3,0,0) -> original stock id 12
+               and (5,1,0,0) -> original stock id 4 (costume 2 mirror fallback). */
             WORD(STACK) = 0x000c7010u;
             CHECK(call(0x11e570u, 5u, 3u, 0u) == 12u);
+            CHECK(call(0x11e570u, 5u, 1u, 0u) == 4u);
+            /* Survival, Time Attack, and Time Attack Tag Default mirror fallbacks
+               (5,1,0,0) resolve original stock group 1 (id 4), not folded row 1. */
+            WORD(STACK) = 0x000c6c17u;
+            CHECK(call(0x11e570u, 5u, 1u, 0u) == 4u);
+            WORD(STACK) = 0x000ca129u;
+            CHECK(call(0x11e570u, 5u, 1u, 0u) == 4u);
+            WORD(STACK) = 0x000c78d8u;
+            CHECK(call(0x11e570u, 5u, 1u, 0u) == 4u);
+            /* Earn-mode "costume about to unlock" callers resolve unfolded stock group 2 (id 8). */
+            static const uint32_t unlock_rets[5] = {
+                0x000c6fa5u, 0x000ca1b9u, 0x000ca217u, 0x000c7992u, 0x000c79fau,
+            };
+            for (unsigned r = 0u; r < 5u; ++r) {
+                WORD(STACK) = unlock_rets[r];
+                CHECK(call(0x11e570u, 5u, 2u, 0u) == 8u);
+            }
+            /* Start-button Tag Battle random stock picks resolve unfolded stock groups. */
+            WORD(STACK) = 0x000c434au;
+            CHECK(call(0x11e570u, 5u, 1u, 0u) == 4u);
+            WORD(STACK) = 0x000c43ebu;
+            CHECK(call(0x11e570u, 5u, 1u, 0u) == 4u);
             /* Mirror comparisons (0xc6f3f / 0xc6f50) use original stock groups:
                stock group 2 (ids 8..11) matches; stock group 3 (id 12) and extra 80 do not. */
             WORD(STACK) = 0x000c6f3fu;
@@ -1418,6 +2015,51 @@ int main(void)
             CHECK(call(0x11e490u, 5u, 12u, 0x90u) == 3u && ram[0x90] == 0u);
             WORD(STACK) = 0x000c6f50u;
             CHECK(call(0x11e490u, 5u, 80u, 0x90u) == 20u && ram[0x90] == 0u);
+            /* Time Attack, Time Attack Tag, Start-Story theme and Start-Tag mirror
+               position checks use original stock groups so folded C2 (id 4) does
+               not falsely clash with C1 (id 0). */
+            static const uint32_t stock_pos_rets[11] = {
+                0x000ca0fcu, 0x000ca10eu, 0x000c7864u, 0x000c7876u, 0x000c78afu, 0x000c78c5u,
+                0x000c40dbu, 0x000c4119u, 0x000c4159u, 0x000c43a1u, 0x000c43beu,
+            };
+            for (unsigned r = 0u; r < 11u; ++r) {
+                WORD(STACK) = stock_pos_rets[r];
+                CHECK(call(0x11e490u, 5u, 0u, 0x90u) == 0u && ram[0x90] == 0u);
+                CHECK(call(0x11e490u, 5u, 4u, 0x90u) == 1u && ram[0x90] == 0u);
+                CHECK(call(0x11e490u, 5u, 80u, 0x90u) == 20u && ram[0x90] == 0u);
+            }
+        }
+        /* list_entries on folded Kasumi enumerates every unlocked outfit color
+           once (at base hair 0, never duplicating stock hair 1..3 or extra
+           00h1/00h2 ids 81/82), including folded recolors in Unlock All and
+           omitting locked groups in Earn mode. */
+        {
+            RecompCostumeEntry kas_list[32];
+            unlocked = 20u;
+            const unsigned n_all = recomp_extra_costumes_list_entries(5u, 0u, kas_list, 32u);
+            CHECK(n_all == 26u);
+            unsigned stock_mask = 0u, extra_seen = 0u, bad_hair = 0u;
+            for (unsigned i = 0u; i < n_all && i < 32u; ++i) {
+                const uint8_t id = kas_list[i].raw_id;
+                if (id < 80u) {
+                    if ((id % 4u) != 0u) ++bad_hair;
+                    else stock_mask |= 1u << (id / 4u);
+                } else {
+                    if (id == 81u || id == 82u) ++bad_hair;
+                    ++extra_seen;
+                }
+            }
+            CHECK(stock_mask == ((1u << 20u) - 1u) && extra_seen == 6u && bad_hair == 0u);
+            unlocked = 2u;
+            const unsigned n_earn = recomp_extra_costumes_list_entries(5u, 0u, kas_list, 32u);
+            CHECK(n_earn == 8u);
+            unsigned earn_stock_mask = 0u, earn_extra = 0u;
+            for (unsigned i = 0u; i < n_earn && i < 32u; ++i) {
+                const uint8_t id = kas_list[i].raw_id;
+                if (id < 80u) earn_stock_mask |= 1u << (id / 4u);
+                else ++earn_extra;
+            }
+            CHECK(earn_stock_mask == 0x3u && earn_extra == 6u);
         }
         /* Non-story / shared-return / ordinary select isolation (with unlocked=20): */
         unlocked = 20u;
@@ -1425,9 +2067,8 @@ int main(void)
         /* Ordinary caller on 0x11e570 still delegates to sub_0011E570 (stub returns 80). */
         WORD(STACK) = 0x00123456u;
         CHECK(call(0x11e570u, 5u, 2u, 0u) == 80u);
-        /* Shared return 0xc7010 with plain group 1, other char, or other group still delegates. */
+        /* Shared return 0xc7010 with other char or other group still delegates. */
         WORD(STACK) = 0x000c7010u;
-        CHECK(call(0x11e570u, 5u, 1u, 0u) == 80u);
         CHECK(call(0x11e570u, 0u, 3u, 0u) == 80u);
         CHECK(call(0x11e570u, 5u, 4u, 0u) == 80u);
         /* Ordinary caller on 0x11e490 still returns folded row 1 col 4 for stock id 12. */
@@ -1579,6 +2220,7 @@ int main(void)
         many_mods = false;
     }
 
+    test_doa4_hairs();
     for (unsigned i = 0u; i < 5u; ++i) remove(test_paths[i]);
     if (!failures) puts("extra costumes passed");
     return failures != 0;

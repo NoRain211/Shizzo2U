@@ -16,9 +16,10 @@ from unittest.mock import MagicMock, patch
 
 from extract_iso import private_pattern, redact_private
 from package_test import build_launchers
-from run_game import (doaxbv_disc, open_launcher, prepare_disc, rebuild_after_update, run, runner_path, saved_settings,
-                      seed_hdd_cache, settings_env, suit_pack, swimsuit_env, swimsuits_enabled,
-                      sync_pending_doa3_costumes, sync_pending_doa4_extras)
+from run_game import (dialog_commands, doaxbv_disc, failure_message, open_launcher, prepare_disc, rebuild_after_update,
+                      run, runner_path, saved_settings, seed_hdd_cache, settings_env, show_error, start_update_check,
+                      suit_pack, swimsuit_env, swimsuits_enabled, sync_pending_doa3_costumes, sync_pending_doa4_extras,
+                      sync_pending_doax2_swimsuits, wants_dialog)
 
 
 def runner(code, output=()):
@@ -27,6 +28,104 @@ def runner(code, output=()):
     child.__enter__.return_value = child
     child.wait.return_value = code
     return child
+
+
+class ErrorDialogTests(unittest.TestCase):
+    def test_message_holds_the_last_twenty_lines_and_the_log_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "session.log"
+            log.write_text("".join(f"line {n}\n" for n in range(30)) + "x" * 500 + "\n", encoding="utf-8")
+            lines = failure_message("The game stopped with exit code 1.", log).split("\n")
+        self.assertEqual(lines[:3], ["The game stopped with exit code 1.", "", "line 11"])
+        self.assertEqual(lines[-3:], ["x" * 160, "", f"Full log: {redact_private(str(log))}"])
+        self.assertEqual(len(lines), 2 + 20 + 2)
+        self.assertIn("Full log:", failure_message("Gone.", Path(folder) / "missing.log"))
+
+    def test_failure_message_escapes_nul_bytes_in_log_lines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "session.log"
+            log.write_bytes(b"ok\x00line\n")
+            text = failure_message("Stopped\x00.", log)
+        self.assertNotIn("\x00", text)
+        self.assertIn("Stopped\\x00.", text)
+        self.assertIn("ok\\x00line", text)
+
+    def test_only_a_player_without_a_terminal_gets_a_dialog(self):
+        terminal = MagicMock()
+        terminal.isatty.return_value = True
+        pipe = MagicMock()
+        pipe.isatty.return_value = False
+        with patch("run_game.sys.platform", "linux"), patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True):
+            with patch("run_game.sys.stderr", pipe):
+                self.assertTrue(wants_dialog(False, True))
+                self.assertFalse(wants_dialog(False, False))  # a bounded probe
+                with patch.dict(os.environ, {"CI": "true"}):
+                    self.assertFalse(wants_dialog(True, True))
+                with patch.dict(os.environ, {"DISPLAY": ""}):
+                    self.assertFalse(wants_dialog(True, True))
+                with patch("run_game.sys.platform", "win32"):
+                    self.assertFalse(wants_dialog(True, True))
+            with patch("run_game.sys.stderr", terminal):
+                self.assertFalse(wants_dialog(False, True))
+                self.assertTrue(wants_dialog(True, True))  # launcher.sh asked
+
+    def test_linux_tries_a_launcher_that_knows_the_flag_then_zenity_and_kdialog(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)), \
+                patch("run_game.sys.platform", "linux"):
+            launcher = Path(folder) / "tools/artifacts/launcher-linux-x86_64"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_bytes(b"an older launcher")
+            self.assertEqual([command[0] for command in dialog_commands("title", "text")], ["zenity", "kdialog"])
+            launcher.write_bytes(b"\0launcher: --error-dialog failed\0")
+            self.assertEqual(dialog_commands("title", "text")[0], [str(launcher), "--error-dialog", "title", "text"])
+            # A tool that is missing or cannot show it passes to the next one.
+            with patch("run_game.subprocess.run",
+                       side_effect=[OSError, MagicMock(returncode=255), MagicMock(returncode=0)]) as tried:
+                show_error("doa1u", "text")
+            self.assertEqual(tried.call_count, 3)
+            self.assertIn("Dead or Alive 1 Ultimate", tried.call_args.args[0])
+            # Zenity exiting 1 from GTK startup failure falls back to kdialog...
+            with patch("run_game.subprocess.run", side_effect=[
+                MagicMock(returncode=1, stderr=""),  # launcher --error-dialog failure
+                MagicMock(returncode=1, stderr="(zenity:1): Gtk-WARNING **: cannot open display: :99\n"),
+                MagicMock(returncode=0, stderr=""),
+            ]) as tried:
+                show_error("doa2u", "text")
+            self.assertEqual([call.args[0][0] for call in tried.call_args_list],
+                             [str(launcher), "zenity", "kdialog"])
+            # ...while Zenity exiting 1 after the user closes the dialog does not open a second dialog.
+            with patch("run_game.subprocess.run", side_effect=[
+                OSError,
+                MagicMock(returncode=1, stderr=""),
+            ]) as tried:
+                show_error("doa2u", "text")
+            self.assertEqual([call.args[0][0] for call in tried.call_args_list], [str(launcher), "zenity"])
+            self.assertEqual(tried.call_args.kwargs.get("errors"), "replace")
+
+    def test_a_failed_game_shows_once_and_a_quit_or_soft_reset_does_not(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private/program").mkdir(parents=True)
+            selected = root / "private/import/game.input"
+            selected.parent.mkdir()
+            selected.write_bytes(b"synthetic input")
+            receipt = dict(recipe=dict(xbe_sha256="hash"), manifest_sha256="hash", ebp_count=0, runner_sha256="hash")
+            (root / "private/program/receipt.json").write_text(json.dumps(receipt))
+            with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
+                    patch("run_game.program_manifest", return_value=("hash", 0)), \
+                    patch("run_game.sha256", return_value="hash"), patch("run_game.show_error") as shown, \
+                    patch("run_game.subprocess.Popen") as execute, patch.dict(os.environ):
+                execute.side_effect = [runner(4), runner(0), runner(-15), runner(3), runner(3, ["last words\n"])]
+                self.assertEqual(run(None, gui_errors=True), 0)
+                self.assertEqual(run(None, gui_errors=True), -15)
+                self.assertEqual(run(None), 3)
+                shown.assert_not_called()
+                self.assertEqual(run(None, gui_errors=True), 3)
+                shown.assert_called_once()
+                game, message = shown.call_args.args
+                self.assertEqual(game, "doa2u")
+                self.assertIn("exit code 3.", message)
+                self.assertIn("last words", message)
 
 
 class DiscTests(unittest.TestCase):
@@ -44,12 +143,23 @@ if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') {
     $initial = $type.GetMethod('Settings').Invoke($form, $null)
     if ($initial['screen'] -ne '16:9' -or $initial['widescreen'] -ne $true) { throw 'Missing first-launch aspect ratio' }
 }
-# Both exit and Play should keep a newer aspect ratio unless the row was changed.
-[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"screen":"4:3","widescreen":false}')
+# Both exit and Play should keep a newer aspect ratio and untouched chat/CPU costume settings unless changed.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"screen":"4:3","widescreen":false,"voiceChat":"off","textChat":"off","randomCpuCostumes":true,"cpuDoa1Costumes":false}')
 $build = $type.GetMethod('BuildSettings', [Reflection.BindingFlags]'NonPublic, Instance')
 foreach ($play in $false, $true) {
     $kept = $build.Invoke($form, @($play))
     if ($kept['screen'] -ne '4:3' -or $kept['widescreen'] -ne $false) { throw 'Overwrote the in-game aspect ratio' }
+    if ($kept['voiceChat'] -ne 'off' -or $kept['textChat'] -ne 'off') { throw 'Overwrote the in-game chat settings' }
+    if ($kept['randomCpuCostumes'] -ne $true -or $kept['cpuDoa1Costumes'] -ne $false) { throw 'Overwrote the in-game CPU costumes setting' }
+}
+# Open on Random, switch to No DOA1 on disk, and verify both exit and Play preserve No DOA1 while untouched.
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"randomCpuCostumes":true,"cpuDoa1Costumes":true}')
+$randomForm = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+if ($type.GetField('cpuCostumes', [Reflection.BindingFlags]'NonPublic, Instance').GetValue($randomForm).Index -ne 1) { throw 'Random form did not load Random' }
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"randomCpuCostumes":true,"cpuDoa1Costumes":false}')
+foreach ($play in $false, $true) {
+    $kept = $build.Invoke($randomForm, @($play))
+    if ($kept['randomCpuCostumes'] -ne $true -or $kept['cpuDoa1Costumes'] -ne $false) { throw 'Random form overwrote in-game No DOA1' }
 }
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{')
 try {
@@ -59,8 +169,8 @@ try {
     if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
 }
 # A second game changed its own setting while the launcher was open.
-[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + '}')
-foreach ($name in 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect') {
+[IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + ',"versusCpuLevel":' + $(if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { '8' } else { '"options"' }) + '}')
+foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'earnAdded', 'cpuCostumes', 'addedCostumes', 'christie', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect', 'voiceChat', 'textChat') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -73,11 +183,11 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
+            for last, expected in ((True, dict(game="doa1u", resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
                                                 d3d12=True, free_camera=True, random_cpu_costumes=True,
                                                 ui_upscale=True, menu_categories=False)),
-                                   (False, dict(resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
+                                   (False, dict(game="doa2u", resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False,
                                                 ui_upscale=False, menu_categories=True))):
@@ -93,9 +203,14 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
                     saved = saved_settings()
                 choices = json.loads((root / "private/launcher.json").read_text())
                 self.assertEqual(choices["sparringDummy2P"], last)
+                self.assertEqual((choices["voiceChat"], choices["textChat"]), ("off", "off") if last else ("muted", "left"))
+                self.assertEqual(choices["versusCpuLevel"], 8 if last else "options")
                 self.assertEqual(choices["dedicationCard"], not last)
                 self.assertEqual(choices["classicStageSelect"], last)
                 self.assertEqual((choices["swimsuits"], choices["swimsuit_start_favorite"]), (last, last))
+                self.assertEqual((choices["addedCostumes"], choices["christie"]), (last, last))
+                self.assertIs(choices["earnAddedCostumes"], last)
+                self.assertEqual(choices["cpuDoa1Costumes"], not last)
                 if last:
                     self.assertEqual(saved.pop("widescreen"), "32:9")  # the last Screen choice
                 self.assertEqual(saved, expected)
@@ -211,8 +326,9 @@ $afterRailWrap = "$($type.GetField('inPage', $flags).GetValue($form))/$($type.Ge
 
     @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
     def test_launcher_game_page_has_no_build_row_and_disc_starts_build(self):
-        # The Game page only offers Start Game and Disc 2 ISO; choosing or dropping a disc
-        # starts optional-disc planning and blocks duplicate builds until cancelled or finished.
+        # The Game page offers Start Game, Disc 2 ISO, and the unified Import Disc row
+        # (with no separate disc import rows on Audio, Gameplay, or Jukebox); choosing or
+        # dropping Disc 2 starts optional-disc planning and blocks duplicate builds.
         script = r'''
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -267,13 +383,13 @@ $source = $type.GetField('gameSource', $instance).GetValue($form)
                                     env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             rows, deferred, after_use, after_second, after_cancel, build_lines, row, source = result.stdout.strip().splitlines()
-            self.assertEqual(rows, "Start Game=play;Disc 2 ISO=game")
+            self.assertEqual(rows, "Start Game=play;Title=;Disc 2 ISO=game;Import Disc=import")
             self.assertEqual(deferred, f"{iso}|False")
             self.assertEqual(after_use, "True/True/1/Checking for optional game images...")
             self.assertEqual(after_second, f"{iso}|1|Wait for the current task to finish")
             self.assertEqual(after_cancel, "False/False/2/Build cancelled")
             self.assertEqual(build_lines, "0")
-            self.assertEqual(row, "1")
+            self.assertEqual(row, "2")
             self.assertEqual(source, str(iso))
             saved = json.loads((root / "private/launcher.json").read_text())
             self.assertEqual(saved["game_source"], str(iso))
@@ -373,6 +489,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             save = disc / ".recomp-storage/profile"
             save.parent.mkdir(parents=True)
             save.write_text("user save")
+            # Another dump of the same disc can spell the name in another case.
+            (disc / "GAME.input").write_bytes(b"synthetic input")
             with patch("run_game.ROOT", root), patch("run_game.selected_xbe", return_value=selected), \
                     patch("run_game.program_manifest", return_value=("hash", 0)), \
                     patch("run_game.sha256", return_value="hash"), \
@@ -393,8 +511,13 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertIsNone(execute.return_value.wait.call_args.kwargs["timeout"])
                 self.assertEqual(execute.call_args.args[0], [
                     str(runner_path(root)),
-                    "--xbe", str(disc / selected.name), "--disc-root", str(disc)])
+                    "--xbe", str(disc / "GAME.input"), "--disc-root", str(disc)])
+                if not (disc / selected.name).exists():  # On a case-sensitive disk the exact name wins.
+                    for name in ("Game.input", "gAME.input", "game.INPUT", "gaMe.input", selected.name):
+                        (disc / name).write_bytes(b"synthetic input")
                 self.assertEqual(run(None, skip_intro=True), 0)
+                self.assertEqual(Path(execute.call_args.args[0][2]).name,
+                                 selected.name if len(os.listdir(disc)) > 2 else "GAME.input")
                 self.assertEqual(execute.call_args.args[0][-1], "--skip-intro")
                 self.assertEqual(run(None, unlock_all=False), 0)
                 self.assertEqual(execute.call_args.args[0][-1], "--no-unlock-all")
@@ -531,6 +654,15 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                                   "--input-buttons-pulse-at", "4000", "1"])
                 self.assertEqual(command[-6:], ["--input-analog-pulse-at", "4500", "3",
                                                "--input-analog-pulse-at", "4600", "1"])
+
+                self.assertEqual(run(1, isolated=True, analog_repeats=[(100, 40, 9000, 3)], probe=3,
+                                     stop_milestone="round_end:2", input_from_menu=True), 0)
+                command = execute.call_args.args[0]
+                self.assertEqual(command[command.index("--disc-root") + 1],
+                                 str(root / "private/probe-disc-3"))
+                self.assertEqual(command[-5:], ["--input-analog-pulse-every", "100", "40", "9000", "3"])
+                self.assertEqual(command[command.index("--stop-on-milestone") + 1], "round_end:2")
+                self.assertIn("--input-from-menu", command)
             self.assertEqual(save.read_text(), "user save")
             self.assertFalse((root / "private/probe-disc/.recomp-storage").exists())
 
@@ -676,16 +808,30 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     self.assertEqual(swimsuit_env(), {})
                     unpack.assert_not_called()
                 with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
-                        patch("run_game.suit_pack", return_value=Path("pack")):
-                    expected = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
+                        patch("run_game.suit_pack", side_effect=lambda name="pack": Path(name)):
+                    expected = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack",
+                                "RECOMP_DOAXBV_ACCESSORIES": "doaxbv-accessories.pack"}
                     self.assertEqual(swimsuit_env(), expected)
                     (root / "private/launcher.json").write_text(json.dumps({"swimsuit_start_favorite": True}))
                     self.assertEqual(swimsuit_env(), {**expected, "RECOMP_COSTUME_START_FAVORITE": "1"})
+                    (root / "private/launcher.json").unlink()
+                    doax2 = root / "private/doax2-suits.pack"
+                    doax2.touch()
+                    self.assertEqual(swimsuit_env(), {**expected, "RECOMP_DOAX2_PACK": str(doax2)})
+                    accessories = root / "private/doax2-accessories.pack"
+                    accessories.touch()
+                    self.assertEqual(swimsuit_env()["RECOMP_DOAX2_ACCESSORIES"], str(accessories))
+                with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=None):
+                    self.assertEqual(swimsuit_env(), {"RECOMP_DOAX2_PACK": str(doax2),
+                                                      "RECOMP_DOAX2_ACCESSORIES": str(accessories)})
+                    doax2.unlink()
+                    self.assertEqual(swimsuit_env(), {})  # the menu that wears them needs swimsuits
+                    accessories.unlink()
                 os.environ["RECOMP_COSTUME_PACK"] = "custom.pack"
                 with patch("run_game.ROOT", root), patch("run_game.doaxbv_disc", return_value=Path("xbv.iso")), \
-                        patch("run_game.suit_pack") as unpack:
-                    self.assertEqual(swimsuit_env()["RECOMP_COSTUME_PACK"], "custom.pack")
-                    unpack.assert_not_called()
+                        patch("run_game.suit_pack", return_value=None) as unpack:
+                    self.assertEqual(swimsuit_env(), {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "custom.pack"})
+                    unpack.assert_called_once_with("doaxbv-accessories.pack")
 
     def test_swimsuits_are_on_unless_the_launcher_turned_them_off(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -699,7 +845,8 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertTrue(swimsuits_enabled())
 
     def test_settings_env_applies_swimsuits_by_override_then_saved_choice(self):
-        suits = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack"}
+        suits = {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "pack", "RECOMP_DOAX2_PACK": "doax2",
+                 "RECOMP_DOAX2_ACCESSORIES": "accessories"}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "private").mkdir()
@@ -725,12 +872,34 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertEqual(settings_env({"X": "1"}, {}, True, True), {"X": "1", **suits})
                 self.assertEqual(
                     settings_env({"RECOMP_COSTUME_PACK": "custom.pack"}, {}, True, True),
-                    {"RECOMP_DOAXBV_DISC": "xbv.iso", "RECOMP_COSTUME_PACK": "custom.pack"},
+                    {**suits, "RECOMP_COSTUME_PACK": "custom.pack"},
                 )
                 self.assertEqual(
                     settings_env({"RECOMP_DOAXBV_DISC": "custom.iso"}, {}, True, True),
-                    {"RECOMP_DOAXBV_DISC": "custom.iso", "RECOMP_COSTUME_PACK": "pack"},
+                    {**suits, "RECOMP_DOAXBV_DISC": "custom.iso"},
                 )
+
+    def test_settings_env_turns_added_costumes_and_christie_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            with patch("run_game.ROOT", root), patch("run_game.swimsuit_env", return_value={}):
+                self.assertEqual(settings_env({}, {}, True), {})
+                for key, name in (("addedCostumes", "RECOMP_ADDED_COSTUMES"), ("christie", "RECOMP_CHRISTIE")):
+                    (root / "private/launcher.json").write_text(json.dumps({key: False}))
+                    self.assertEqual(settings_env({}, {}, True), {name: "0"})
+                    self.assertEqual(settings_env({}, {}, False), {})  # bounded probes stay fixed
+
+    def test_settings_env_earns_added_costumes_only_when_on(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            with patch("run_game.ROOT", root), patch("run_game.swimsuit_env", return_value={}):
+                for value, expected in ((True, {"RECOMP_EARN_ADDED_COSTUMES": "1"}), (False, {}), ("yes", {})):
+                    (root / "private/launcher.json").write_text(json.dumps({"earnAddedCostumes": value}))
+                    self.assertEqual(settings_env({}, {}, True), expected)
+                    self.assertEqual(settings_env({"RECOMP_EARN_ADDED_COSTUMES": "1"}, {}, True), expected)
+                    self.assertEqual(settings_env({}, {}, False), {})  # bounded probes stay fixed
 
     def test_run_forwards_swimsuits_to_every_runner_start(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -809,6 +978,19 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                       [(1, 3)] * 1025):
             with self.assertRaisesRegex(ValueError, "Analog polls"):
                 run(1, analog_polls=polls)
+
+    def test_rejects_invalid_analog_repeats_probes_and_doa1u_milestones_before_reading_inputs(self):
+        for repeat in ((0, 1, 5, 0), (1, 0, 5, 0), (6, 1, 5, 0), (1, 1, 2**64, 0), (1, 1, 5, 8), (1, 1, 5, -1)):
+            with self.assertRaisesRegex(ValueError, "Analog repeats"):
+                run(1, analog_repeats=[repeat])
+        with self.assertRaisesRegex(ValueError, "Analog repeats"):
+            run(1, analog_repeats=[(1, 1, 5, 0)] * 9)
+        for probe in (0, 9):
+            with self.assertRaisesRegex(ValueError, "Probe"):
+                run(1, isolated=True, probe=probe)
+        for extra in (dict(stop_milestone="menu"), dict(input_from_menu=True)):
+            with self.assertRaisesRegex(ValueError, "Dead or Alive 2 Ultimate"):
+                run(1, game="doa1u", **extra)
 
     def test_links_files_and_keeps_source_saves_out(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1115,6 +1297,65 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 optional_discs._note_doa4_import(root, "costumes", other, 0)
                 self.assertEqual(start()[0], ["import_doa4_costumes"])
 
+    def test_sync_pending_doax2_swimsuits_refreshes_outdated_pack(self):
+        import optional_discs
+        from test_optional_discs import make_doax2_pack, make_xdvdfs
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir(parents=True)
+            (root / "tools" / "import_doax2_swimsuits.py").write_text("# stub\n", encoding="utf-8")
+            pack = root / optional_discs.DOAX2_PACK
+            pack.parent.mkdir(parents=True, exist_ok=True)
+            pack.write_bytes(make_doax2_pack(girls=5))  # older 5-girl pack
+
+            # Without a remembered disc, warn and keep the older pack intact.
+            with patch("run_game.ROOT", root), patch("run_game.subprocess.call") as call, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                sync_pending_doax2_swimsuits()
+            call.assert_not_called()
+            self.assertIn("older import", err.getvalue())
+
+            # With a remembered disc, a terminal failure is not retried on every boot,
+            # while retryable exits stay pending and an explicit retry clears the failure.
+            disc = root / "xtreme2.iso"
+            make_xdvdfs(disc, {name: b"AFS\0" for name in ("chr.afs", "werone.afs", "wertwo.afs")})
+            optional_discs.remember_discs(root, {"doax2": disc})
+
+            with patch("run_game.ROOT", root), patch("game_process.game_running", return_value=False), \
+                    patch("optional_discs.time.sleep"), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                with patch("run_game.subprocess.call", return_value=optional_discs.RUNNING_EXIT) as call:
+                    sync_pending_doax2_swimsuits()
+                    sync_pending_doax2_swimsuits()
+                self.assertEqual(call.call_count, 2)
+
+                with patch("run_game.subprocess.call", return_value=1) as call:
+                    sync_pending_doax2_swimsuits()
+                    sync_pending_doax2_swimsuits()
+                self.assertEqual(call.call_count, 1)
+
+                # A failure from a version that made another pack does not hold this one's import back.
+                failed = root / optional_discs.FAILED_DOAX2_SWIMSUITS
+                for older in (f"{disc.resolve()}\n", f"{disc.resolve()}\npack version 2\n"):
+                    failed.write_text(older, encoding="utf-8")
+                    with patch("run_game.subprocess.call", return_value=1) as call:
+                        sync_pending_doax2_swimsuits()
+                        sync_pending_doax2_swimsuits()
+                    self.assertEqual(call.call_count, 1)
+
+                optional_discs.retry_doax2_swimsuits(root)
+
+                def fake_import(cmd):
+                    self.assertEqual(Path(cmd[1]).name, "import_doax2_swimsuits.py")
+                    pack.write_bytes(make_doax2_pack(girls=7))
+                    (root / optional_discs.DOAX2_ACCESSORY_PACK).write_bytes(make_doax2_pack(girls=7))
+                    return 0
+
+                with patch("run_game.subprocess.call", side_effect=fake_import) as call:
+                    sync_pending_doax2_swimsuits()
+                    sync_pending_doax2_swimsuits()
+                self.assertEqual(call.call_count, 1)
+
     @contextlib.contextmanager
     def play_root(self):
         """A built game whose runner is a double; yields (root, lock attempts, patched Popen)."""
@@ -1142,6 +1383,119 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                     patch("game_process.christie_install_lock", signalled_lock), \
                     patch("run_game.subprocess.Popen", side_effect=lambda *_a, **_k: runner(0)) as popen:
                 yield root, attempts, popen
+
+    def test_play_checks_for_an_update_without_waiting_for_the_answer(self):
+        import update
+        asked, answer = threading.Event(), threading.Event()
+
+        def newer(version, timeout):
+            self.assertEqual(version, "0.9.2")
+            self.assertLessEqual(timeout, 5)
+            asked.set()
+            answer.wait(30)
+            return {"tag_name": "v0.9.3", "assets": [{"name": f"DOA2U-0.9.3{update.SUFFIX}.zip"}]}
+
+        with self.play_root() as (root, _, popen), patch("update.newer", newer), patch.dict(os.environ):
+            os.environ.pop("RECOMP_UPDATE_CHECK", None)
+            (root / "VERSION").write_text("0.9.2\n")
+            receipt = root / "private/program/receipt.json"
+            receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), version="0.9.2")))
+            stale = root / "private/update-notice.txt"
+            stale.write_text("v0.9.1")  # a stale one from an older build
+            before = set(threading.enumerate())
+            try:
+                self.assertEqual(run(None), 0)  # the game starts and ends with the answer still out
+                self.assertTrue(asked.wait(30))
+                env = popen.call_args.kwargs["env"]
+                notice = Path(env["RECOMP_UPDATE_NOTICE"])
+                self.assertEqual(env["RECOMP_VERSION"], "0.9.2")
+                self.assertEqual(notice.parent, root / "private")
+                self.assertNotEqual(notice, stale)
+                self.assertFalse(notice.exists())
+            finally:
+                answer.set()
+                checks = set(threading.enumerate()) - before
+                for thread in checks:
+                    thread.join(30)
+            self.assertTrue(all(thread.daemon for thread in checks))
+            self.assertEqual(notice.read_text(), "v0.9.3")
+            self.assertFalse(notice.with_suffix(".tmp").exists())
+
+    def test_concurrent_update_checks_use_distinct_notice_and_temp_paths(self):
+        import update
+        first_started, release_first = threading.Event(), threading.Event()
+        calls = 0
+        lock = threading.Lock()
+
+        def newer(version, timeout):
+            nonlocal calls
+            with lock:
+                calls += 1
+                mine = calls
+            if mine == 1:
+                first_started.set()
+                release_first.wait(30)
+                tag = "v0.9.3"
+            else:
+                tag = "v0.9.4"
+            return {"tag_name": tag, "assets": [{"name": f"DOA2U-{tag[1:]}{update.SUFFIX}.zip"}]}
+
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)), \
+                patch("update.newer", newer):
+            root = Path(folder)
+            (root / "private").mkdir()
+            (root / "VERSION").write_text("0.9.2\n")
+            env1, env2 = {}, {}
+            t1 = start_update_check(env1)
+            try:
+                self.assertTrue(first_started.wait(30))
+                t2 = start_update_check(env2)
+                t2.join(30)
+                notice1 = Path(env1["RECOMP_UPDATE_NOTICE"])
+                notice2 = Path(env2["RECOMP_UPDATE_NOTICE"])
+                self.assertNotEqual(notice1, notice2)
+                self.assertNotEqual(notice1.with_suffix(".tmp"), notice2.with_suffix(".tmp"))
+                self.assertEqual(notice2.read_text(), "v0.9.4")
+                self.assertFalse(notice1.exists())
+                # Starting another session does not delete an already-published notice.
+                env3 = {}
+                with patch("update.newer", return_value=None):
+                    t3 = start_update_check(env3)
+                    t3.join(30)
+                self.assertEqual(notice2.read_text(), "v0.9.4")
+            finally:
+                release_first.set()
+                t1.join(30)
+            self.assertEqual(notice1.read_text(), "v0.9.3")
+            self.assertEqual(notice2.read_text(), "v0.9.4")
+            self.assertEqual(list((root / "private").glob("update-notice*.tmp")), [])
+
+    def test_update_check_is_silent_offline_and_can_be_turned_off(self):
+        with tempfile.TemporaryDirectory() as folder, patch("run_game.ROOT", Path(folder)):
+            root = Path(folder)
+            (root / "private").mkdir()
+            saved = root / "private/launcher.json"
+            with patch("update.newer", side_effect=OSError("offline")) as newer:
+                self.assertIsNone(start_update_check({}))  # a source checkout has no VERSION
+                (root / "VERSION").write_text("0.9.2")
+                off = {"RECOMP_UPDATE_CHECK": "0"}
+                self.assertIsNone(start_update_check(off))
+                self.assertEqual(off, {"RECOMP_UPDATE_CHECK": "0"})
+                saved.write_text('{"checkUpdates": false}')
+                self.assertIsNone(start_update_check({}))
+                newer.assert_not_called()
+                saved.write_text('{"checkUpdates": true}')
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(errors):
+                    start_update_check({}).join(30)
+                newer.assert_called_once()
+                self.assertEqual(errors.getvalue(), "")
+            for release in (None, {"tag_name": "v1.0", "assets": []}):  # current, or no ZIP for this platform
+                with patch("update.newer", return_value=release):
+                    env = {}
+                    start_update_check(env).join(30)
+                    self.assertFalse(Path(env["RECOMP_UPDATE_NOTICE"]).exists())
+            self.assertEqual(list((root / "private").glob("update-notice*")), [])
 
     def test_run_waits_for_christie_install_lock_before_spawning_runner(self):
         from game_process import christie_install_lock
@@ -1383,6 +1737,189 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 self.assertIn("--input-buttons-pulse-at", command)
                 self.assertIn("--input-analog-pulse-at", command)
                 self.assertNotIn("RECOMP_DEDICATION_CARD", execute.call_args.kwargs["env"])
+
+    def test_saved_settings_reads_game_choice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "private").mkdir()
+            with patch("run_game.ROOT", root):
+                (root / "private/launcher.json").write_text(json.dumps(dict(game="doa1u")), encoding="utf-8")
+                self.assertEqual(saved_settings().get("game"), "doa1u")
+                (root / "private/launcher.json").write_text(json.dumps(dict(game="doa2u")), encoding="utf-8")
+                self.assertEqual(saved_settings().get("game"), "doa2u")
+                (root / "private/launcher.json").write_text(json.dumps(dict(game="invalid")), encoding="utf-8")
+                self.assertNotIn("game", saved_settings())
+
+    def test_doa1u_missing_build_or_xbe_fails_plainly(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            disc = root / "private/play-disc"
+            disc.mkdir(parents=True)
+            (disc / "DOA2.xbe").write_bytes(b"doa2-only")
+            (root / "private/target.json").write_text(json.dumps(dict(
+                xbe_path="private/play-disc/DOA2.xbe",
+                xbe_sha256="doa2-hash",
+            )), encoding="utf-8")
+            with patch("run_game.ROOT", root), patch("build_game.ROOT", root), \
+                    patch("build_game.sha256", return_value="doa2-hash"):
+                with self.assertRaisesRegex(ValueError, "Doa1.xbe"):
+                    run(None, game="doa1u")
+            # When Doa1.xbe exists but DOA1U is not built yet, report DOA1U not built.
+            (disc / "Doa1.xbe").write_bytes(b"doa1-game")
+            with patch("run_game.ROOT", root), patch("build_game.ROOT", root), \
+                    patch("run_game.selected_xbe", return_value=disc / "Doa1.xbe"):
+                with self.assertRaisesRegex(ValueError, "Dead or Alive 1 Ultimate is not built yet"):
+                    run(None, game="doa1u")
+
+    @unittest.skipUnless(os.name == "nt", "The launchers are Windows executables")
+    def test_launcher_doa1u_picker_hides_doa2u_only_and_guards_missing_build_or_xbe(self):
+        script = r'''
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Web.Extensions
+$asm = [Reflection.Assembly]::LoadFile($env:RECOMP_LAUNCHER_TEST_EXE)
+$game = $asm.GetType('Game')
+$game.GetField('Root', [Reflection.BindingFlags]'Public, Static').SetValue($null, $env:RECOMP_LAUNCHER_TEST_ROOT)
+$type = $asm.GetType('LauncherForm')
+$inst = [Reflection.BindingFlags]'NonPublic, Instance'
+
+# Existing launcher.json without "game" defaults to DOA2U and preserves all DOA2U-only choices.
+$saved = @{
+    displayMode = 'windowed'
+    hitVoices = $false
+    hitVoiceVolume = 'loud'
+    skipIntro = $true
+    unlockAll = $false
+    randomCpuCostumes = $true
+    cpuDoa1Costumes = $false
+    dedicationCard = $false
+    freeCamera = $true
+    swimsuits = $false
+    swimsuit_start_favorite = $true
+    textureDump = 'png'
+    keyboardPort = 2
+}
+$ser = New-Object Web.Script.Serialization.JavaScriptSerializer
+[IO.File]::WriteAllText((Join-Path $env:RECOMP_LAUNCHER_TEST_ROOT 'private\launcher.json'), $ser.Serialize($saved))
+
+$form = $type.GetConstructor([type[]]@([string])).Invoke(@($null))
+$gameRow = $type.GetField('gameRow', $inst).GetValue($form)
+if ($gameRow.Index -ne 0) { throw "Expected missing game key to default to DOA2U (0), got $($gameRow.Index)" }
+
+# Switch to DOA1U via ChangeValue on Game -> Title.
+$type.GetField('menu', $inst).SetValue($form, 0)
+$type.GetField('row', $inst).SetValue($form, 1)
+$type.GetField('inPage', $inst).SetValue($form, $true)
+$null = $type.GetMethod('ChangeValue', $inst).Invoke($form, @(1))
+if ($gameRow.Index -ne 1) { throw 'Failed to select DOA1U' }
+
+# Jukebox page (4) is hidden while DOA1U is selected.
+$isPageVisible = $type.GetMethod('IsPageVisible', $inst)
+if ($isPageVisible.Invoke($form, @(4))) { throw 'Jukebox page should be hidden for DOA1U' }
+if (-not $isPageVisible.Invoke($form, @(3))) { throw 'Gameplay page should stay visible for the keyboard rows' }
+
+# Video keeps Display Mode; Audio hides DOA4 voice rows but keeps chat; Gameplay shows only the keyboard rows.
+$rowsProp = $type.GetProperty('Rows', $inst)
+$type.GetField('menu', $inst).SetValue($form, 1)
+$videoLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
+if (-not ($videoLabels -contains 'Display Mode')) { throw 'Display Mode should show for DOA1U' }
+if (-not ($videoLabels -contains 'Resolution') -or -not ($videoLabels -contains 'Aspect Ratio')) { throw 'Missing Video rows for DOA1U' }
+
+$type.GetField('menu', $inst).SetValue($form, 2)
+$audioLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
+if (($audioLabels -join ',') -ne 'Output,Voice Chat,Text Chat') { throw "Unexpected DOA1U Audio rows: $($audioLabels -join ',')" }
+
+$type.GetField('menu', $inst).SetValue($form, 3)
+$gameplayLabels = @($rowsProp.GetValue($form) | ForEach-Object { $_.Label })
+if (($gameplayLabels -join ',') -ne 'Keyboard Player,Key Bindings') { throw "Unexpected DOA1U Gameplay rows: $($gameplayLabels -join ',')" }
+
+# Reset Defaults on Video (1) and Audio (2) while DOA1U is selected must NOT alter hidden DOA2U settings.
+$resetMethod = $type.GetMethod('ResetCurrentPageDefaults', $inst)
+foreach ($p in 1, 2) {
+    $type.GetField('menu', $inst).SetValue($form, $p)
+    $null = $resetMethod.Invoke($form, $null)
+    $null = $resetMethod.Invoke($form, $null)
+}
+
+# Saving while DOA1U is selected keeps every DOA2U-only choice intact.
+$out = $type.GetMethod('Settings').Invoke($form, $null)
+if ($out['game'] -ne 'doa1u') { throw 'Expected game=doa1u' }
+if ($out['displayMode'] -ne 'borderless' -or $out['hitVoices'] -ne $false -or $out['hitVoiceVolume'] -ne 'loud' -or
+    $out['skipIntro'] -ne $true -or $out['unlockAll'] -ne $false -or $out['randomCpuCostumes'] -ne $true -or
+    $out['cpuDoa1Costumes'] -ne $false -or
+    $out['dedicationCard'] -ne $false -or $out['freeCamera'] -ne $true -or $out['swimsuits'] -ne $false -or
+    $out['swimsuit_start_favorite'] -ne $true -or $out['textureDump'] -ne 'png' -or $out['keyboardPort'] -ne 2) {
+    throw 'DOA2U-only setting was overwritten while DOA1U was selected'
+}
+
+# Disc without Doa1.xbe: built must be false even if a stale runner exists, and Play refuses plainly.
+$playDisc = Join-Path $env:RECOMP_LAUNCHER_TEST_ROOT 'private\play-disc'
+New-Item -ItemType Directory -Force -Path $playDisc | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $playDisc 'DOA2.xbe'), [byte[]]@(1,2,3))
+$binDir = Join-Path $env:RECOMP_LAUNCHER_TEST_ROOT 'build\recomp-program-mingw'
+New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $binDir 'recomp_doa1u_runner.exe'), [byte[]]@(1))
+$type.GetMethod('RefreshGameState', $inst).Invoke($form, $null) | Out-Null
+if ($type.GetField('built', $inst).GetValue($form)) { throw 'Expected built=false when Doa1.xbe is missing' }
+if (-not $type.GetField('discMissingDoa1u', $inst).GetValue($form)) { throw 'Expected discMissingDoa1u=true' }
+$type.GetMethod('PlayGame', $inst).Invoke($form, $null) | Out-Null
+if ($form.Tag -eq 'play') { throw 'PlayGame must not launch when Doa1.xbe is missing' }
+$missingXbeNotice = $type.GetField('notice', $inst).GetValue($form)
+if ($missingXbeNotice -notmatch 'Doa1\.xbe') { throw "Unexpected missing-xbe notice: $missingXbeNotice" }
+
+# Disc WITH Doa1.xbe, but DOA1U runner missing: built=false, discMissingDoa1u=false, plain not-built notice.
+[IO.File]::WriteAllBytes((Join-Path $playDisc 'Doa1.xbe'), [byte[]]@(4,5,6))
+Remove-Item (Join-Path $binDir 'recomp_doa1u_runner.exe')
+$type.GetMethod('RefreshGameState', $inst).Invoke($form, $null) | Out-Null
+if ($type.GetField('built', $inst).GetValue($form)) { throw 'Expected built=false when runner is missing' }
+if ($type.GetField('discMissingDoa1u', $inst).GetValue($form)) { throw 'Expected discMissingDoa1u=false when Doa1.xbe exists' }
+$type.GetMethod('PlayGame', $inst).Invoke($form, $null) | Out-Null
+if ($form.Tag -eq 'play') { throw 'PlayGame must not launch when DOA1U runner is missing' }
+$notBuiltNotice = $type.GetField('notice', $inst).GetValue($form)
+if ($notBuiltNotice -notmatch 'not built') { throw "Unexpected not-built notice: $notBuiltNotice" }
+
+# A build that skipped DOA1U says so even when a late error line follows the marker.
+$lines = $type.GetField('buildLines', $inst).GetValue($form)
+foreach ($case in @(@('Built without DOA1 Ultimate', 'late error line'), @('Skipping playable Christie', 'Built without DOA1 Ultimate'))) {
+    $done = Start-Process cmd.exe -ArgumentList '/c exit 0' -WindowStyle Hidden -PassThru -Wait
+    $lines.Clear(); $case | ForEach-Object { $lines.Add($_) }
+    $type.GetField('build', $inst).SetValue($form, $done)
+    $null = $type.GetMethod('FinishBuild', $inst).Invoke($form, $null)
+    $doneNotice = $type.GetField('notice', $inst).GetValue($form)
+    if ($doneNotice -notmatch '^Built without DOA1 Ultimate') { throw "Unexpected build notice: $doneNotice" }
+    if (($case[0] -match 'Christie') -ne ($doneNotice -match 'Christie skipped')) { throw "Unexpected Christie notice: $doneNotice" }
+}
+
+# Switching back to DOA2U restores Jukebox and all DOA2U rows unchanged.
+$type.GetField('menu', $inst).SetValue($form, 0)
+$type.GetField('row', $inst).SetValue($form, 1)
+$null = $type.GetMethod('ChangeValue', $inst).Invoke($form, @(-1))
+if (-not $isPageVisible.Invoke($form, @(4))) { throw 'Jukebox page should return for DOA2U' }
+$type.GetField('menu', $inst).SetValue($form, 1)
+if (-not ((@($rowsProp.GetValue($form) | ForEach-Object { $_.Label })) -contains 'Display Mode')) { throw 'Display Mode should return for DOA2U' }
+if ($type.GetField('displayModeRow', $inst).GetValue($form).Index -ne 1) { throw 'displayModeRow lost the DOA1U reset after a roundtrip' }
+
+# Verify RunnerFor picks both backends for both games.
+$runnerFor = $game.GetMethod('RunnerFor', [Reflection.BindingFlags]'Public, Static')
+$r1 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa2u', $false)))
+$r2 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa2u', $true)))
+$r3 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa1u', $false)))
+$r4 = [IO.Path]::GetFileName($runnerFor.Invoke($null, @('doa1u', $true)))
+"$r1,$r2,$r3,$r4"
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            build_launchers(root)
+            (root / "private").mkdir()
+            env = dict(os.environ, RECOMP_LAUNCHER_TEST_EXE=str(root / "Launcher.exe"),
+                       RECOMP_LAUNCHER_TEST_ROOT=str(root))
+            result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+                                     "-ExecutionPolicy", "Bypass", "-Command", script],
+                                    env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.strip(),
+                "recomp_program_runner.exe,recomp_program_runner_vulkan.exe,recomp_doa1u_runner.exe,recomp_doa1u_runner_vulkan.exe",
+            )
 
 
 if __name__ == "__main__":

@@ -36,8 +36,10 @@ struct D3dInterpReplayHost {
     /* Names the next DRAW submit as record `index` of the packet replayed over
        several passes as `serial`, so a backend can reuse what its first pass
        resolved. packet_geometry is false when the submit's vertices are an
-       interpolated copy. Optional; RECOMP_D3D_REPLAY_CACHE=0 stops the calls. */
-    void (*replay_draw)(void *ctx, uint64_t serial, uint32_t index, bool packet_geometry) = nullptr;
+       interpolated copy, and packet_draw when any of it is. Optional;
+       RECOMP_D3D_REPLAY_CACHE=0 stops the calls. */
+    void (*replay_draw)(void *ctx, uint64_t serial, uint32_t index, bool packet_geometry,
+        bool packet_draw) = nullptr;
 };
 
 /* Owns live interpolation mode state, D3dFrameInterpolator, D3dVrrPacer,

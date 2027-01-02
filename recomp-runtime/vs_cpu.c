@@ -20,10 +20,16 @@
    game mode 5 goes back in, so the fight keeps Versus's rules, rounds and win
    tally. Versus's player flag (0x8783a8) is 1 there, as with two players:
    the hand-off sets 0 for one human, which makes the round's end run Story's
-   ladder. With 1 the game leaves the CPU level (0x87d0d4) alone, so it is set
-   here from the Options difficulty. After a fight CHARACTER enters the
-   character select again (0x138e10) with Sparring's modes, AGAIN repeats the
-   fight (see rematch_picks), and the main menu ends it.
+   ladder. With 1 the game leaves the CPU level (0x87d0d4) alone, and
+   battle_reset_match_state leaves g_battle_opponent_index (0x8783ec) at 0,
+   which cpu_ai_task (0x120e0) reads each frame to pick the 0x1b-byte AI
+   parameter row under g_battle_difficulty (1 in Versus, matching Sparring and
+   COM Battle). Setting both 0x87d0d4 and 0x8783ec to the chosen level (0-7),
+   as battle_set_cpu_level_setting (0xc6010) and Sparring's COM Lv. 1-8
+   (0x28ad20) do, drives the full AI engine from PC SETTINGS' Versus CPU choice
+   (Options or Level 1-8). After a fight CHARACTER enters the character select
+   again (0x138e10) with Sparring's modes, AGAIN repeats the fight (see
+   rematch_picks), and the main menu ends it.
 
    Tag (issue #509) confirms as Watch instead (frontend mode 8, game mode 12):
    Sparring's tag select picks three fighters, Watch's lets one pad pick all
@@ -42,8 +48,11 @@ enum {
     TAG_CHOICE = 0x00df57bfu,     /* the Normal/Tag screen's cursor, 1 for Tag */
     TAG_MATCH = 0x0087d49du,      /* 1 for a tag match, from the confirm on */
     GAME_MODE = 0x00878392u,
+    BATTLE_MODE = 0x0087cfa0u,    /* g_battle_game_mode */
+    GAME_MODE_STATE = 0x008a56d0u, /* 5 while in a match */
     HANDOFF_PENDING = 0x00877ea8u, /* 1 on the frame the match starts */
     PLAYERS = 0x008783a8u,
+    OPPONENT_INDEX = 0x008783ecu, /* g_battle_opponent_index: AI parameter row 0-7 in Versus */
     HUMAN_SIDES = 0x0087cfb0u,    /* bit 0/1: side 0/1 has a human pad */
     SIDE_IN_USE = 0x008a56d4u,    /* u8 per side, 1 when a pad joined it */
     SIDE_HUMAN = 0x0087ae30u,     /* u8 human flag, a side block every 0x94 bytes */
@@ -54,6 +63,7 @@ enum {
     STORY_BOUTS = 11u,
     DIFFICULTIES = 4u,
     LEVEL_BOUT = 4u,              /* Story's fifth fight: 1, 5, 6 and 7 by difficulty */
+    MAX_CPU_LEVEL = 7u,
 
     FRONTEND_VERSUS = 5u,
     FRONTEND_SPARRING = 6u,
@@ -61,6 +71,7 @@ enum {
     GAME_VERSUS = 5u,
     GAME_SPARRING = 9u,
     GAME_WATCH_TAG = 12u,
+    MODE_STATE_FIGHT = 5u,
     CHARACTER_SELECT = 3u,        /* the scene NORMAL_TAG returns on a confirm */
     SLOT_OPEN = 2u,
 };
@@ -73,29 +84,82 @@ extern void sub_00127CE0(void);   /* controllers connected */
 extern void sub_000A3EE0(void);
 extern void sub_00121580(void);
 
-static bool active;
+static bool active, online_session;
+static unsigned configured_level = RECOMP_VS_CPU_LEVEL_OPTIONS;
 
 static uint8_t *byte_at(uint32_t address) { return recomp_memory(address, 1u); }
 
 /* The modes the selects run as, once the Normal/Tag screen has confirmed. */
 static uint32_t select_mode(void) { return *byte_at(TAG_MATCH) != 0u ? FRONTEND_WATCH : FRONTEND_SPARRING; }
 static uint8_t select_game(void) { return *byte_at(TAG_MATCH) != 0u ? GAME_WATCH_TAG : GAME_SPARRING; }
-bool recomp_vs_cpu_active(void) { return active; }
+bool recomp_vs_cpu_active(void) { return active && !online_session; }
+
+static bool resolve_cpu_level(uint8_t *out)
+{
+    if (configured_level >= 1u && configured_level < RECOMP_VS_CPU_LEVEL_CHOICES) {
+        *out = (uint8_t)(configured_level - 1u);
+        return true;
+    }
+    const uint32_t profile = *recomp_memory_u32(PROFILE);
+    const uint8_t difficulty = profile != 0u ? *byte_at(profile) : 0xffu;
+    if (difficulty >= DIFFICULTIES) {
+        fprintf(stderr, "recomp vs cpu: no difficulty (profile 0x%08x, %u); the CPU level stays %u\n",
+            profile, difficulty, *byte_at(CPU_LEVEL));
+        return false;
+    }
+    const uint8_t raw = *byte_at(STORY_LEVELS + difficulty * STORY_BOUTS + LEVEL_BOUT);
+    *out = raw > MAX_CPU_LEVEL ? MAX_CPU_LEVEL : raw;
+    return true;
+}
+
+static void apply_cpu_level(void)
+{
+    uint8_t level = 0u;
+    if (!resolve_cpu_level(&level)) return;
+    *byte_at(CPU_LEVEL) = level;
+    *byte_at(OPPONENT_INDEX) = level;
+}
+
+void recomp_vs_cpu_set_level(unsigned choice)
+{
+    configured_level = choice < RECOMP_VS_CPU_LEVEL_CHOICES ? choice : RECOMP_VS_CPU_LEVEL_OPTIONS;
+    /* Quick Settings inside a paused offline Versus vs CPU match takes effect on the next AI frame. */
+    if (recomp_fast_ram != NULL && active && !online_session &&
+        *byte_at(GAME_MODE_STATE) == MODE_STATE_FIGHT &&
+        *byte_at(GAME_MODE) == GAME_VERSUS &&
+        *byte_at(BATTLE_MODE) == GAME_VERSUS &&
+        *byte_at(PLAYERS) == 1u) {
+        apply_cpu_level();
+    }
+}
+
+void recomp_vs_cpu_set_online(bool online)
+{
+    online_session = online;
+    if (online) active = false;
+}
 
 static void menu_slots(void)
 {
     sub_00134570();
-    *recomp_memory_u32(VERSUS_SLOT) = SLOT_OPEN;
-    active = false;
+    if (!online_session) *recomp_memory_u32(VERSUS_SLOT) = SLOT_OPEN;
+    if (active) {
+        *byte_at(OPPONENT_INDEX) = 0u;
+        active = false;
+    }
 }
 
 static void normal_tag(void)
 {
     uint32_t *mode = recomp_memory_u32(SELECTED_MODE);
     /* Back from the character select: the screen is Versus's again. */
-    if (active && *mode == select_mode()) *mode = FRONTEND_VERSUS;
-    active = false;
-    const bool alone = *mode == FRONTEND_VERSUS && kernel_call_lifted(sub_00127CE0, NULL, 0u) < 2u;
+    if (active) {
+        if (*mode == select_mode()) *mode = FRONTEND_VERSUS;
+        *byte_at(OPPONENT_INDEX) = 0u;
+        active = false;
+    }
+    const bool alone = !online_session && *mode == FRONTEND_VERSUS &&
+        kernel_call_lifted(sub_00127CE0, NULL, 0u) < 2u;
     if (alone) *mode = *byte_at(TAG_CHOICE) != 0u ? FRONTEND_WATCH : FRONTEND_SPARRING;
     sub_001389F0();
     if (!alone) return;
@@ -106,7 +170,7 @@ static void normal_tag(void)
 
 static void match_select(void)
 {
-    if (active && *byte_at(GAME_MODE) == GAME_VERSUS) {
+    if (active && !online_session && *byte_at(GAME_MODE) == GAME_VERSUS) {
         *byte_at(GAME_MODE) = select_game();
         *recomp_memory_u32(SELECTED_MODE) = select_mode();
     }
@@ -116,7 +180,7 @@ static void match_select(void)
 static void banner(void)
 {
     uint32_t *mode = recomp_memory_u32(SELECTED_MODE);
-    const bool shown = active && *mode == select_mode();
+    const bool shown = active && !online_session && *mode == select_mode();
     if (shown) *mode = FRONTEND_VERSUS;
     sub_000A3EE0();
     if (shown) *mode = select_mode();
@@ -124,7 +188,8 @@ static void banner(void)
 
 static void handoff(void)
 {
-    const bool fight = active && *byte_at(HANDOFF_PENDING) == 1u && *byte_at(GAME_MODE) == select_game();
+    const bool fight = active && !online_session && *byte_at(HANDOFF_PENDING) == 1u &&
+        *byte_at(GAME_MODE) == select_game();
     if (fight) {
         *byte_at(GAME_MODE) = GAME_VERSUS;
         *recomp_memory_u32(SELECTED_MODE) = FRONTEND_VERSUS;
@@ -135,14 +200,7 @@ static void handoff(void)
     sub_000D87C0();
     if (!fight) return;
     *byte_at(PLAYERS) = 1u;
-    const uint32_t profile = *recomp_memory_u32(PROFILE);
-    const uint8_t difficulty = profile != 0u ? *byte_at(profile) : 0xffu;
-    if (difficulty >= DIFFICULTIES) {
-        fprintf(stderr, "recomp vs cpu: no difficulty (profile 0x%08x, %u); the CPU level stays %u\n",
-            profile, difficulty, *byte_at(CPU_LEVEL));
-        return;
-    }
-    *byte_at(CPU_LEVEL) = *byte_at(STORY_LEVELS + difficulty * STORY_BOUTS + LEVEL_BOUT);
+    apply_cpu_level();
 }
 
 /* AGAIN after a fight: game_mode_match_update resets PLAYERS (0x8783a8) to 0
@@ -154,7 +212,7 @@ static void handoff(void)
    battle_start_fight stays on Versus's path without calling 0xc6690. */
 static void rematch_picks(void)
 {
-    const bool rematch = active && *byte_at(GAME_MODE) == GAME_VERSUS;
+    const bool rematch = active && !online_session && *byte_at(GAME_MODE) == GAME_VERSUS;
     uint8_t *sides = byte_at(HUMAN_SIDES);
     const uint8_t saved = *sides;
     if (rematch) {
@@ -162,7 +220,10 @@ static void rematch_picks(void)
         *sides = 3u;
     }
     sub_00121580();
-    if (rematch) *sides = saved;
+    if (rematch) {
+        *sides = saved;
+        apply_cpu_level();
+    }
 }
 
 RecompFunction recomp_vs_cpu_lookup_manual(uint32_t guest_address)

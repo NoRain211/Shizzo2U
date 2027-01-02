@@ -31,15 +31,21 @@ enum {
     SIDE_SETUP = 0x0087ae30u,        /* +1 character, +2 costume; sides 0x94 apart */
     TAG_CHARACTERS = 0x0087ae0cu,    /* two per side, seven apart */
     TAG_COSTUMES = 0x0087d24cu,
+    STORY_PLAYER_CHAR = 0x008a3829u, /* story player character; SIDE_SETUP holds cutscene actors */
+    STORY_PLAYER_COS = 0x008a382au,  /* story player costume */
     OPPONENT_LIST = 0x008a3a08u,     /* seven opponents */
     TEAM_LIST = 0x008a3a24u,         /* opponent pairs */
     STORY_COSTUMES = 0x008a393cu,    /* seven opponent costumes, by story bout */
+    CHAR_TINA = 0x01u,
+    CHAR_BASS = 0x09u,
+    CHAR_TENGU = 0x11u,
+    MAX_COSTUME_ENTRIES = RECOMP_EXTRA_COSTUME_FIRST + RECOMP_EXTRA_COSTUME_SLOTS,
 };
 
 extern void sub_000C6B00(void);
 extern void sub_000C3EE0(void);
 
-static bool chosen, online_session;
+static bool chosen, online_session, doa1_allowed = true;
 static uint32_t seed;
 
 void recomp_cpu_costume_install(bool online)
@@ -62,16 +68,16 @@ static uint32_t hash_bytes(uint32_t hash, const uint8_t *bytes, uint32_t size)
     return hash;
 }
 
-/* The same run, character and index give the same group, so every lookup in a
+/* The same run, character and index give the same pick, so every lookup in a
    run agrees. */
-static uint8_t run_group(uint8_t character, uint8_t index, uint8_t groups)
+static unsigned run_pick(uint8_t character, uint8_t index, unsigned choices)
 {
     uint32_t hash = 2166136261u ^ seed;
     hash = hash_bytes(hash, recomp_memory(OPPONENT_LIST, 7u), 7u);
     hash = hash_bytes(hash, recomp_memory(TEAM_LIST, 16u), 16u);
     const uint8_t key[2] = {character, index};
     hash = hash_bytes(hash, key, 2u);
-    return groups == 0u ? 0u : (uint8_t)(hash % groups);
+    return choices == 0u ? 0u : (unsigned)(hash % choices);
 }
 
 static uint8_t call_byte(uint32_t function, uint32_t a, uint32_t b, uint32_t c, uint32_t d, unsigned count)
@@ -86,6 +92,14 @@ static uint8_t call_byte(uint32_t function, uint32_t a, uint32_t b, uint32_t c, 
 
 static bool wears_player_costume(uint8_t character, uint8_t costume)
 {
+    /* Story cutscenes overwrite SIDE_SETUP[0/1] with script actors (0x68790,
+       0x672c0), which would make an opponent in slot 0 collide with itself
+       when the upcoming bout preloads mid-cutscene (0xcd850 -> 0xc92c0). */
+    if (*recomp_memory(BATTLE_MODE, 1u) == 3u && *recomp_memory(TAG_MATCH, 1u) == 0u) {
+        return call_byte(SAME_COSTUME, character, costume,
+            *recomp_memory(STORY_PLAYER_CHAR, 1u),
+            *recomp_memory(STORY_PLAYER_COS, 1u), 4u) != 0u;
+    }
     const uint32_t side = *recomp_memory(SIDE_SETUP, 1u) != 1u;
     if (*recomp_memory(TAG_MATCH, 1u) == 0u) {
         return call_byte(SAME_COSTUME, character, costume, *recomp_memory(SIDE_SETUP + side * 0x94u + 1u, 1u),
@@ -103,33 +117,74 @@ void recomp_cpu_costume_set_enabled(bool on)
     chosen = on;
 }
 
+void recomp_cpu_costume_set_doa1(bool allowed) { doa1_allowed = allowed; }
+
 bool recomp_cpu_costume_enabled(void)
 {
     return enabled();
 }
 
-/* Check whether the game's pick is a plain costume (stock group 0 or 1, col 0).
-   extra_costumes.c folds stock groups into menu rows, so consult its original
-   stock table when active instead of assuming COSTUME_ID(c, 1) is stock group 1. */
-static bool is_plain_costume(uint8_t character, uint8_t picked)
+static bool stock_costume_id(uint8_t character, uint8_t group, uint8_t *id_out)
 {
-    for (uint8_t group = 0u; group < 2u; ++group) {
-        uint8_t id = 0u;
-        const int stock = recomp_extra_costume_stock_id(character, group, 0u, &id);
-        if (stock < 0) id = call_byte(COSTUME_ID, character, group, 0u, 0u, 4u);
-        else if (stock == 0) continue;
-        if (picked == id) return true;
-    }
-    return false;
+    uint8_t id = 0u;
+    const int stock = recomp_extra_costume_stock_id(character, group, 0u, &id);
+    if (stock < 0) id = call_byte(COSTUME_ID, character, group, 0u, 0u, 4u);
+    else if (stock == 0) return false;
+    *id_out = id;
+    return true;
 }
 
-/* The run's pick for a plain costume: false keeps the game's. */
-static bool random_pick(uint8_t character, uint8_t index, uint8_t picked, uint8_t *costume)
+/* Check whether the game's pick is a plain costume (stock group 0 or 1, col 0).
+   extra_costumes.c folds stock groups into menu rows, so consult its original
+   stock table when active instead of assuming COSTUME_ID(c, 1) is stock group 1.
+   In Story mode, battle_select_opponent_mode3 (0xc6d40) explicitly assigns
+   stock group 1 to Tengu (1-in-4 when Bayman is unlocked, pairing with
+   hardcoded LIT(1) pre-scenes 0x6a/0x6c) and to Tina in Bass's Story (pairing
+   with hardcoded LIT(1) ending scene 0x26); preserve those scripted picks so
+   cutscenes and bouts stay synchronized. */
+static bool is_plain_costume(uint8_t mode, uint8_t character, uint8_t picked)
 {
-    if (!is_plain_costume(character, picked)) return false;
+    uint8_t id = 0u;
+    if (stock_costume_id(character, 0u, &id) && picked == id) return true;
+    if (mode == 3u) {
+        const uint8_t story_player = *recomp_memory(STORY_PLAYER_CHAR, 1u);
+        if ((character == CHAR_TENGU && story_player != CHAR_TENGU) ||
+            (story_player == CHAR_BASS && character == CHAR_TINA))
+            return false;
+    }
+    return stock_costume_id(character, 1u, &id) && picked == id;
+}
+
+/* The run's pick for a plain costume: false keeps the game's. Enumerate
+   unlocked color variants via extra_costumes so folded stock recolors,
+   stock-attached add-ons and multi-color extra rows are all reachable with one
+   chance per outfit color (base hairstyle), matching pre-merge behavior when no
+   added costumes are installed. */
+static bool random_pick(uint8_t mode, uint8_t character, uint8_t index, uint8_t picked, uint8_t *costume)
+{
+    if (!is_plain_costume(mode, character, picked)) return false;
     const uint8_t groups = call_byte(UNLOCKED_GROUPS, character, 0u, 0u, 0u, 2u);
-    const uint8_t first = run_group(character, index, groups);
-    for (uint8_t step = 0u; step < groups; ++step) {
+    RecompCostumeEntry entries[MAX_COSTUME_ENTRIES];
+    unsigned count = recomp_extra_costumes_list_entries(character, 0u, entries, MAX_COSTUME_ENTRIES);
+    if (count > 0u) {
+        if (count > MAX_COSTUME_ENTRIES) count = MAX_COSTUME_ENTRIES;
+        if (!doa1_allowed) {
+            unsigned kept = 0u;
+            for (unsigned i = 0u; i < count; ++i) {
+                if (entries[i].source != RECOMP_COSTUME_SOURCE_DOA1U && entries[i].source != RECOMP_COSTUME_SOURCE_DOA1)
+                    entries[kept++] = entries[i];
+            }
+            count = kept;
+        }
+        const unsigned first = run_pick(character, index, count);
+        for (unsigned step = 0u; step < count; ++step) {
+            *costume = entries[(first + step) % count].raw_id;
+            if (!wears_player_costume(character, *costume)) return true;
+        }
+        return false;
+    }
+    const unsigned first = run_pick(character, index, groups);
+    for (unsigned step = 0u; step < groups; ++step) {
         *costume = call_byte(COSTUME_ID, character, (uint8_t)((first + step) % groups), 0u, 0u, 4u);
         if (!wears_player_costume(character, *costume)) return true;
     }
@@ -152,7 +207,7 @@ static void fighter_costume(void)
     if (!enabled()) return;
     if (mode != 3u && mode != 4u && mode != 6u && mode != 7u) return;
     uint8_t costume;
-    if (!random_pick(character, index, (uint8_t)result, &costume)) return;
+    if (!random_pick(mode, character, index, (uint8_t)result, &costume)) return;
     recomp_runtime.registers.eax = (result & ~0xffu) | costume;
     if (mode == 3u && index < 7u && *recomp_memory(OPPONENT_LIST + index, 1u) == character)
         *recomp_memory(STORY_COSTUMES + index, 1u) = costume;
@@ -173,7 +228,7 @@ static void find_opponent_costume(void)
     if (index == 7u) return; /* not an opponent: the game's 0 stands */
     const uint32_t result = recomp_runtime.registers.eax;
     uint8_t costume;
-    if (!random_pick(character, index, (uint8_t)result, &costume)) return;
+    if (!random_pick(3u, character, index, (uint8_t)result, &costume)) return;
     recomp_runtime.registers.eax = (result & ~0xffu) | costume;
     *recomp_memory(STORY_COSTUMES + index, 1u) = costume;
 }

@@ -18,6 +18,8 @@
 #include <vector>
 
 extern "C" void recomp_kernel_wait_for_vblank(uint64_t) {}
+static std::atomic<unsigned> slot_signals{0u};
+extern "C" void recomp_kernel_signal_host_wait(void) { ++slot_signals; }
 extern "C" uint32_t recomp_kernel_current_thread_id(void) { return 1u; }
 
 namespace {
@@ -31,6 +33,7 @@ struct FakeDisplayConfig {
     int64_t refresh_ns = kRefresh60Ns;
     bool backend_paces = true;
     int64_t render_us = 500;
+    bool create_window = false;
 };
 
 struct FlipRecord {
@@ -48,9 +51,14 @@ struct FakeDisplay {
     std::vector<uint32_t> copy_destinations;
     std::vector<std::pair<uint32_t, bool>> releases; // (base, targets)
     std::vector<uint32_t> visibility_queue;
+    unsigned visibility_pending_polls = 0u;
     unsigned gamma_count = 0u;
     unsigned offscreen_draw_count = 0u;
     std::atomic<unsigned> discarded_presents{0u};
+    HWND hwnd = nullptr;
+    std::atomic<bool> enter_modal_loop{false};
+    std::atomic<bool> modal_entered{false};
+    std::atomic<bool> exit_modal_loop{false};
 };
 
 FakeDisplayConfig next_display_cfg{};
@@ -74,6 +82,14 @@ RecompD3dPresenterError d3d_backend_create(
     auto *p = new RecompD3dPresenter{};
     p->display.cfg = next_display_cfg;
     p->display.epoch = Clock::now();
+    if (p->display.cfg.create_window) {
+        p->display.hwnd = CreateWindowExW(
+            0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        if (p->display.hwnd == nullptr) {
+            delete p;
+            return RECOMP_D3D_PRESENTER_HOST_FAILURE;
+        }
+    }
     active_display = &p->display;
     *presenter = p;
     return RECOMP_D3D_PRESENTER_OK;
@@ -146,6 +162,7 @@ RecompD3dPresenterError d3d_backend_release_memory(
 RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter)
 {
     if (*presenter != nullptr) {
+        if ((*presenter)->display.hwnd != nullptr) DestroyWindow((*presenter)->display.hwnd);
         if (active_display == &(*presenter)->display) active_display = nullptr;
         delete *presenter;
         *presenter = nullptr;
@@ -166,6 +183,7 @@ bool d3d_backend_paces_present(RecompD3dPresenter *presenter) { return presenter
 bool d3d_backend_recover_device(RecompD3dPresenter *) { return false; }
 bool d3d_backend_uses_warp(RecompD3dPresenter *) { return false; }
 void d3d_backend_flush(RecompD3dPresenter *) {}
+void d3d_backend_replay_draw(RecompD3dPresenter *, uint64_t, uint32_t, bool, bool) {}
 void d3d_backend_discard_present(RecompD3dPresenter *presenter)
 {
     presenter->display.discarded_presents.fetch_add(1u, std::memory_order_release);
@@ -174,14 +192,39 @@ void d3d_backend_set_quality(float, uint32_t, bool, float, bool) {}
 bool d3d_backend_quality_live() { return false; }
 void d3d_backend_set_display_mode(unsigned) {}
 void d3d_backend_report_draw_textures() {}
-RecompD3dPresenterError d3d_backend_pump(RecompD3dPresenter *) { return RECOMP_D3D_PRESENTER_OK; }
-void *d3d_backend_hwnd(RecompD3dPresenter *) { return nullptr; }
+RecompD3dPresenterError d3d_backend_pump(RecompD3dPresenter *presenter)
+{
+    FakeDisplay &d = presenter->display;
+    if (d.hwnd != nullptr && d.enter_modal_loop.exchange(false, std::memory_order_acq_rel)) {
+        SendMessageW(d.hwnd, WM_ENTERMENULOOP, 0, 0);
+        d.modal_entered.store(true, std::memory_order_release);
+        while (!d.exit_modal_loop.load(std::memory_order_acquire)) {
+            MSG msg{};
+            if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else {
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 5u, QS_ALLINPUT);
+            }
+        }
+        SendMessageW(d.hwnd, WM_EXITMENULOOP, 0, 0);
+    }
+    return RECOMP_D3D_PRESENTER_OK;
+}
+void *d3d_backend_hwnd(RecompD3dPresenter *presenter)
+{
+    return presenter != nullptr ? presenter->display.hwnd : nullptr;
+}
 
 D3dBackendVisibilityPoll d3d_backend_poll_visibility(
     RecompD3dPresenter *presenter, uint32_t *index, uint32_t *pixels)
 {
     std::lock_guard<std::mutex> lock(presenter->display.log_mutex);
     if (presenter->display.visibility_queue.empty()) return D3D_BACKEND_VISIBILITY_IDLE;
+    if (presenter->display.visibility_pending_polls != 0u) {
+        --presenter->display.visibility_pending_polls;
+        return D3D_BACKEND_VISIBILITY_PENDING;
+    }
     *index = presenter->display.visibility_queue.front();
     presenter->display.visibility_queue.erase(presenter->display.visibility_queue.begin());
     *pixels = 100u + *index;
@@ -572,6 +615,77 @@ bool testSkippedFlipKeepsOtherWork()
     return ok && kept && lagged;
 }
 
+bool testModalLoopResolvesPendingVisibility()
+{
+    next_display_cfg = {kRefresh60Ns, true, 0, true};
+    RecompD3dPresenter *presenter = nullptr;
+    if (recomp_d3d_presenter_create(&kConfig, &presenter) != RECOMP_D3D_PRESENTER_OK) return false;
+    FakeDisplay &d = *active_display;
+    d.enter_modal_loop.store(true, std::memory_order_release);
+    RecompD3dPresenterCommand wake_cmd{};
+    wake_cmd.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
+    wake_cmd.data.clear = {true, false, false, 0xff000000u, 1.0f, 0u, {}};
+    bool ok = recomp_d3d_presenter_submit(presenter, &wake_cmd) == RECOMP_D3D_PRESENTER_OK &&
+        recomp_d3d_presenter_flush(presenter, false) == RECOMP_D3D_PRESENTER_OK;
+    const auto enter_deadline = Clock::now() + std::chrono::seconds(2);
+    while (!d.modal_entered.load(std::memory_order_acquire) && Clock::now() < enter_deadline) Sleep(2);
+    ok &= d.modal_entered.load(std::memory_order_acquire);
+
+    {
+        std::lock_guard<std::mutex> lock(d.log_mutex);
+        d.visibility_pending_polls = 3u;
+    }
+    RecompD3dPresenterCommand cmd{};
+    cmd.type = RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_BEGIN;
+    ok &= recomp_d3d_presenter_submit(presenter, &cmd) == RECOMP_D3D_PRESENTER_OK;
+    cmd = {};
+    cmd.type = RECOMP_D3D_PRESENTER_COMMAND_VISIBILITY_END;
+    cmd.data.visibility_index = 7u;
+    ok &= recomp_d3d_presenter_submit(presenter, &cmd) == RECOMP_D3D_PRESENTER_OK;
+    // Submit one packet only; later idle timer ticks must finish polling the pending query.
+    ok &= recomp_d3d_presenter_flush(presenter, false) == RECOMP_D3D_PRESENTER_OK;
+
+    bool complete = false;
+    uint32_t pixels = 0u;
+    const auto resolve_deadline = Clock::now() + std::chrono::seconds(2);
+    while (ok && !complete && Clock::now() < resolve_deadline) {
+        ok &= recomp_d3d_presenter_visibility_result(presenter, 7u, &complete, &pixels) ==
+            RECOMP_D3D_PRESENTER_OK;
+        if (!complete) Sleep(5);
+    }
+    ok &= complete && pixels == 107u;
+    d.exit_modal_loop.store(true, std::memory_order_release);
+    ok &= recomp_d3d_presenter_destroy(&presenter) == RECOMP_D3D_PRESENTER_OK;
+    std::printf("%s pending visibility query resolves during modal loop without extra packets\n",
+        ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+// Swap's guest wait sleeps until a slot is freed, so a packet without a signal is a stall.
+bool testEachPacketSignalsItsSlot()
+{
+    constexpr unsigned kPackets = 5u;
+    next_display_cfg = {kRefresh60Ns, true, 0, true};
+    RecompD3dPresenter *presenter = nullptr;
+    if (recomp_d3d_presenter_create(&kConfig, &presenter) != RECOMP_D3D_PRESENTER_OK) return false;
+    const unsigned before = slot_signals.load();
+    bool ok = true;
+    for (unsigned i = 1u; i <= kPackets; ++i) {
+        RecompD3dPresenterCommand cmd{};
+        cmd.type = RECOMP_D3D_PRESENTER_COMMAND_CLEAR;
+        cmd.data.clear = {true, false, false, 0xff000000u, 1.0f, 0u, {}};
+        ok &= recomp_d3d_presenter_submit(presenter, &cmd) == RECOMP_D3D_PRESENTER_OK &&
+            recomp_d3d_presenter_flush(presenter, true) == RECOMP_D3D_PRESENTER_OK;
+        // The worker signals just after it frees the slot that ends the flush.
+        const auto deadline = Clock::now() + std::chrono::seconds(2);
+        while (slot_signals.load() - before < i && Clock::now() < deadline) Sleep(1);
+        ok &= slot_signals.load() - before == i;
+    }
+    ok &= recomp_d3d_presenter_destroy(&presenter) == RECOMP_D3D_PRESENTER_OK;
+    std::printf("%s the worker wakes Swap's guest wait once for each freed slot\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 } // namespace
 
 int main()
@@ -590,5 +704,7 @@ int main()
     ok &= testLateFrameWithoutQueueIsForgotten();
     ok &= testSlowGpuKeepsItsPicture();
     ok &= testSkippedFlipKeepsOtherWork();
+    ok &= testModalLoopResolvesPendingVisibility();
+    ok &= testEachPacketSignalsItsSlot();
     return ok ? 0 : 1;
 }

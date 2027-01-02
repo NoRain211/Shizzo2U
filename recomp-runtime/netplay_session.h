@@ -5,6 +5,7 @@
 #include "input_model.h"
 #include "input_pulse_source.h"
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -21,6 +22,8 @@ struct RecompNetplaySessionHost {
     bool scriptedInput;                  // --input-script-only
     std::uint8_t *guestRam;              // for RECOMP_ROLLBACK_DUMP and desync spans
     std::filesystem::path logs;          // private/play-logs, for desync spans; empty writes none
+    // The clock that paces and times a session; netplay_session_test.cpp steps its own.
+    std::chrono::steady_clock::time_point (*now)() = std::chrono::steady_clock::now;
 };
 void recomp_netplay_session_init(const RecompNetplaySessionHost &host);
 

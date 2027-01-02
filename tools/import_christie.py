@@ -56,9 +56,10 @@ HITOMI = SHARED.index(21)
 # (5 {count, pointer} pairs: scripts then channels 0 to 3), its launch rows
 # (the 0xaa both releases share), its throw-camera lists (a pointer per
 # character), entry 0x2f of its Continue subtitle table (6 language pointers),
-# and its command list page/count tables (0x68 bytes apart, per character).
-DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3dcaf8, 0x2d95a0, 0x3e3c48, 0x30b4c0, 0x26c6c0),
-               (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3dd550, 0x2d9fa0, 0x3e46a0, 0x30bed0, 0x26d0c0))
+# its 6-language Exercise situation-label pointer table, and its command list
+# page/count tables (0x68 bytes apart, per character).
+DOA3_TABLES = ((0x2c94e0, 0x2dc5c8, 0x21e3f8, 0x2d1dc8, 0x3dcaf8, 0x2d95a0, 0x3e3c48, 0x30b4c0, 0x21c77c, 0x26c6c0),
+               (0x2c9ee8, 0x2dcfc8, 0x21ed38, 0x2d27d0, 0x3dd550, 0x2d9fa0, 0x3e46a0, 0x30bed0, 0x21d0bc, 0x26d0c0))
 # Character Select's camera scripts for her, while the cursor is on her and
 # once picked: DOA3's, and DOA2U's (g_camera_scripts) of the same shapes
 # (Helena's) that take their values. christie.c points their streams at them.
@@ -157,7 +158,7 @@ RESULTS = {
     # Her DOA3 throw/hold camera rows, scripts and streams (christie_tables.throw_cameras).
     "throw_cameras.bin": "b8a32886f415f65fcdf130b072bbbe6009df44bf704f40512df93835328bf754",
     # Her DOA3 Pause / Exercise command list (christie_tables.command_list), minus 2P+K / 8P+K sidesteps.
-    "command_list.bin": "034ed15ac9fc4fb05ae35cad6f4a4170e1efd47156589bff6f14e1c8466a00f1",
+    "command_list.bin": "d00c634a76713cb2a2e1e475895097e14cffd246142c3a077b84cb73bb8a7999",
     "launches.bin": "9003072aeda178670e0d6560ecc3a398dac652f3ad81491e1bc717b540ce4c86",
     "dummy.bin": "107d5a4f8d5f23e0d10f19d9bacf92b91a1876114be6abd23f3c73f37684d18b",
     "poses.bin": "4a9d5138be64ccd674d15b172f1f8830268df96aa921a683b20307b266cfa3d6",
@@ -314,7 +315,7 @@ def doa3_tables(x3):
     def pointed(pointer, size):
         return x3[struct.unpack_from("<I", x3, pointer)[0]:][:size] if pointer + 4 <= len(x3) else b""
 
-    for reactions, body_pointer, links, collisions, cam_desc, launches, throw_cams, cont_subs, cmd_pages in DOA3_TABLES:
+    for reactions, body_pointer, links, collisions, cam_desc, launches, throw_cams, cont_subs, sit_tables, cmd_pages in DOA3_TABLES:
         table = x3[reactions:reactions + 16 * christie_bank.N3]
         body = pointed(body_pointer, 0x110)
         link_table = x3[links:links + christie_tables.LINK_ROW * LINK_ROWS]
@@ -341,7 +342,7 @@ def doa3_tables(x3):
             christie_bank.need(len(helena_cam_row) == christie_tables.THROW_CAMERA_ROW3,
                                "missing Helena Christie tag throw camera row")
             return (table, body, link_table, rows, [pointed(cam_tables[0] + 4 * script, 0x100) for script in CAMERAS3],
-                    launch_rows, throw_cam_rows, helena_cam_row, cam_tables, cont_subs,
+                    launch_rows, throw_cam_rows, helena_cam_row, cam_tables, cont_subs, sit_tables,
                     (cmd_pages_ptr, cmd_counts_ptr), cmd_pages - DOA3_TABLES[0][-1])
     raise ValueError(
         "the executable is not Dead or Alive 3's Japan (3.1) or Europe (3.2) release "
@@ -371,7 +372,7 @@ def convert(doa3, doa2u, doa4=None):
 
     x3 = image(doa3.read("default.xbe"))
     (table3, body, links, collisions, cameras3, launches3, throw_cam_rows, helena_cam_row,
-     cam_tables, cont_subs, cmd_ptrs, delta) = doa3_tables(x3)
+     cam_tables, cont_subs, sit_tables, cmd_ptrs, delta) = doa3_tables(x3)
     loadfile = Afs(doa3, "loadfile.afs")
     shared, mots2 = [], []
     for character in SHARED:                # the same fighter's BIN has the same name in both games
@@ -437,7 +438,7 @@ def convert(doa3, doa2u, doa4=None):
     archive, index = entry(COMMON_SCRIPTS)
     files.append(christie_bank.common_scripts(bin2, archive.read(index), loadfile.named("anime_cm.bin")))
     files.append(christie_tables.throw_cameras(x3, throw_cam_rows, cam_tables))
-    files.append(christie_tables.command_list(x3, *cmd_ptrs))
+    files.append(christie_tables.command_list(x3, *cmd_ptrs, sit_tables=sit_tables))
     files.append(tables.extra_launches)
     files.append(christie_tables.dummy_actions(x3, delta, CHRISTIE))
     files.append(christie_tables.pose_lists(x3, 0xa08 if delta else 0, CHRISTIE))
@@ -572,6 +573,18 @@ def installed_identity(out_dir):
         return "none"
 
 
+def has_current_slope_throws(out_dir):
+    """True when out_dir holds the DOA4 slope-throw files this version writes."""
+    try:
+        for name, digest in RESULTS_DOA4.items():
+            with open(os.path.join(out_dir, name), "rb") as file:
+                if sha256(file.read()) != digest:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("source", help="your DOA3 ISO or extracted disc folder (Japan or Europe release)")
@@ -582,6 +595,8 @@ def main(argv=None):
     parser.add_argument("--out", default=os.path.join(ROOT, "private", "christie"))
     # The installed_identity() a rebuild was decided for: an import that finished since then stays.
     parser.add_argument("--replacing", help=argparse.SUPPRESS)
+    # A launcher refresh without the DOA4 disc: her installed slope throws stay if they are current.
+    parser.add_argument("--keep-slope-throws", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.doa4 is not None and args.doa4_pos is not None:
         parser.error("pass the DOA4 disc either as the second argument or with --doa4, not both")
@@ -622,6 +637,9 @@ def main(argv=None):
                     return 0
                 if refuse_if_running(ROOT):
                     return RUNNING_EXIT
+                if args.keep_slope_throws and doa4 is None and has_current_slope_throws(args.out):
+                    files = {name: data for name, data in files.items() if name not in RESULTS_DOA4}
+                    stale = ("continue.bin",)
                 write_outputs(args.out, files, remove_stale=stale)
         else:
             write_outputs(args.out, files, remove_stale=stale)

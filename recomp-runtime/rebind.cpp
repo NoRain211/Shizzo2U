@@ -62,6 +62,7 @@ void listen(int request)
     if (source >= 0 || other >= 0) {
         listening = 0;
         settling = true;
+        recomp_rebind_save(); // now: quitting from the screen never closes it
     }
 }
 
@@ -186,6 +187,11 @@ void load(const char *variable, bool pad)
 
 void recomp_rebind_load(void)
 {
+    if (const char *path = std::getenv("RECOMP_CONTROLLER_SETTINGS"); path != nullptr && *path != '\0') {
+        const std::string file = path;
+        recomp_input_host_set_mapping_file(
+            (file.substr(0, file.find_last_of("/\\") + 1u) + "gamecontrollerdb.txt").c_str());
+    }
     load("RECOMP_KEYBOARD_SETTINGS", false);
     load("RECOMP_CONTROLLER_SETTINGS", true);
 }
@@ -247,6 +253,7 @@ void recomp_rebind_filter(uint32_t port, RecompInputGamepad *pad)
             recomp_input_host_pad_reset(id);
             changed = true;
         }
+        recomp_rebind_save();
     }
     held[port] = anyHeld(*pad);
     const int request = listening;

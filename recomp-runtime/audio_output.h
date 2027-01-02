@@ -27,13 +27,18 @@ enum {
     RECOMP_AUDIO_OUTPUT_SLOTS = RECOMP_AUDIO_OUTPUT_HOST_VOICE_SLOT_BASE + RECOMP_AUDIO_OUTPUT_HOST_VOICE_SLOTS
 };
 
+/* A submission is dropped when its slot already holds more than this. */
+enum { RECOMP_AUDIO_OUTPUT_MAX_QUEUE_MS = 250 };
+
 /* 6 when RECOMP_AUDIO_SURROUND is set and not "0", otherwise 2. Valid before
    initialize and without a device; an open XAudio2 output keeps its count.
    The game's own setting (XC_AUDIO) may differ in a netplay session; the
    mix folds it to these speakers. */
 uint32_t recomp_audio_output_speakers(void);
-/* Call on the runtime thread. Initialization is attempted once per process;
-   an unavailable device or shutdown leaves guest audio timing unchanged.
+/* Call on the runtime thread; the first call makes it the owner. A device that
+   is missing or lost leaves guest audio timing unchanged: output goes silent,
+   routing and reverb settings are kept, and later owner-thread calls (the
+   DirectSound pump makes one per DoWork) try to open it again every 2 s.
    RECOMP_AUDIO_GAIN is the host master gain (0..1, default 1); zero stays muted.
    RECOMP_AUDIO_CAPTURE optionally records the mixed float WAV (first 60 s).
    Callers serialize all calls; the DirectSound adapter holds its clock lock. */
@@ -42,8 +47,9 @@ void recomp_audio_output_shutdown(void);
 void recomp_audio_output_reset_voice(uint32_t slot);
 /* Nonzero while a device is open and healthy. */
 int recomp_audio_output_enabled(void);
-/* Nonzero for a healthy device or explicit RECOMP_AUDIO_GAIN=0 mute.
-   Initialization/device failure, invalid gain and shutdown return zero. */
+/* Nonzero while the guest may use audio: an open device, a missing or lost one
+   that is being retried, or explicit RECOMP_AUDIO_GAIN=0 mute. Invalid gain,
+   a misused host API and shutdown return zero. */
 int recomp_audio_output_ready(void);
 /* Atomic owner check; does not inspect device state. */
 int recomp_audio_output_on_owner_thread(void);
@@ -59,13 +65,14 @@ typedef struct RecompAudioReverb {
     float reverb_delay, diffusion, density, hf_reference;
 } RecompAudioReverb;
 
-/* Owner-thread calls. Nonzero on success or explicit mute; invalid parameters,
-   shutdown and backend failures return zero. A wet send requires set_reverb.
+/* Owner-thread calls. Nonzero on success, explicit mute or a lost device (the
+   settings apply when it reopens); invalid parameters, a misused host API and
+   shutdown return zero. A wet send requires set_reverb.
    Matrices use [source + destination * channels]. dry has channels * speakers
    entries; with 6 speakers the destinations are WAVE order FL, FR, C, LFE, BL,
    BR. wet stays stereo (channels * 2) and reaches the reverb submix. An
    unconfigured slot maps its source to FL/FR (the default dry send).
-   Routing survives source format recreation; reset_voice clears it. */
+   Routing survives source format and device recreation; reset_voice clears it. */
 int recomp_audio_output_set_reverb(const RecompAudioReverb *parameters);
 int recomp_audio_output_set_voice_routing(uint32_t slot, uint32_t channels,
     const float *dry, const float *wet);

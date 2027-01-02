@@ -175,11 +175,26 @@ def christie_install_lock(root=ROOT):
                 fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+_PUBLISH_GUARD_ENV = "DOA2U_COSTUME_PUBLISH_GUARD"
+
+
 @contextmanager
 def costume_publish_guard(root=ROOT):
     """Hold off runner launch while mods/ is written; yields False when the game already runs.
 
     Never start import_christie.py inside: it takes the same lock and would wait forever.
     """
-    with christie_install_lock(root):
+    resolved = str(Path(root).resolve())
+    if os.environ.get(_PUBLISH_GUARD_ENV) == resolved:
         yield not game_running(root)
+        return
+    with christie_install_lock(root):
+        previous = os.environ.get(_PUBLISH_GUARD_ENV)
+        os.environ[_PUBLISH_GUARD_ENV] = resolved
+        try:
+            yield not game_running(root)
+        finally:
+            if previous is None:
+                os.environ.pop(_PUBLISH_GUARD_ENV, None)
+            else:
+                os.environ[_PUBLISH_GUARD_ENV] = previous

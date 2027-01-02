@@ -61,7 +61,9 @@ void recomp_dsound_output_lock(void) {}
 void recomp_dsound_output_unlock(void) {}
 bool recomp_live_rollback_hidden(void) { return rollback_hidden; }
 static bool preview_active;
+static float voice_gain = 1.0f;
 bool recomp_live_voice_preview_active(void) { return preview_active; }
+float recomp_live_voice_gain(void) { return voice_gain; }
 void recomp_stop(int code, const char *format, ...) { (void)code; (void)format; abort(); }
 RecompFunction recomp_kernel_thread(uint32_t ordinal) { (void)ordinal; abort(); }
 
@@ -384,6 +386,21 @@ int main(void)
     check("headphone Process stays quiet during the Opus voice preview",
         call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), hp_proc, 3u) == 0u && submit_count == 1u);
     preview_active = false;
+    /* Voice Chat Volume applies to native XHV headphone output too. */
+    const uint32_t flush_hp[1] = {hp_obj};
+    check("headphone Flush drains queued packets",
+        call_fn(recomp_xvoice_lookup_manual(0x003c06f1u), flush_hp, 1u) == 0u);
+    const int16_t hp_sample = 2000;
+    for (uint32_t i = 0u; i < 0x280u; i += 2u) memcpy(ram + pcm_buf + i, &hp_sample, sizeof hp_sample);
+    voice_gain = 0.0f;
+    check("headphone Process is silent at 0% Voice Chat Volume",
+        call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), hp_proc, 3u) == 0u && submit_count == 1u);
+    voice_gain = 0.5f;
+    int16_t scaled_hp = 0;
+    const bool hp_half_ok = call_fn(recomp_xvoice_lookup_manual(0x003c0f72u), hp_proc, 3u) == 0u && submit_count == 2u;
+    memcpy(&scaled_hp, last_pcm, sizeof scaled_hp);
+    check("headphone Process scales PCM at 50% Voice Chat Volume", hp_half_ok && scaled_hp == 1000);
+    voice_gain = 1.0f;
     const uint32_t rel_hp[1] = {hp_obj};
     check("headphone Release resets slot",
         call_fn(recomp_xvoice_lookup_manual(0x003c13d7u), rel_hp, 1u) == 0u);
@@ -458,6 +475,23 @@ int main(void)
     check("stream Process stays quiet during the Opus voice preview",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u && submit_count == 2u);
     preview_active = false;
+    /* Voice Chat Volume applies to native XHV DirectSoundStream playback too. */
+    const int16_t st_sample = 2000;
+    for (uint32_t i = 0u; i < 0x140u; i += 2u) memcpy(ram + spcm + i, &st_sample, sizeof st_sample);
+    voice_gain = 0.0f;
+    check("stream Process is silent at 0% Voice Chat Volume",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u && submit_count == 2u);
+    check("FlushEx drains 0% volume packets",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u);
+    voice_gain = 2.0f;
+    int16_t scaled_st = 0;
+    const bool st_double_ok = call_fn(recomp_dsound_stream_lookup_manual(0x00364155u), sproc, 3u) == 0u && submit_count == 3u;
+    memcpy(&scaled_st, last_pcm, sizeof scaled_st);
+    check("stream Process doubles PCM at 200% Voice Chat Volume", st_double_ok && scaled_st == 4000);
+    check("FlushEx drains 200% volume packet",
+        call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u);
+    voice_gain = 1.0f;
+    submit_count = 2u;
     check("FlushEx drains the preview packet",
         call_fn(recomp_dsound_stream_lookup_manual(0x00364914u), fl_args, 4u) == 0u);
 

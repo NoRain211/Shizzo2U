@@ -9,7 +9,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Downloads to a .part sibling so a failed TLS/network fetch never truncates a
-# pre-existing file or leaves a 0-byte archive behind.
+# pre-existing file or leaves a 0-byte archive behind. Retries transient
+# download or verification failures with bounded exponential backoff.
 function(recomp_download_verified url dest expected_sha256)
     string(TOLOWER "${expected_sha256}" _expected_sha256)
     set(_existing_note "")
@@ -31,28 +32,74 @@ function(recomp_download_verified url dest expected_sha256)
     get_filename_component(_dest_dir "${dest}" DIRECTORY)
     file(MAKE_DIRECTORY "${_dest_dir}")
     set(_tmp "${dest}.part")
-    file(REMOVE "${_tmp}")
-    file(DOWNLOAD "${url}" "${_tmp}" STATUS _status)
-    list(GET _status 0 _code)
-    list(GET _status 1 _msg)
-    if(NOT _code EQUAL 0)
-        file(REMOVE "${_tmp}")
-        message(FATAL_ERROR
-            "Failed to download ${dest}\n"
-            "  from url: \"${url}\"\n"
-            "  status: [${_code};\"${_msg}\"]${_existing_note}")
+    set(_max_attempts 4)
+    if(DEFINED RECOMP_DOWNLOAD_MAX_ATTEMPTS AND "${RECOMP_DOWNLOAD_MAX_ATTEMPTS}" MATCHES "^[1-9][0-9]*$")
+        set(_max_attempts "${RECOMP_DOWNLOAD_MAX_ATTEMPTS}")
     endif()
-    file(SHA256 "${_tmp}" _downloaded_sha256)
-    string(TOLOWER "${_downloaded_sha256}" _downloaded_sha256)
-    if(NOT _downloaded_sha256 STREQUAL "${_expected_sha256}")
-        file(REMOVE "${_tmp}")
-        message(FATAL_ERROR
-            "Downloaded ${dest} failed SHA-256 verification\n"
-            "  from url: \"${url}\"\n"
-            "  got: ${_downloaded_sha256}\n"
-            "  expected: ${_expected_sha256}${_existing_note}")
+    set(_delay 2)
+    if(DEFINED RECOMP_DOWNLOAD_RETRY_DELAY AND "${RECOMP_DOWNLOAD_RETRY_DELAY}" MATCHES "^[0-9]+$")
+        set(_delay "${RECOMP_DOWNLOAD_RETRY_DELAY}")
+        if(_delay GREATER 30)
+            set(_delay 30)
+        endif()
     endif()
-    file(RENAME "${_tmp}" "${dest}")
+    set(_inactivity_timeout 30)
+    if(DEFINED RECOMP_DOWNLOAD_INACTIVITY_TIMEOUT AND "${RECOMP_DOWNLOAD_INACTIVITY_TIMEOUT}" MATCHES "^[1-9][0-9]*$")
+        set(_inactivity_timeout "${RECOMP_DOWNLOAD_INACTIVITY_TIMEOUT}")
+    endif()
+    foreach(_attempt RANGE 1 "${_max_attempts}")
+        file(REMOVE "${_tmp}")
+        file(DOWNLOAD "${url}" "${_tmp}"
+            INACTIVITY_TIMEOUT "${_inactivity_timeout}"
+            STATUS _status)
+        list(GET _status 0 _code)
+        list(GET _status 1 _msg)
+        string(REGEX REPLACE "^\"(.*)\"$" "\\1" _msg "${_msg}")
+        set(_fail_summary "")
+        set(_fail_detail "")
+        if(NOT _code EQUAL 0)
+            file(REMOVE "${_tmp}")
+            set(_fail_summary "[${_code};\"${_msg}\"]")
+            string(CONCAT _fail_detail
+                "Failed to download ${dest}\n"
+                "  from url: \"${url}\"\n"
+                "  status: [${_code};\"${_msg}\"]\n"
+                "  attempts: ${_attempt}/${_max_attempts}${_existing_note}")
+        else()
+            file(SHA256 "${_tmp}" _downloaded_sha256)
+            string(TOLOWER "${_downloaded_sha256}" _downloaded_sha256)
+            if(_downloaded_sha256 STREQUAL "${_expected_sha256}")
+                file(RENAME "${_tmp}" "${dest}")
+                return()
+            endif()
+            file(REMOVE "${_tmp}")
+            set(_fail_summary "SHA-256 mismatch (got ${_downloaded_sha256}, expected ${_expected_sha256})")
+            string(CONCAT _fail_detail
+                "Downloaded ${dest} failed SHA-256 verification\n"
+                "  from url: \"${url}\"\n"
+                "  got: ${_downloaded_sha256}\n"
+                "  expected: ${_expected_sha256}\n"
+                "  attempts: ${_attempt}/${_max_attempts}${_existing_note}")
+        endif()
+        if(_attempt LESS _max_attempts)
+            if(_delay GREATER 0)
+                message(STATUS
+                    "Download attempt ${_attempt}/${_max_attempts} failed for ${dest} (${_fail_summary}); "
+                    "retrying in ${_delay}s...")
+                execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep "${_delay}")
+                math(EXPR _delay "${_delay} * 2")
+                if(_delay GREATER 30)
+                    set(_delay 30)
+                endif()
+            else()
+                message(STATUS
+                    "Download attempt ${_attempt}/${_max_attempts} failed for ${dest} (${_fail_summary}); "
+                    "retrying...")
+            endif()
+        else()
+            message(FATAL_ERROR "${_fail_detail}")
+        endif()
+    endforeach()
 endfunction()
 
 # user_music.cpp plays MP3, WAV and FLAC from the user_music folder. Windows
@@ -89,47 +136,71 @@ if(WIN32)
         set(_archive_touch TOUCH)
     endif()
     include(FetchContent)
+    # Pre-seed known x86-64 llvm-mingw (Clang + UCRT) compiler/header/libc probes so cold Windows
+    # configures skip ~200 sequential try_compile subprocesses in SDL3 and Opus.
+    if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "Clang" AND CMAKE_SIZEOF_VOID_P EQUAL 8
+            AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|x64)$")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/llvm_mingw_probes.cmake")
+    endif()
+    option(RECOMP_USE_CACHED_SDL3 "Use a pre-patched cached SDL3 package on Windows" OFF)
     set(_sdl3_archive "${CMAKE_CURRENT_BINARY_DIR}/SDL3-3.4.16.tar.gz")
-    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
+    if(NOT RECOMP_USE_CACHED_SDL3 AND NOT FETCHCONTENT_SOURCE_DIR_SDL3 AND NOT FETCHCONTENT_FULLY_DISCONNECTED)
         recomp_download_verified(
             "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-3.4.16.tar.gz"
             "${_sdl3_archive}"
             "7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68")
     endif()
-    # Always populate from source so the D3D12 patch below lands on the built tree.
-    if(DEFINED FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
-        set(_sdl3_saved_find_mode "${FETCHCONTENT_TRY_FIND_PACKAGE_MODE}")
-    endif()
-    set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
-    FetchContent_Declare(SDL3
-        URL "${_sdl3_archive}"
-        URL_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
-    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-    set(SDL_SHARED ON CACHE BOOL "" FORCE)
-    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-    FetchContent_MakeAvailable(SDL3)
-    if(DEFINED _sdl3_saved_find_mode)
-        set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE "${_sdl3_saved_find_mode}")
-        unset(_sdl3_saved_find_mode)
+    if(RECOMP_USE_CACHED_SDL3)
+        find_package(SDL3 CONFIG REQUIRED)
     else()
-        unset(FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
-    endif()
-    # Patched from a saved pristine copy each configure; a FETCHCONTENT_SOURCE_DIR_SDL3 tree builds as given.
-    if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
-        set(_sdl3_d3d12 "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
-        if(NOT sdl3_SOURCE_DIR OR NOT EXISTS "${_sdl3_d3d12}")
-            message(FATAL_ERROR "SDL3 source tree was not populated (${_sdl3_d3d12} missing)")
+        # Always populate from source so the D3D12 patch below lands on the built tree.
+        if(DEFINED FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+            set(_sdl3_saved_find_mode "${FETCHCONTENT_TRY_FIND_PACKAGE_MODE}")
         endif()
-        include("${CMAKE_CURRENT_SOURCE_DIR}/sdl3_d3d12_patch.cmake")
-        recomp_patch_sdl3_d3d12("${_sdl3_d3d12}")
+        set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE NEVER)
+        FetchContent_Declare(SDL3
+            URL "${_sdl3_archive}"
+            URL_HASH SHA256=7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68)
+        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+        set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+        # Skip SDL3 subsystems unused by the Windows runner (keep SDL_DIALOG for jukebox_import.c).
+        set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+        set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+        set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+        set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+        set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+        set(SDL_OPENVR OFF CACHE BOOL "" FORCE)
+        set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+        set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(SDL3)
+        if(DEFINED _sdl3_saved_find_mode)
+            set(FETCHCONTENT_TRY_FIND_PACKAGE_MODE "${_sdl3_saved_find_mode}")
+            unset(_sdl3_saved_find_mode)
+        else()
+            unset(FETCHCONTENT_TRY_FIND_PACKAGE_MODE)
+        endif()
+        # Patched from a saved pristine copy each configure; a FETCHCONTENT_SOURCE_DIR_SDL3 tree builds as given.
+        if(NOT FETCHCONTENT_SOURCE_DIR_SDL3)
+            set(_sdl3_d3d12 "${sdl3_SOURCE_DIR}/src/gpu/d3d12/SDL_gpu_d3d12.c")
+            if(NOT sdl3_SOURCE_DIR OR NOT EXISTS "${_sdl3_d3d12}")
+                message(FATAL_ERROR "SDL3 source tree was not populated (${_sdl3_d3d12} missing)")
+            endif()
+            include("${CMAKE_CURRENT_SOURCE_DIR}/sdl3_d3d12_patch.cmake")
+            recomp_patch_sdl3_d3d12("${_sdl3_d3d12}")
+        endif()
     endif()
     function(recomp_use_sdl3 target)
         target_link_libraries(${target} PRIVATE SDL3::SDL3)
+        set(_sdl3_dll_target SDL3::SDL3)
+        if(TARGET SDL3::SDL3-shared)
+            set(_sdl3_dll_target SDL3::SDL3-shared)
+        endif()
         add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E
-            copy_if_different "$<TARGET_FILE:SDL3::SDL3>" "$<TARGET_FILE_DIR:${target}>")
+            copy_if_different "$<TARGET_FILE:${_sdl3_dll_target}>" "$<TARGET_FILE_DIR:${target}>")
     endfunction()
     # The Vulkan renderer compiles its HLSL with shaderc at run time. LWJGL's
     # build is one self-contained DLL (BSD-3-Clause and Apache-2.0; see NOTICE).
@@ -334,6 +405,12 @@ if(NOT MSVC)
         $<$<COMPILE_LANGUAGE:C,CXX>:-fwrapv>)
 endif()
 
+# Generated code normally addresses guest RAM directly (runtime.h).
+option(RECOMP_CHECKED_MEMORY "Check every guest access in generated code; RECOMP_WATCH needs it" OFF)
+if(RECOMP_CHECKED_MEMORY)
+    add_compile_definitions(RECOMP_CHECKED_MEMORY)
+endif()
+
 # Same upstream SMAA revision as DOA3; keep its license with the source. Both
 # presenters compile SMAA.hlsl: D3DCompile on Windows, shaderc elsewhere.
 if(POLICY CMP0135)
@@ -393,7 +470,9 @@ if(WIN32 OR SDL3_FOUND)
     # header for crisp native-resolution HUD typography across all platforms.
     set(_roboto_ttf "${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf")
     set(_roboto_hdr "${CMAKE_CURRENT_BINARY_DIR}/overlay_roboto_font.h")
+    set(_recomp_has_roboto_font FALSE)
     if(EXISTS "${_roboto_ttf}")
+        set(_recomp_has_roboto_font TRUE)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_roboto_ttf}")
         set(_roboto_regen FALSE)
         if(NOT EXISTS "${_roboto_hdr}" OR "${_roboto_ttf}" IS_NEWER_THAN "${_roboto_hdr}")
@@ -471,9 +550,36 @@ if(NOT WIN32)
     enable_language(ASM)
 endif()
 
-include(CTest)
+option(RECOMP_BUILD_TESTS "Build runtime unit test executables" ON)
+if(RECOMP_BUILD_TESTS)
+    include(CTest)
+endif()
 option(RECOMP_NATIVE_AUDIO_TEST "Test PCM consumption on an installed audio endpoint" OFF)
 
+set(RECOMP_GAME_DECOMP_SOURCES
+    game_decomp.c
+    game_library_hot.c
+    game_math.c
+    game_render_xform.c
+    game_render_mesh.c
+    game_fighter_pose.c
+    game_pose_shapes.c
+    game_stage_height.c
+    game_fighter_mesh.c
+    game_cloth_collide.c
+    game_fighter_cloth.c
+    game_fighter_cloth_passes.c
+    game_fighter_cloth_grid.c
+    game_fighter_rope.c
+    game_fighter_accessory.c)
+
+# The ADX encoder used by tools/import_soundtrack.py and mod_loader.
+add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_adx_encode PRIVATE m)
+endif()
+
+if(RECOMP_BUILD_TESTS)
 # These targets use synthetic fixtures, with no guest address bindings.
 add_executable(recomp_model_test
     model_test.c
@@ -496,22 +602,6 @@ if(WIN32)
     target_link_libraries(recomp_doa1u_manual_test PRIVATE bcrypt)
 endif()
 add_test(NAME recomp-runtime-doa1u-manual COMMAND recomp_doa1u_manual_test)
-set(RECOMP_GAME_DECOMP_SOURCES
-    game_decomp.c
-    game_library_hot.c
-    game_math.c
-    game_render_xform.c
-    game_render_mesh.c
-    game_fighter_pose.c
-    game_pose_shapes.c
-    game_stage_height.c
-    game_fighter_mesh.c
-    game_cloth_collide.c
-    game_fighter_cloth.c
-    game_fighter_cloth_passes.c
-    game_fighter_cloth_grid.c
-    game_fighter_rope.c
-    game_fighter_accessory.c)
 add_library(recomp_game_decomp_test_objects OBJECT ${RECOMP_GAME_DECOMP_SOURCES})
 foreach(recomp_suite IN ITEMS
     decomp math_xform pose_stage
@@ -526,12 +616,22 @@ foreach(recomp_suite IN ITEMS
     add_test(NAME recomp-runtime-game-${recomp_test_suffix}
         COMMAND recomp_game_${recomp_suite}_test)
 endforeach()
+# The group filter reads RECOMP_DECOMP once, so its check needs its own process.
+add_test(NAME recomp-runtime-game-decomp-disabled COMMAND recomp_game_math_xform_test disabled-group)
+set_tests_properties(recomp-runtime-game-decomp-disabled PROPERTIES
+    ENVIRONMENT "RECOMP_DECOMP=fighter_cloth")
 add_executable(recomp_game_render_decomp_test game_decomp.c game_render_decomp_test.c
     game_render_xform.c game_render_mesh.c game_render_state.c game_render_draw.c)
 if(NOT MSVC)
     target_link_libraries(recomp_game_render_decomp_test PRIVATE m)
 endif()
 add_test(NAME recomp-runtime-game-render-decomp COMMAND recomp_game_render_decomp_test)
+add_executable(recomp_decomp_diff_harness_test decomp_diff_harness.c decomp_diff_harness_test.c
+    game_rollback_config.c $<TARGET_OBJECTS:recomp_game_decomp_test_objects>)
+if(NOT MSVC)
+    target_link_libraries(recomp_decomp_diff_harness_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-decomp-diff-harness COMMAND recomp_decomp_diff_harness_test)
 
 # WP1 Guest Xbox Live API: the guest's XOnline/XNet thunks over
 # RecompLiveBackend (live_backend.h), plus the in-memory backend for tests.
@@ -580,11 +680,13 @@ add_test(NAME recomp-runtime-story-roster COMMAND recomp_story_roster_test)
 add_executable(recomp_vs_cpu_test vs_cpu.c vs_cpu_test.c)
 add_test(NAME recomp-runtime-vs-cpu COMMAND recomp_vs_cpu_test)
 add_executable(recomp_christie_test
-    christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
-    christie_test.c christie_test_combat.c christie_test_records.c)
+    christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_unlocks.c christie_online.c
+    christie_test.c christie_test_combat.c christie_test_records.c christie_test_unlocks.c)
 add_test(NAME recomp-runtime-christie COMMAND recomp_christie_test)
 add_executable(recomp_sparring_dummy_test sparring_dummy.c sparring_dummy_test.c)
 add_test(NAME recomp-runtime-sparring-dummy COMMAND recomp_sparring_dummy_test)
+add_executable(recomp_sparring_record_test sparring_record.c sparring_dummy.c overlay_hud.c sparring_record_test.c)
+add_test(NAME recomp-runtime-sparring-record COMMAND recomp_sparring_record_test)
 add_executable(recomp_pc_settings_test pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c runner_assets.c d3d_texture_model.c
     pc_settings_test.c)
 add_test(NAME recomp-runtime-pc-settings COMMAND recomp_pc_settings_test)
@@ -607,29 +709,42 @@ add_executable(recomp_cpu_costume_test cpu_costume.c cpu_costume_test.c)
 add_test(NAME recomp-runtime-cpu-costume COMMAND recomp_cpu_costume_test)
 add_executable(recomp_big_xpr_test big_xpr.c big_xpr_test.c)
 add_test(NAME recomp-runtime-big-xpr COMMAND recomp_big_xpr_test)
-add_executable(recomp_extra_costumes_test extra_costumes.c extra_costumes_test.c)
+add_executable(recomp_extra_costumes_test extra_costumes.c costume_manifest.c extra_costumes_test.c)
 add_test(NAME recomp-runtime-extra-costumes COMMAND recomp_extra_costumes_test)
-add_executable(recomp_multi_cloth_test multi_cloth.c multi_cloth_load.c multi_cloth_chain.c multi_cloth_test.c)
+add_executable(recomp_costume_unlocks_test costume_unlocks.c costume_unlocks_test.c)
+add_test(NAME recomp-runtime-costume-unlocks COMMAND recomp_costume_unlocks_test)
+add_executable(recomp_multi_cloth_test multi_cloth.c multi_cloth_load.c multi_cloth_solve.c multi_cloth_chain.c multi_cloth_test.c)
 if(UNIX)
     target_link_libraries(recomp_multi_cloth_test PRIVATE m)
 endif()
 add_test(NAME recomp-runtime-multi-cloth COMMAND recomp_multi_cloth_test)
+add_executable(recomp_fighter_props_test fighter_props.c fighter_props_test.c)
+if(UNIX)
+    target_link_libraries(recomp_fighter_props_test PRIVATE m)
+endif()
+add_test(NAME recomp-runtime-fighter-props COMMAND recomp_fighter_props_test)
 add_executable(recomp_suit_recipe_test suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c suit_recipe_test.c)
 add_test(NAME recomp-runtime-suit-recipe COMMAND recomp_suit_recipe_test)
+add_executable(recomp_suit_refit_test suit_refit.c costume_asset.c costume_pose.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c multi_cloth_load.c multi_cloth_solve.c d3d_draw_model.c suit_refit_test.c)
+add_test(NAME recomp-runtime-suit-refit COMMAND recomp_suit_refit_test)
 add_executable(recomp_suit_joints_test suit_joints.c body_joints.c suit_joints_test.c)
 add_test(NAME recomp-runtime-suit-joints COMMAND recomp_suit_joints_test)
 add_executable(recomp_suit_skirt_test suit_skirt.c suit_skirt_test.c)
 add_test(NAME recomp-runtime-suit-skirt COMMAND recomp_suit_skirt_test)
-add_executable(recomp_suit_chain_test suit_chain.c suit_chain_test.c)
+add_executable(recomp_suit_chain_test suit_chain.c suit_skirt.c suit_chain_test.c)
 add_test(NAME recomp-runtime-suit-chain COMMAND recomp_suit_chain_test)
 add_executable(recomp_costume_teams_test costume_teams.c costume_teams_test.c)
 add_test(NAME recomp-runtime-costume-teams COMMAND recomp_costume_teams_test)
-add_executable(recomp_costume_pose_test costume_pose.c d3d_draw_model.c suit_joints.c body_joints.c suit_legs.c suit_skirt.c suit_chain.c costume_pose_test.c)
+add_executable(recomp_costume_pose_test costume_pose.c d3d_draw_model.c suit_joints.c body_joints.c suit_legs.c suit_skirt.c suit_chain.c multi_cloth_load.c multi_cloth_solve.c costume_pose_test.c)
 add_test(NAME recomp-runtime-costume-pose COMMAND recomp_costume_pose_test)
-add_executable(recomp_costume_inject_test costume_inject.c d3d_draw_model.c costume_inject_test.c)
+add_test(NAME recomp-runtime-costume-floor COMMAND recomp_costume_pose_test floor)
+set_tests_properties(recomp-runtime-costume-floor PROPERTIES ENVIRONMENT "RECOMP_COSTUME_SKIN_MATCH=0")
+add_executable(recomp_costume_inject_test costume_inject.c accessory_fall.c d3d_draw_model.c costume_inject_test.c)
 add_test(NAME recomp-runtime-costume-inject COMMAND recomp_costume_inject_test)
+add_executable(recomp_accessory_fall_test accessory_fall.c accessory_fall_test.c)
+add_test(NAME recomp-runtime-accessory-fall COMMAND recomp_accessory_fall_test)
 if(NOT MSVC)
-    foreach(_suit_test recomp_suit_recipe_test recomp_suit_joints_test recomp_suit_skirt_test recomp_suit_chain_test recomp_costume_pose_test recomp_costume_inject_test)
+    foreach(_suit_test recomp_suit_recipe_test recomp_suit_refit_test recomp_suit_joints_test recomp_suit_skirt_test recomp_suit_chain_test recomp_costume_pose_test recomp_costume_inject_test recomp_accessory_fall_test)
         target_link_libraries(${_suit_test} PRIVATE m)
     endforeach()
 endif()
@@ -703,20 +818,18 @@ endif()
 
 # Mods (mod_loader.c) and the ADX encoder that turns their WAVs, and DOA4's
 # music for tools/import_soundtrack.py, into the game's ADX.
-add_executable(recomp_mod_loader_test mod_loader.c adx_encoder.c adx_decoder.c mod_loader_test.c)
+add_executable(recomp_mod_loader_test mod_loader.c costume_manifest.c adx_encoder.c adx_decoder.c mod_loader_test.c)
 add_test(NAME recomp-runtime-mod-loader COMMAND recomp_mod_loader_test)
-add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c adx_encoder.c adx_decoder.c)
+add_executable(recomp_jukebox_test jukebox_test.c user_music.cpp mod_loader.c costume_manifest.c adx_encoder.c adx_decoder.c)
 if(WIN32)
     target_link_libraries(recomp_jukebox_test PRIVATE ${RECOMP_MEDIA_FOUNDATION})
 endif()
 add_test(NAME recomp-runtime-jukebox COMMAND recomp_jukebox_test)
 add_executable(recomp_jukebox_toast_test jukebox_toast_test.c overlay_text.c)
 add_test(NAME recomp-runtime-jukebox-toast COMMAND recomp_jukebox_toast_test)
-add_executable(recomp_adx_encode adx_encode_tool.c adx_encoder.c adx_decoder.c)
 if(NOT MSVC)
     target_link_libraries(recomp_mod_loader_test PRIVATE m)
     target_link_libraries(recomp_jukebox_test PRIVATE m)
-    target_link_libraries(recomp_adx_encode PRIVATE m)
 endif()
 
 add_executable(recomp_sfd_format_test sfd_format.c sfd_format_test.c)
@@ -774,6 +887,7 @@ add_executable(recomp_live_voice_test live_voice.c voice_mask_dsp.c xdk5849_conf
 target_link_libraries(recomp_live_voice_test PRIVATE opus)
 add_test(NAME recomp-runtime-live-voice COMMAND recomp_live_voice_test)
 set_tests_properties(recomp-runtime-live-voice PROPERTIES ENVIRONMENT "RECOMP_VOICE_VOLUME=50")
+add_test(NAME recomp-runtime-live-voice-volume COMMAND recomp_live_voice_test volume)
 add_test(NAME recomp-runtime-live-voice-xhv COMMAND recomp_live_voice_test xhv)
 set_tests_properties(recomp-runtime-live-voice-xhv PROPERTIES ENVIRONMENT "RECOMP_VOICE_CODEC=xhv")
 if(NOT MSVC)
@@ -795,8 +909,10 @@ endif()
 add_executable(recomp_input_pulse_source_test input_pulse_source.c input_pulse_source_test.c)
 target_compile_definitions(recomp_input_pulse_source_test PRIVATE RECOMP_INPUT_PULSE_SOURCE_STANDALONE)
 add_test(NAME recomp-runtime-input-pulses COMMAND recomp_input_pulse_source_test)
+endif() # RECOMP_BUILD_TESTS
 
 add_library(recomp_keyboard STATIC input_keyboard_win32.c)
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_input_host_test input_host_win32.c input_bindings.c rebind.cpp settings_file.cpp input_host_win32_test.c)
 target_compile_definitions(recomp_input_host_test PRIVATE RECOMP_INPUT_TEST_FOCUSED RECOMP_INPUT_TEST_PAD_TYPE)
 target_link_libraries(recomp_input_host_test PRIVATE recomp_keyboard)
@@ -812,10 +928,11 @@ if(TEST recomp-runtime-input-host-sdl)
     set_tests_properties(recomp-runtime-input-host-keymap PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
     add_test(NAME recomp-runtime-input-host-pad-sets COMMAND recomp_input_host_test sets)
+    add_test(NAME recomp-runtime-input-host-ports COMMAND recomp_input_host_test ports)
     add_test(NAME recomp-runtime-input-host-menu-keys COMMAND recomp_input_host_test menus)
     set_tests_properties(recomp-runtime-input-host-menu-keys PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
-    add_executable(recomp_costume_menu_test costume_menu.c costume_teams.c input_host_win32.c input_bindings.c overlay_text.c costume_menu_test.c)
+    add_executable(recomp_costume_menu_test costume_menu.c costume_accessory.c costume_teams.c input_host_win32.c input_bindings.c overlay_text.c costume_menu_test.c)
     target_compile_definitions(recomp_costume_menu_test PRIVATE RECOMP_INPUT_TEST_FOCUSED)
     target_link_libraries(recomp_costume_menu_test PRIVATE recomp_keyboard)
     recomp_use_sdl3(recomp_costume_menu_test)
@@ -826,6 +943,7 @@ if(TEST recomp-runtime-input-host-sdl)
     set_tests_properties(recomp-runtime-costume-menu PROPERTIES
         ENVIRONMENT "RECOMP_TEST_FOCUSED=1")
 endif()
+endif() # RECOMP_BUILD_TESTS
 if(WIN32)
     add_library(recomp_audio STATIC audio_output_xaudio2.cpp audio_xtalk_xapo.cpp
         audio_capture_xapo.cpp dsound_hrtf.c voice_capture_sdl.cpp)
@@ -834,37 +952,44 @@ if(WIN32)
     # mingw-w64 names the Windows 10 XAudio2 import library xaudio2_9.
     set(RECOMP_XAUDIO2 $<IF:$<BOOL:${MINGW}>,xaudio2_9,xaudio2>)
     target_link_libraries(recomp_audio PUBLIC ${RECOMP_XAUDIO2} ole32)
-    add_executable(recomp_audio_output_test audio_output_xaudio2_test.cpp
-        audio_xtalk_xapo.cpp dsound_hrtf.c)
-    target_link_libraries(recomp_audio_output_test PRIVATE ole32)
-    add_test(NAME recomp-runtime-audio-output COMMAND recomp_audio_output_test)
-    # CXAPOBase (the audio recorder) and the SDK reverb reference exist only with MSVC.
     if(MSVC)
         target_link_libraries(recomp_audio PUBLIC xapobase)
-        add_executable(recomp_audio_capture_test audio_capture_xapo_test.cpp)
-        target_link_libraries(recomp_audio_capture_test PRIVATE xapobase)
-        add_test(NAME recomp-runtime-audio-capture COMMAND recomp_audio_capture_test)
-        add_executable(recomp_audio_host_test audio_output_xaudio2_host_test.cpp)
-        target_sources(recomp_audio_host_test PRIVATE audio_xtalk_xapo.cpp dsound_hrtf.c)
-        target_link_libraries(recomp_audio_host_test PRIVATE xaudio2 xapobase ole32)
-        if(RECOMP_NATIVE_AUDIO_TEST)
-            add_test(NAME recomp-runtime-audio-host COMMAND recomp_audio_host_test)
-            set_tests_properties(recomp-runtime-audio-host PROPERTIES TIMEOUT 10)
+    endif()
+    if(RECOMP_BUILD_TESTS)
+        add_executable(recomp_audio_output_test audio_output_xaudio2_test.cpp
+            audio_xtalk_xapo.cpp dsound_hrtf.c)
+        target_link_libraries(recomp_audio_output_test PRIVATE ole32)
+        add_test(NAME recomp-runtime-audio-output COMMAND recomp_audio_output_test)
+        # CXAPOBase (the audio recorder) and the SDK reverb reference exist only with MSVC.
+        if(MSVC)
+            add_executable(recomp_audio_capture_test audio_capture_xapo_test.cpp)
+            target_link_libraries(recomp_audio_capture_test PRIVATE xapobase)
+            add_test(NAME recomp-runtime-audio-capture COMMAND recomp_audio_capture_test)
+            add_executable(recomp_audio_host_test audio_output_xaudio2_host_test.cpp)
+            target_sources(recomp_audio_host_test PRIVATE audio_xtalk_xapo.cpp dsound_hrtf.c)
+            target_link_libraries(recomp_audio_host_test PRIVATE xaudio2 xapobase ole32)
+            if(RECOMP_NATIVE_AUDIO_TEST)
+                add_test(NAME recomp-runtime-audio-host COMMAND recomp_audio_host_test)
+                set_tests_properties(recomp-runtime-audio-host PROPERTIES TIMEOUT 10)
+            endif()
+            add_executable(recomp_xaudio2_reverb_test xaudio2_reverb_test.cpp)
+            add_test(NAME recomp-runtime-xaudio2-reverb COMMAND recomp_xaudio2_reverb_test)
         endif()
-        add_executable(recomp_xaudio2_reverb_test xaudio2_reverb_test.cpp)
-        add_test(NAME recomp-runtime-xaudio2-reverb COMMAND recomp_xaudio2_reverb_test)
     endif()
 else()
     add_library(recomp_audio STATIC audio_output_sdl.cpp audio_reverb.cpp dsound_hrtf.c voice_capture_sdl.cpp)
     target_include_directories(recomp_audio PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     recomp_use_sdl3(recomp_audio)
-    add_executable(recomp_audio_output_test audio_output_sdl_test.cpp)
-    target_link_libraries(recomp_audio_output_test PRIVATE recomp_audio)
-    recomp_use_sdl3(recomp_audio_output_test)
-    if(SDL3_FOUND)
-        add_test(NAME recomp-runtime-audio-output COMMAND recomp_audio_output_test)
+    if(RECOMP_BUILD_TESTS)
+        add_executable(recomp_audio_output_test audio_output_sdl_test.cpp)
+        target_link_libraries(recomp_audio_output_test PRIVATE recomp_audio)
+        recomp_use_sdl3(recomp_audio_output_test)
+        if(SDL3_FOUND)
+            add_test(NAME recomp-runtime-audio-output COMMAND recomp_audio_output_test)
+        endif()
     endif()
 endif()
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_d3d_vblank_test d3d_vblank.cpp xapi_clock.cpp d3d_vblank_test.cpp)
 add_test(NAME recomp-runtime-d3d-vblank COMMAND recomp_d3d_vblank_test)
 set_tests_properties(recomp-runtime-d3d-vblank PROPERTIES SKIP_RETURN_CODE 77)
@@ -888,12 +1013,20 @@ add_test(NAME recomp-runtime-netplay-profile COMMAND recomp_netplay_profile_test
 
 # Native Xbox Live's transport: the game's socket, the matchmaker and every
 # peer share one socket, and a bound rollback session rides the same route.
-add_executable(recomp_live_transport_test netplay.c netplay_names.c rollback.c live_transport.c live_game_datagram.c
-    xdk5849_config.c doa1u_sdk_config.c live_transport_test.c)
+add_executable(recomp_live_transport_test netplay.c netplay_names.c rollback.c live_transport.c live_portmap.c
+    live_portmap_net.c live_portmap_upnp.c live_game_datagram.c xdk5849_config.c doa1u_sdk_config.c
+    live_transport_test.c)
 if(WIN32)
-    target_link_libraries(recomp_live_transport_test PRIVATE ws2_32 bcrypt)
+    target_link_libraries(recomp_live_transport_test PRIVATE ws2_32 bcrypt iphlpapi)
 endif()
 add_test(NAME recomp-runtime-live-transport COMMAND recomp_live_transport_test)
+
+# Automatic UDP port mapping (PCP -> NAT-PMP -> UPnP IGD) over loopback stubs.
+add_executable(recomp_live_portmap_test live_portmap.c live_portmap_net.c live_portmap_upnp.c live_portmap_test.c)
+if(WIN32)
+    target_link_libraries(recomp_live_portmap_test PRIVATE ws2_32 bcrypt iphlpapi)
+endif()
+add_test(NAME recomp-runtime-live-portmap COMMAND recomp_live_portmap_test)
 
 # Ed25519 and SHA-512 against RFC 8032's vectors, which the Live identity signs with.
 add_executable(recomp_ed25519_test ed25519.c ed25519_test.c)
@@ -924,7 +1057,11 @@ add_test(NAME recomp-runtime-live-client COMMAND recomp_live_client_test
 # WP4, rollback for Live fights: the stop bit, the fight-only hash ranges, the
 # player index and the fight hooks, over fake guest pages. netplay_session.cpp
 # and the game's own bodies are stubbed inside the test.
-add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c game_state.c game_rollback_config.c guest_snapshot.c live_fight_test.c)
+add_executable(recomp_live_fight_test live_fight_rules.c live_fight.c live_match_setup.c game_state.c
+    game_rollback_config.c guest_snapshot.c live_fight_test.c)
+if(NOT MSVC)
+    target_link_libraries(recomp_live_fight_test PRIVATE m)
+endif()
 add_test(NAME recomp-runtime-live-fight COMMAND recomp_live_fight_test)
 
 add_executable(recomp_doa1u_live_fight_test live_fight_rules.c doa1u_live_fight.c game_state.c
@@ -957,6 +1094,14 @@ add_test(NAME recomp-runtime-netplay-session COMMAND recomp_netplay_session_test
 # The Live log's screen read (game_state.c) over a synthetic guest RAM.
 add_executable(recomp_game_state_test game_state.c game_rollback_config.c game_state_test.c)
 add_test(NAME recomp-runtime-game-state COMMAND recomp_game_state_test)
+add_executable(recomp_milestones_test milestones.c game_state.c game_rollback_config.c
+    synctest.c guest_snapshot.c milestones_test.c)
+add_test(NAME recomp-runtime-milestones COMMAND recomp_milestones_test)
+
+# Discord's IPC frames against a synthetic client on a private pipe.
+add_executable(recomp_discord_presence_test discord_presence_test.cpp)
+add_test(NAME recomp-runtime-discord-presence COMMAND recomp_discord_presence_test)
+endif() # RECOMP_BUILD_TESTS
 
 # One x87 transcendental implementation for every host (portable_math.h).
 add_library(recomp_portable_math STATIC
@@ -967,6 +1112,7 @@ target_include_directories(recomp_portable_math PUBLIC "${CMAKE_CURRENT_SOURCE_D
 if(NOT WIN32)
     target_link_libraries(recomp_portable_math PUBLIC m)
 endif()
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_portable_math_test portable_math_test.c)
 target_link_libraries(recomp_portable_math_test PRIVATE recomp_portable_math)
 add_test(NAME recomp-runtime-portable-math COMMAND recomp_portable_math_test)
@@ -974,6 +1120,11 @@ add_test(NAME recomp-runtime-unpaced COMMAND "${CMAKE_COMMAND}" -E env
     RECOMP_UNPACED=1 "$<TARGET_FILE:recomp_d3d_vblank_test>")
 add_executable(recomp_d3d_capture_test d3d_presenter_capture_test.cpp d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-capture COMMAND recomp_d3d_capture_test)
+add_executable(recomp_d3d_window_events_test d3d_window_events_test.cpp)
+if(WIN32)
+    target_link_libraries(recomp_d3d_window_events_test PRIVATE user32)
+endif()
+add_test(NAME recomp-runtime-d3d-window-events COMMAND recomp_d3d_window_events_test)
 add_executable(recomp_d3d_capture_line_batch_test d3d_capture_line_batch_test.cpp d3d_presenter_capture.cpp)
 add_test(NAME recomp-runtime-d3d-capture-line-batch COMMAND recomp_d3d_capture_line_batch_test)
 add_executable(recomp_d3d_interp_test d3d_interp_test.cpp d3d_interp.cpp d3d_interp_math.cpp
@@ -982,6 +1133,7 @@ add_test(NAME recomp-runtime-d3d-interp COMMAND recomp_d3d_interp_test)
 add_executable(recomp_d3d_interp_pacing_test d3d_interp_pacing_test.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_presenter_capture.cpp d3d_draw_model.c)
 add_test(NAME recomp-runtime-d3d-interp-pacing COMMAND recomp_d3d_interp_pacing_test)
+endif() # RECOMP_BUILD_TESTS
 # The draw shader and constants are shared; the rest of the presenter is
 # Direct3D 11 on Windows and SDL_GPU elsewhere. Windows also builds the SDL_GPU
 # presenter as its Vulkan renderer.
@@ -989,12 +1141,17 @@ set(RECOMP_PRESENTER_SHARED d3d_draw_shader.cpp d3d_vertex_program.cpp d3d_draw_
     d3d_texture_model.c d3d_vblank.cpp d3d_shader_cache.cpp d3d_interp.cpp d3d_interp_math.cpp
     d3d_interp_pacing.cpp d3d_interp_runner.cpp)
 # Both presenters draw the runtime's overlays, chat and save screenshots.
-add_library(recomp_live_chat STATIC live_chat.c netplay_names.c)
+add_library(recomp_live_chat STATIC live_chat.c live_mute.cpp settings_file.cpp host_notice.c netplay_names.c)
 target_include_directories(recomp_live_chat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(recomp_live_chat PUBLIC recomp_keyboard)
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_live_chat_test live_chat_test.c)
 target_link_libraries(recomp_live_chat_test PRIVATE recomp_live_chat)
 add_test(NAME recomp-runtime-live-chat COMMAND recomp_live_chat_test)
+add_executable(recomp_host_notice_test host_notice_test.c)
+target_link_libraries(recomp_host_notice_test PRIVATE recomp_live_chat)
+add_test(NAME recomp-runtime-host-notice COMMAND recomp_host_notice_test)
+endif() # RECOMP_BUILD_TESTS
 set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp
     overlay_hud_draw.cpp overlay_hud_frame_data.cpp overlay_hud_netplay.cpp
     overlay_stage_select.c overlay_stage_select_draw.cpp
@@ -1003,7 +1160,7 @@ set(RECOMP_PRESENTER_SHARED ${RECOMP_PRESENTER_SHARED} overlay_imgui_panel.cpp
 if(WIN32)
     # Compile the presenter files shared by Direct3D 11 and SDL_GPU once.
     # d3d_presenter_thread.cpp stays per presenter because SDL_GPU compiles it
-    # with RECOMP_PRESENTER_SDL_GPU to bind d3d_backend_replay_draw.
+    # with RECOMP_PRESENTER_SDL_GPU, which selects its backend hooks.
     add_library(recomp_d3d_presenter_common OBJECT
         d3d_presenter_capture.cpp ${RECOMP_PRESENTER_SHARED})
     target_include_directories(recomp_d3d_presenter_common PRIVATE
@@ -1027,8 +1184,7 @@ add_library(${_sdl_gpu_presenter} STATIC
     ${_sdl_gpu_shared})
 target_include_directories(${_sdl_gpu_presenter} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_keyboard recomp_live_chat)
-# Tests tell the SDL_GPU presenter from the Direct3D 11 one, and only SDL_GPU
-# takes replayed draws (d3d_backend_replay_draw).
+# Tests tell the SDL_GPU presenter from the Direct3D 11 one.
 target_compile_definitions(${_sdl_gpu_presenter} PUBLIC RECOMP_PRESENTER_SDL_GPU)
 if(TARGET recomp_imgui)
     target_link_libraries(${_sdl_gpu_presenter} PUBLIC recomp_imgui)
@@ -1055,9 +1211,11 @@ if(WIN32)
     target_link_libraries(recomp_d3d_presenter PUBLIC recomp_texture_upscale)
 endif()
 set_source_files_properties(texture_upscale.cpp "${_xbrz_dir}/xbrz.cpp" PROPERTIES INCLUDE_DIRECTORIES "${_xbrz_dir}")
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_texture_upscale_test texture_upscale.cpp "${_xbrz_dir}/xbrz.cpp" texture_upscale_test.cpp)
 target_include_directories(recomp_texture_upscale_test PRIVATE "${_xbrz_dir}")
 add_test(NAME recomp-runtime-texture-upscale COMMAND recomp_texture_upscale_test)
+endif() # RECOMP_BUILD_TESTS
 # Texture packs (texture_pack.cpp): edited images replace a guest texture and
 # RECOMP_TEXTURE_DUMP writes dumps, in the same names DOA2U-XBERecomp uses.
 add_library(recomp_texture_pack STATIC texture_pack.cpp playstation_buttons.cpp)
@@ -1069,7 +1227,7 @@ if(WIN32)
 else()
     recomp_use_sdl3(recomp_texture_pack)
 endif()
-if(WIN32 OR SDL3_FOUND)
+if(RECOMP_BUILD_TESTS AND (WIN32 OR SDL3_FOUND))
     add_executable(recomp_texture_pack_test texture_pack_test.cpp d3d_texture_model.c)
     target_link_libraries(recomp_texture_pack_test PRIVATE recomp_texture_pack)
     recomp_use_sdl3(recomp_texture_pack_test)
@@ -1080,8 +1238,8 @@ if(WIN32 OR SDL3_FOUND)
     target_link_libraries(recomp_playstation_buttons_test PRIVATE recomp_texture_pack)
     recomp_use_sdl3(recomp_playstation_buttons_test)
     add_test(NAME recomp-runtime-playstation-buttons COMMAND recomp_playstation_buttons_test)
-    add_executable(recomp_costume_picture_test costume_picture.cpp costume_asset.c costume_pose.c suit_recipe.c
-        suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
+    add_executable(recomp_costume_picture_test costume_picture.cpp costume_accessory.c costume_teams.c costume_asset.c suit_refit.c costume_pose.c suit_recipe.c
+        suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c multi_cloth_load.c multi_cloth_solve.c
         d3d_draw_model.c d3d_texture_model.c costume_picture_test.cpp)
     target_link_libraries(recomp_costume_picture_test PRIVATE recomp_texture_pack)
     recomp_use_sdl3(recomp_costume_picture_test)
@@ -1095,6 +1253,7 @@ else()
     recomp_use_sdl3(${_sdl_gpu_presenter})
     recomp_use_shader_compiler(${_sdl_gpu_presenter})
 endif()
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_d3d_presenter_test d3d_presenter_thread_test.cpp xapi_clock.cpp d3d_card_model.c)
 target_link_libraries(recomp_d3d_presenter_test PRIVATE recomp_d3d_presenter)
 if(NOT WIN32)
@@ -1117,9 +1276,21 @@ if(WIN32)
     set_tests_properties(recomp-runtime-d3d-presenter-vulkan PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77
         RESOURCE_LOCK gpu)
     set_tests_properties(recomp-runtime-d3d-presenter PROPERTIES RESOURCE_LOCK gpu)
+    # Both presenters' real windows: the title-bar menu's message loop and screenshots.
+    add_executable(recomp_d3d_window_test d3d_presenter_window_test.cpp xapi_clock.cpp)
+    target_link_libraries(recomp_d3d_window_test PRIVATE recomp_d3d_presenter)
+    recomp_use_sdl3(recomp_d3d_window_test)
+    add_test(NAME recomp-runtime-d3d-window COMMAND recomp_d3d_window_test)
+    add_executable(recomp_d3d_window_vulkan_test d3d_presenter_window_test.cpp xapi_clock.cpp)
+    target_link_libraries(recomp_d3d_window_vulkan_test PRIVATE recomp_d3d_presenter_vulkan)
+    recomp_use_sdl3(recomp_d3d_window_vulkan_test)
+    recomp_use_shader_compiler(recomp_d3d_window_vulkan_test)
+    add_test(NAME recomp-runtime-d3d-window-vulkan COMMAND recomp_d3d_window_vulkan_test)
+    set_tests_properties(recomp-runtime-d3d-window recomp-runtime-d3d-window-vulkan
+        PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
     add_executable(recomp_d3d_presenter_queue_test d3d_presenter_queue_test.cpp
         d3d_presenter_thread.cpp d3d_presenter_capture.cpp d3d_draw_model.c d3d_interp.cpp d3d_interp_math.cpp
-        d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c)
+        d3d_interp_pacing.cpp d3d_interp_runner.cpp d3d_vblank.cpp xapi_clock.cpp screenshot.c overlay_hud.c)
     target_include_directories(recomp_d3d_presenter_queue_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(recomp_d3d_presenter_queue_test PRIVATE user32 shell32 ole32 uuid)
     add_test(NAME recomp-runtime-d3d-presenter-queue COMMAND recomp_d3d_presenter_queue_test)
@@ -1152,12 +1323,15 @@ if(TARGET recomp_imgui)
         overlay_text.c overlay_hud.c overlay_imgui_panel_test.cpp)
     target_include_directories(recomp_overlay_imgui_panel_test PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
+    if(_recomp_has_roboto_font)
+        target_compile_definitions(recomp_overlay_imgui_panel_test PRIVATE RECOMP_HAS_ROBOTO_FONT=1)
+    endif()
     target_link_libraries(recomp_overlay_imgui_panel_test PRIVATE recomp_imgui recomp_live_chat)
     add_test(NAME recomp-runtime-overlay-imgui-panel COMMAND recomp_overlay_imgui_panel_test)
 endif()
 add_executable(recomp_scene_freeze_test scene_freeze.c scene_freeze_test.c)
 add_test(NAME recomp-runtime-scene-freeze COMMAND recomp_scene_freeze_test)
-add_executable(recomp_screenshot_test screenshot.c screenshot_test.c)
+add_executable(recomp_screenshot_test screenshot.c overlay_hud.c screenshot_test.c)
 add_test(NAME recomp-runtime-screenshot COMMAND recomp_screenshot_test)
 if(WIN32)
     # screenshot.c asks the shell for the Pictures folder.
@@ -1171,9 +1345,14 @@ add_executable(recomp_guest_heap_test guest_heap.c guest_heap_test.c)
 add_test(NAME recomp-runtime-guest-heap COMMAND recomp_guest_heap_test)
 add_executable(recomp_guest_snapshot_test guest_snapshot.c guest_snapshot_test.c)
 add_test(NAME recomp-runtime-guest-snapshot COMMAND recomp_guest_snapshot_test)
+endif() # RECOMP_BUILD_TESTS
 
 add_library(recomp_xbe STATIC ../xbe/sha.cpp ../xbe/xbe_parser.cpp runner_load.cpp)
 target_include_directories(recomp_xbe PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../xbe" "${CMAKE_CURRENT_SOURCE_DIR}")
+if(WIN32)
+    target_link_libraries(recomp_xbe PUBLIC bcrypt)
+endif()
+if(RECOMP_BUILD_TESTS)
 add_executable(recomp_runner_load_test runner_load_test.cpp)
 target_link_libraries(recomp_runner_load_test PRIVATE recomp_xbe)
 add_test(NAME recomp-runtime-runner-load COMMAND recomp_runner_load_test)
@@ -1181,18 +1360,18 @@ add_executable(recomp_sha_test sha_test.cpp ../xbe/sha.cpp)
 target_include_directories(recomp_sha_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../xbe")
 add_test(NAME recomp-runtime-sha COMMAND recomp_sha_test)
 if(WIN32)
-    target_link_libraries(recomp_xbe PUBLIC bcrypt)
     target_link_libraries(recomp_sha_test PRIVATE bcrypt)
 else()
     add_executable(recomp_win32_compat_test win32_compat.c win32_compat_test.c)
     add_test(NAME recomp-runtime-win32-compat COMMAND recomp_win32_compat_test)
 endif()
+endif() # RECOMP_BUILD_TESTS
 
     add_library(recomp_kernel STATIC
         runtime.c stop_report.c guest_heap.c guest_snapshot.c xapi_clock.cpp native_fiber.c
         fiber_model.c fiber_adapter.c xdk5849_config.c
         kernel_config.c kernel_crypto.c kernel_debug.c kernel_device.c
-        kernel_dispatch.c kernel_file.c kernel_interrupt.c kernel_memory.c mod_loader.c adx_encoder.c adx_decoder.c
+        kernel_dispatch.c kernel_file.c kernel_interrupt.c kernel_memory.c mod_loader.c costume_manifest.c adx_encoder.c adx_decoder.c
         kernel_ordinals.c kernel_rtl.c kernel_startup.c kernel_thread.c kernel_video.c
         device_model.c apu_model.c ohci_model.c directory_model.c symbolic_link_model.c
         save_transaction.cpp)
@@ -1203,6 +1382,7 @@ endif()
         target_sources(recomp_kernel PRIVATE win32_compat.c ${RECOMP_FIBER_ASM})
         target_link_libraries(recomp_kernel PUBLIC m)
     endif()
+    if(RECOMP_BUILD_TESTS)
     add_executable(recomp_synctest_modules_test synctest.c synctest_modules.c synctest_modules_doa2u.c
         game_rollback_config.c synctest_modules_test.c)
     target_link_libraries(recomp_synctest_modules_test PRIVATE recomp_kernel)
@@ -1212,6 +1392,15 @@ endif()
         flag_macro_test.c sse_semantics_test.c)
     target_link_libraries(recomp_kernel_test PRIVATE recomp_kernel)
     add_test(NAME recomp-runtime-kernel COMMAND recomp_kernel_test)
+    if(NOT RECOMP_CHECKED_MEMORY)
+        add_executable(recomp_fixed_ram_test fixed_ram_test.c host_diagnostics.cpp)
+        target_compile_definitions(recomp_fixed_ram_test PRIVATE RECOMP_FIXED_RAM)
+        target_link_libraries(recomp_fixed_ram_test PRIVATE recomp_kernel)
+        if(WIN32)
+            target_link_libraries(recomp_fixed_ram_test PRIVATE dbghelp) # host_diagnostics.cpp
+        endif()
+        add_test(NAME recomp-runtime-fixed-ram COMMAND recomp_fixed_ram_test)
+    endif()
     add_executable(recomp_kernel_scheduler_test kernel_scheduler_test.c d3d_vblank.cpp)
     add_executable(recomp_fiber_adapter_test fiber_adapter_test.c)
     target_link_libraries(recomp_fiber_adapter_test PRIVATE recomp_kernel)
@@ -1219,6 +1408,7 @@ endif()
     target_link_libraries(recomp_kernel_scheduler_test PRIVATE recomp_kernel)
     add_test(NAME recomp-runtime-kernel-scheduler COMMAND recomp_kernel_scheduler_test)
     set_tests_properties(recomp-runtime-kernel-scheduler PROPERTIES TIMEOUT 10)
+    endif() # RECOMP_BUILD_TESTS
 
 set(RECOMP_PROGRAM_DIR "" CACHE PATH "Authenticated complete generated-source snapshot")
 set(RECOMP_PROGRAM_MANIFEST_SHA256 "" CACHE STRING "SHA-256 of the generated-source manifest")
@@ -1236,6 +1426,46 @@ set(RECOMP_DOA1U_PROGRAM_EBP_EXPECTED 0 CACHE STRING "Expected uninitialized gen
 if((RECOMP_DOA1U_PROGRAM_DIR AND NOT RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256) OR
    (RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256 AND NOT RECOMP_DOA1U_PROGRAM_DIR))
     message(FATAL_ERROR "RECOMP_DOA1U_PROGRAM_DIR and RECOMP_DOA1U_PROGRAM_MANIFEST_SHA256 must be supplied together")
+endif()
+
+# Public CI has no game to lift, so it builds both runners over a stand-in program: runner_stub_check.c
+# and a fail-loud stub for each game function the runtime names. It checks that they compile and link.
+option(RECOMP_BUILD_RUNNER_STUB_CHECK "Build the runners over a stub program, without game files" OFF)
+if(RECOMP_BUILD_RUNNER_STUB_CHECK)
+    if(RECOMP_PROGRAM_DIR OR RECOMP_DOA1U_PROGRAM_DIR)
+        message(FATAL_ERROR "RECOMP_BUILD_RUNNER_STUB_CHECK replaces the generated program; do not supply one")
+    endif()
+    file(GLOB _stub_runtime_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.c" "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp")
+    set(_stub_references)
+    foreach(_path IN LISTS _stub_runtime_sources)
+        if(NOT _path MATCHES "_test\\.(c|cpp)$")
+            # live_fight.c's RECOMP_HIDDEN_DRAW_SKIP(address, ...) names its game function by pasting.
+            file(STRINGS "${_path}" _lines REGEX "void[ \t]+sub_[0-9A-Fa-f]+\\(void\\);|^RECOMP_HIDDEN_DRAW_SKIP\\([0-9A-Fa-f]")
+            string(REPLACE "RECOMP_HIDDEN_DRAW_SKIP(" "sub_" _lines "${_lines}")
+            string(REGEX MATCHALL "sub_[0-9A-Fa-f]+" _matches "${_lines}")
+            list(APPEND _stub_references ${_matches})
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES _stub_references)
+    list(SORT _stub_references)
+    list(JOIN _stub_references "(void);\nvoid " _stub_declarations)
+    set(_stub_dir "${CMAKE_CURRENT_SOURCE_DIR}/../private/runner-stub-check")
+    foreach(_game IN ITEMS "" DOA1U_)
+        set(_dir "${_stub_dir}/${_game}program/generated")
+        file(CONFIGURE OUTPUT "${_dir}/recomp_0000.c"
+            CONTENT "#include \"recomp_funcs.h\"\nvoid ${_stub_declarations}(void);\n" @ONLY)
+        file(CONFIGURE OUTPUT "${_dir}/recomp_funcs.h" CONTENT "#pragma once\n#include \"recomp_types.h\"\n" @ONLY)
+        configure_file(runner_stub_check.c "${_dir}/recomp_dispatch.c" COPYONLY)
+        set(_manifest "")
+        foreach(_name IN ITEMS recomp_0000.c recomp_dispatch.c recomp_funcs.h)
+            file(SIZE "${_dir}/${_name}" _size)
+            file(SHA256 "${_dir}/${_name}" _sha256)
+            string(APPEND _manifest "${_name}\t${_size}\t${_sha256}\n")
+        endforeach()
+        string(SHA256 RECOMP_${_game}PROGRAM_MANIFEST_SHA256 "${_manifest}")
+        set(RECOMP_${_game}PROGRAM_DIR "${_dir}")
+        string(SHA256 RECOMP_${_game}XBE_SHA256 "stub")
+    endforeach()
 endif()
 
 function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg_xbe_sha256 _arg_ebp_expected _arg_target _out_derived_dir _out_manifest _out_xbe)
@@ -1305,6 +1535,7 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     endif()
     set(_program_sources)
     set(_references)
+    set(_first_device_chunk "")
     foreach(_name IN LISTS _program_names)
         set(_path "${_program_dir}/${_name}")
         # A hard link keeps a second copy of the program out of the install and carries its
@@ -1314,11 +1545,13 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
         file(REMOVE "${_derived}.link")
         set(_linked "")
         if(EXISTS "${_derived}")
-            file(SHA256 "${_derived}" _derived_sha256)
             file(TIMESTAMP "${_path}" _source_time "%s" UTC)
             file(TIMESTAMP "${_derived}" _derived_time "%s" UTC)
-            if(_derived_sha256 STREQUAL "${_sha256_${_name}}" AND _derived_time STREQUAL _source_time)
-                set(_linked "0")
+            if(_derived_time STREQUAL _source_time)
+                file(SHA256 "${_derived}" _derived_sha256)
+                if(_derived_sha256 STREQUAL "${_sha256_${_name}}")
+                    set(_linked "0")
+                endif()
             endif()
         endif()
         if(NOT _linked STREQUAL "0")
@@ -1336,9 +1569,15 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
             list(APPEND _program_sources "${_derived_dir}/${_name}")
         endif()
         if(_scan AND _name MATCHES [=[\.c$]=])
+            # Keep these 4 scan regexes in sync with tools/build_game.py:prepare_program_stubs.
             file(READ "${_path}" _source_text)
             if(_source_text MATCHES "\n[ \t]+uint32_t ebp;[ \r]*\n")
                 message(FATAL_ERROR "Authenticated program has an uninitialized EBP prologue")
+            endif()
+            # NV2A, APU, AC97, OHCI and NVNET registers as addresses, not AND masks or flag tags.
+            if(NOT _first_device_chunk AND
+                    _source_text MATCHES "(\\(|[^k] = )0xF(D[0-8]|E8[0-7]|EC0|ED0|EF0)[0-9A-F]+u")
+                set(_first_device_chunk "${_name}")
             endif()
             string(REGEX MATCHALL "void[ \t\r\n]+sub_[0-9A-Fa-f]+[ \t\r\n]*\\([ \t\r\n]*void[ \t\r\n]*\\)[ \t\r\n]*\\{" _matches "${_source_text}")
             foreach(_match IN LISTS _matches)
@@ -1352,7 +1591,8 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     endforeach()
     if(_scan)
         list(REMOVE_DUPLICATES _references)
-        file(WRITE "${_missing_source}" "#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
+        file(WRITE "${_missing_source}"
+            "/* checked from ${_first_device_chunk} */\n#include <stdint.h>\nvoid recomp_program_missing(uint32_t);\n")
         set(_missing_count 0)
         foreach(_symbol IN LISTS _references)
             if(NOT DEFINED _def_${_symbol})
@@ -1367,6 +1607,18 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     else()
         message(STATUS "Reused the fail-loud stubs for ${_arg_target}")
     endif()
+    # Chunks follow guest addresses and the SDK sections follow the game's .text, so every
+    # chunk from the first with a device register on is SDK code that may reach the device models.
+    file(STRINGS "${_missing_source}" _first_device_chunk REGEX "^/\\* checked from " LIMIT_COUNT 1)
+    string(REGEX REPLACE "^/\\* checked from (.*) \\*/$" "\\1" _first_device_chunk "${_first_device_chunk}")
+    # The precompiled header holds the direct accessors, so checked chunks go without it.
+    foreach(_src IN LISTS _program_sources)
+        get_filename_component(_name "${_src}" NAME)
+        if(_first_device_chunk AND NOT _name STRLESS _first_device_chunk)
+            set_source_files_properties("${_src}" PROPERTIES
+                SKIP_PRECOMPILE_HEADERS ON COMPILE_DEFINITIONS RECOMP_CHECKED_MEMORY)
+        endif()
+    endforeach()
     # Schedule the largest generated chunks first so Ninja doesn't leave a single heavy
     # chunk as a tail straggler on 8-core (Steam Deck) or 16-core builds.
     set(_sized_program_sources)
@@ -1405,7 +1657,8 @@ function(recomp_setup_program_objects _arg_program_dir _arg_manifest_sha256 _arg
     target_precompile_headers(${_arg_target} PRIVATE "${_program_pch}")
     set_source_files_properties("${_missing_source}" "${_derived_dir}/recomp_dispatch.c"
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    target_compile_definitions(${_arg_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH)
+    target_compile_definitions(${_arg_target} PRIVATE RECOMP_XBE_SHA256="${_xbe_sha256}" RECOMP_PORTABLE_MATH
+        RECOMP_FIXED_RAM)
     if(MSVC)
         # /MP compiles the large generated chunks side by side inside one project.
         target_compile_options(${_arg_target} PRIVATE /we4013 /MP)
@@ -1447,7 +1700,7 @@ if(RECOMP_PROGRAM_DIR OR RECOMP_DOA1U_PROGRAM_DIR)
 
     set(_runner_libraries recomp_kernel recomp_xbe recomp_audio recomp_portable_math opus)
     if(WIN32)
-        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 ${RECOMP_MEDIA_FOUNDATION})
+        list(APPEND _runner_libraries dbghelp user32 winmm ws2_32 iphlpapi ${RECOMP_MEDIA_FOUNDATION})
     endif()
 
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -1457,6 +1710,35 @@ if(RECOMP_PROGRAM_DIR OR RECOMP_DOA1U_PROGRAM_DIR)
         add_executable(recomp_launcher ../tools/launcher_sdl.cpp)
         recomp_use_sdl3(recomp_launcher)
     endif()
+
+    # Compile the 65 host runtime/adapter sources shared identically by DOA2U and DOA1U once.
+    add_library(recomp_runner_shared OBJECT
+        program_adapters.c game_rollback_config.c game_state.c live_fight_rules.c
+        synctest.c synctest_modules.c
+        d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
+        d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
+        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
+        overlay.c
+        dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
+        dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
+        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c xbox_adpcm.c
+        mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c
+        input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
+        rebind.cpp pc_settings_store.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp
+        live_xapi.c live_xapi_stats.c live_backend.c live_transport.c live_portmap.c
+        live_portmap_net.c live_portmap_upnp.c live_game_datagram.c
+        live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
+        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp netplay.c rollback.c)
+    target_compile_definitions(recomp_runner_shared PRIVATE RECOMP_PORTABLE_MATH)
+    if(MSVC)
+        target_compile_options(recomp_runner_shared PRIVATE /we4013 /MP)
+    else()
+        target_compile_options(recomp_runner_shared PRIVATE -Werror=implicit-function-declaration -fno-math-errno)
+    endif()
+    target_link_libraries(recomp_runner_shared PRIVATE ${_runner_libraries} recomp_d3d_presenter)
+    if(TARGET SDL3::SDL3)
+        target_link_libraries(recomp_runner_shared PRIVATE SDL3::SDL3)
+    endif()
 endif()
 
 if(RECOMP_PROGRAM_DIR)
@@ -1464,31 +1746,24 @@ if(RECOMP_PROGRAM_DIR)
         "${RECOMP_PROGRAM_DIR}" "${RECOMP_PROGRAM_MANIFEST_SHA256}"
         "${RECOMP_XBE_SHA256}" "${RECOMP_PROGRAM_EBP_EXPECTED}"
         recomp_program_objects _derived_dir _manifest_sha256 _xbe_sha256)
-    # Both Windows renderers link these once-compiled runner objects.
-    add_library(recomp_runner_objects OBJECT runner.cpp program_adapters.c program_manual.c
+    # Both Windows renderers link these once-compiled DOA2U-specific runner objects.
+    add_library(recomp_runner_objects OBJECT runner.cpp program_manual.c
         ${RECOMP_GAME_DECOMP_SOURCES} game_render_state.c game_render_draw.c
-        d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
-        d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
-        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
-        dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
-        dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
-        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c xvoice_menu_doa2u.c live_voice.c voice_mask_dsp.c
-        xbox_adpcm.c mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c stage_select.c stage_variant_hud.c tag_stage.c
-        input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        synctest.c synctest_modules.c synctest_modules_doa2u.c rollback.c netplay.c rebind.cpp cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
-        costume_inject.c costume_asset.c costume_picture.cpp costume_menu.c costume_select.cpp costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
-        game_hud_text.c extra_costumes.c multi_cloth.c multi_cloth_load.c multi_cloth_chain.c
+        xvoice_menu_doa2u.c stage_select.c stage_variant_hud.c tag_stage.c
+        synctest_modules_doa2u.c cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
+        costume_inject.c accessory_fall.c costume_accessory.c costume_asset.c suit_refit.c costume_picture.cpp costume_menu.c costume_select.cpp costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
+        game_hud_text.c extra_costumes.c costume_unlocks.c fighter_props.c multi_cloth.c multi_cloth_load.c multi_cloth_solve.c multi_cloth_chain.c
         hit_voice.c ko_replay.c hold_feedback.c frame_meter.c spectator_stage.c
         unlock_profile.c pc_settings.c pc_settings_text.c button_config.c rebind_art.c controller_names.c select_memory.cpp
-        pc_settings_store.cpp settings_file.cpp runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c user_music.cpp jukebox_import.c jukebox_toast.c
+        runner_assets.c menu_quit.c menu_categories.c quit_icon.c jukebox.c user_music.cpp jukebox_import.c jukebox_toast.c
         language_settings.cpp
         fight_menu.c
-        story_roster.c vs_cpu.c sparring_dummy.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_online.c
-        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp game_state.c game_rollback_config.c overlay.c
-        live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
+        story_roster.c vs_cpu.c sparring_dummy.c sparring_record.c christie.c christie_cameras.c christie_ui.c christie_combat.c christie_records.c christie_unlocks.c christie_online.c
+        milestones.c discord_presence.cpp
         free_camera.c free_camera_adapter.c free_camera_input.c free_camera_object.c
-        scene_freeze.c scene_freeze_adapter.c quit_prompt.c
-        host_diagnostics.cpp live_fight.c live_fight_rules.c)
+        scene_freeze.c scene_freeze_adapter.c
+        live_fight.c live_match_setup.c
+        live_costumes.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
     set(_netplay_build_source "${CMAKE_CURRENT_BINARY_DIR}/recomp_netplay_build.c")
     recomp_add_netplay_build(
         TARGET recomp_netplay_build_gen
@@ -1517,7 +1792,7 @@ if(RECOMP_PROGRAM_DIR)
     endif()
     target_include_directories(recomp_runner_objects PRIVATE "${_derived_dir}")
     add_executable(recomp_program_runner
-        $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
+        $<TARGET_OBJECTS:recomp_runner_shared> $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
     target_link_libraries(recomp_program_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
     recomp_use_sdl3(recomp_program_runner)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _recomp_lld)
@@ -1526,16 +1801,11 @@ if(RECOMP_PROGRAM_DIR)
     if(WIN32)
         # The Vulkan renderer: the same runner with the SDL_GPU presenter.
         add_executable(recomp_program_runner_vulkan
-            $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
+            $<TARGET_OBJECTS:recomp_runner_shared> $<TARGET_OBJECTS:recomp_runner_objects> $<TARGET_OBJECTS:recomp_program_objects>)
         target_link_libraries(recomp_program_runner_vulkan PRIVATE ${_runner_libraries} recomp_d3d_presenter_vulkan)
         recomp_use_sdl3(recomp_program_runner_vulkan)
         recomp_use_shader_compiler(recomp_program_runner_vulkan)
     endif()
-
-    # Xbox Live: the guest XOnline/XNet API and the one socket it shares with
-    # the matchmaker and every peer (live_transport.c).
-    target_sources(recomp_runner_objects PRIVATE live_xapi.c live_xapi_stats.c live_backend.c
-        live_transport.c live_game_datagram.c live_costumes.c live_tv.c live_tv_input.c live_tv_shadow.c live_tv_ui.c)
 endif()
 
 if(RECOMP_DOA1U_PROGRAM_DIR)
@@ -1544,22 +1814,9 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
         "${RECOMP_DOA1U_XBE_SHA256}" "${RECOMP_DOA1U_PROGRAM_EBP_EXPECTED}"
         recomp_doa1u_program_objects _doa1u_derived_dir _doa1u_manifest_sha256 _doa1u_xbe_sha256)
     add_library(recomp_doa1u_runner_objects OBJECT
-        doa1u_runner.cpp program_adapters.c doa1u_manual.c doa1u_sdk_config.c
-        game_rollback_config.c doa1u_rollback_config.c doa1u_live_fight.c
-        game_state.c live_fight_rules.c synctest.c synctest_modules.c
-        d3d8_adapter.c d3d8_state_adapter.c d3d8_resource_adapter.c d3d8_draw_adapter.c
-        d3d_device_model.c d3d_light_model.c d3d_render_state_model.c d3d_card_model.c
-        d3d_frame_model.c d3d_tile_model.c d3d_vertex_shader_model.c perf_overlay.c netplay_stats.c
-        overlay.c overlay_hud.c overlay_text.c
-        dsound_api_adapter.c dsound_device_model.c dsound_buffer_adapter.c
-        dsound_buffer_model.c dsound_effects_adapter.c dsound_effects_image.c dsound_mix_model.c
-        xmo_queue.c dsound_stream_adapter.c xvoice_adapter.c live_voice.c voice_mask_dsp.c xbox_adpcm.c
-        mwply_adapter.c sfd_movie.c sfd_format.c movie_color_model.c
-        input_model.c input_adapter.c input_host_win32.c input_bindings.c input_pulse_source.c
-        rebind.cpp pc_settings_store.cpp settings_file.cpp quit_prompt.c host_diagnostics.cpp
-        live_xapi.c live_xapi_stats.c live_backend.c live_transport.c live_game_datagram.c
-        live_client.c live_tv_wire.c live_identity.c ed25519.c live_bridge.cpp
-        netplay_profile.cpp netplay_session.cpp netplay_desync_dump.cpp netplay.c rollback.c)
+        doa1u_runner.cpp doa1u_manual.c doa1u_sdk_config.c
+        doa1u_rollback_config.c doa1u_live_fight.c
+        overlay_hud.c overlay_text.c)
     target_compile_definitions(recomp_doa1u_runner_objects PRIVATE
         RECOMP_XBE_SHA256="${_doa1u_xbe_sha256}" RECOMP_PORTABLE_MATH)
     set(_doa1u_netplay_build_source "${CMAKE_CURRENT_BINARY_DIR}/recomp_doa1u_netplay_build.c")
@@ -1584,7 +1841,7 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
     endif()
     target_include_directories(recomp_doa1u_runner_objects PRIVATE "${_doa1u_derived_dir}")
     add_executable(recomp_doa1u_runner
-        $<TARGET_OBJECTS:recomp_doa1u_runner_objects> $<TARGET_OBJECTS:recomp_doa1u_program_objects>)
+        $<TARGET_OBJECTS:recomp_runner_shared> $<TARGET_OBJECTS:recomp_doa1u_runner_objects> $<TARGET_OBJECTS:recomp_doa1u_program_objects>)
     target_link_libraries(recomp_doa1u_runner PRIVATE ${_runner_libraries} recomp_d3d_presenter)
     recomp_use_sdl3(recomp_doa1u_runner)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _recomp_lld)
@@ -1592,7 +1849,7 @@ if(RECOMP_DOA1U_PROGRAM_DIR)
     endif()
     if(WIN32)
         add_executable(recomp_doa1u_runner_vulkan
-            $<TARGET_OBJECTS:recomp_doa1u_runner_objects> $<TARGET_OBJECTS:recomp_doa1u_program_objects>)
+            $<TARGET_OBJECTS:recomp_runner_shared> $<TARGET_OBJECTS:recomp_doa1u_runner_objects> $<TARGET_OBJECTS:recomp_doa1u_program_objects>)
         target_link_libraries(recomp_doa1u_runner_vulkan PRIVATE ${_runner_libraries} recomp_d3d_presenter_vulkan)
         recomp_use_sdl3(recomp_doa1u_runner_vulkan)
         recomp_use_shader_compiler(recomp_doa1u_runner_vulkan)

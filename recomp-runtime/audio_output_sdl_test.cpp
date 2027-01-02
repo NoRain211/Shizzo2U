@@ -2,6 +2,8 @@
 #include "audio_matrix_ramp.h"
 #include "audio_output.h"
 
+#include <SDL3/SDL.h>
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,7 +15,31 @@
 #include <vector>
 
 extern "C" void recomp_audio_output_test_reset(void);
+extern "C" void recomp_audio_output_test_lose_device(void);
+extern "C" void recomp_audio_output_test_lose_reverb_device(void);
+extern "C" void recomp_audio_output_test_fail_wet_put(int fail);
+extern "C" const void *recomp_audio_output_test_voice_stream(uint32_t slot);
+extern "C" const void *recomp_audio_output_test_voice_wet_stream(uint32_t slot);
+extern "C" uint64_t recomp_audio_output_test_voice_bytes(uint32_t slot);
+extern "C" void recomp_audio_output_test_retry_now(void);
+extern "C" void recomp_audio_output_test_set_reverb_postmix_detached(int detached);
 extern "C" void recomp_audio_output_test_reverb_postmix(int channels, int freq, float *buffer, int bytes);
+extern "C" void recomp_audio_output_test_set_dump_postmix_detached(int detached);
+extern "C" void recomp_audio_output_test_fail_dump_read(int fail);
+extern "C" int recomp_audio_output_test_dump_converter_failed(void);
+extern "C" int recomp_audio_output_test_dump_converter_queued(void);
+extern "C" void recomp_audio_output_test_reattach_capture(int channels, int freq);
+extern "C" void recomp_audio_output_test_dump_postmix(int channels, int freq, float *buffer, int bytes);
+
+struct ReverbProbeGuard {
+    ReverbProbeGuard() { recomp_audio_output_test_set_reverb_postmix_detached(1); }
+    ~ReverbProbeGuard() { recomp_audio_output_test_set_reverb_postmix_detached(0); }
+};
+
+struct DumpProbeGuard {
+    DumpProbeGuard() { recomp_audio_output_test_set_dump_postmix_detached(1); }
+    ~DumpProbeGuard() { recomp_audio_output_test_set_dump_postmix_detached(0); }
+};
 
 static void check_fail(const char *expr, const char *file, int line)
 {
@@ -100,13 +126,16 @@ int main()
     std::vector<float> mix(480 * 6, 0.0f);
     mix[0] = mix[1] = 1.0f;  // an impulse in FL/FR, where SDL upmixes the wet pair
     bool front = false, other = false;
-    for (int block = 0; block < 20; ++block) {
-        recomp_audio_output_test_reverb_postmix(6, 48000, mix.data(),
-            static_cast<int>(mix.size() * sizeof(float)));
-        for (size_t i = 0; i < mix.size(); ++i) {
-            (i % 6 < 2 ? front : other) |= mix[i] != 0.0f;
+    {
+        ReverbProbeGuard probe;
+        for (int block = 0; block < 20; ++block) {
+            recomp_audio_output_test_reverb_postmix(6, 48000, mix.data(),
+                static_cast<int>(mix.size() * sizeof(float)));
+            for (size_t i = 0; i < mix.size(); ++i) {
+                (i % 6 < 2 ? front : other) |= mix[i] != 0.0f;
+            }
+            std::fill(mix.begin(), mix.end(), 0.0f);
         }
-        std::fill(mix.begin(), mix.end(), 0.0f);
     }
     CHECK(front);
     CHECK(!other);
@@ -217,6 +246,254 @@ int main()
     ramp.advance(240u);  // halfway: 0.75
     ramp.retarget(quiet, 480u);
     CHECK(std::fabs(ramp.atFrame(0u, 0u) - (0.75f - 0.25f / 480.0f)) < 1e-6f);
+
+    // No audio driver at start: the game stays ready and silent, and one retry
+    // per period opens the device once there is one.
+    recomp_audio_output_test_reset();
+    CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "missing", SDL_HINT_OVERRIDE));
+    const float wet_send[] = {0.5f, 0.0f, 0.0f, 0.5f};
+    const uint32_t stereo_bytes = static_cast<uint32_t>(pcm_stereo_16.size() * sizeof(int16_t));
+    const auto play = [&](uint32_t slot) {
+        recomp_audio_output_submit(slot, reinterpret_cast<const uint8_t *>(pcm_stereo_16.data()),
+            stereo_bytes, 48000, 2, 16, 0);
+    };
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    CHECK(!recomp_audio_output_set_voice_routing(4, 2, stereo_dry, wet_send));  // no reverb set yet
+    CHECK(recomp_audio_output_set_reverb(&hall));
+    CHECK(recomp_audio_output_set_voice_routing(4, 2, stereo_dry, wet_send));
+    for (int i = 0; i < 3; ++i) {
+        recomp_audio_output_test_retry_now();
+        play(4);
+        CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    }
+    CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+    play(4);
+    CHECK(!recomp_audio_output_enabled());  // throttled
+    recomp_audio_output_test_retry_now();
+    std::thread([&] { play(4); }).join();
+    CHECK(!recomp_audio_output_enabled());  // only the owner thread opens
+    play(4);
+    CHECK(recomp_audio_output_enabled());
+    const auto reverb_sounds = [&] {
+        ReverbProbeGuard probe;
+        std::vector<float> block(480 * 2, 0.0f);
+        block[0] = block[1] = 1.0f;
+        bool sounds = false;
+        for (int i = 0; i < 20; ++i) {
+            recomp_audio_output_test_reverb_postmix(2, 48000, block.data(),
+                static_cast<int>(block.size() * sizeof(float)));
+            for (float &sample : block) { sounds |= sample != 0.0f; sample = 0.0f; }
+        }
+        return sounds;
+    };
+    CHECK(reverb_sounds());
+
+    // Wet device loss detected on an already-bound looping voice without
+    // opening a new slot: dry playback continues and reverb recovers.
+    CHECK(recomp_audio_output_set_voice_routing(0, 2, stereo_dry, silent_wet));
+    play(0);
+    play(4);
+    const void *const dry_stream_0 = recomp_audio_output_test_voice_stream(0);
+    const void *const dry_stream_4 = recomp_audio_output_test_voice_stream(4);
+    CHECK(dry_stream_0 != nullptr && recomp_audio_output_test_voice_wet_stream(0) == nullptr);
+    CHECK(dry_stream_4 != nullptr && recomp_audio_output_test_voice_wet_stream(4) != nullptr);
+    const uint64_t dry_bytes_4_detach = recomp_audio_output_test_voice_bytes(4);
+    recomp_audio_output_test_lose_reverb_device();
+    std::thread([&] { play(4); }).join();  // detached wet stream detected on existing slot
+    CHECK(recomp_audio_output_enabled() && recomp_audio_output_ready());
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_wet_stream(4) == nullptr);
+    CHECK(recomp_audio_output_test_voice_bytes(4) > dry_bytes_4_detach);
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    const uint64_t dry_bytes_4_throttled = recomp_audio_output_test_voice_bytes(4);
+    play(4);
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_bytes(4) > dry_bytes_4_throttled);
+    recomp_audio_output_test_retry_now();
+    play(4);
+    CHECK(recomp_audio_output_enabled() && reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_wet_stream(4) != nullptr);
+
+    // Wet bind failure on a new slot closes only reverb: healthy dry voices
+    // keep playing, and reverb recovers once the retry window passes.
+    CHECK(recomp_audio_output_set_voice_routing(6, 2, stereo_dry, wet_send));
+    recomp_audio_output_test_lose_reverb_device();
+    play(6);  // wet bind fails; dry stream still opens and plays
+    CHECK(recomp_audio_output_enabled() && recomp_audio_output_ready());
+    CHECK(recomp_audio_output_test_voice_stream(6) != nullptr);
+    CHECK(recomp_audio_output_test_voice_wet_stream(6) == nullptr);
+    CHECK(recomp_audio_output_test_voice_bytes(6) > 0);
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_wet_stream(4) == nullptr);
+    const uint64_t dry_bytes_0_before = recomp_audio_output_test_voice_bytes(0);
+    const uint64_t dry_bytes_4_before = recomp_audio_output_test_voice_bytes(4);
+    play(0);
+    play(4);
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());  // throttled, dry still plays
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_bytes(0) > dry_bytes_0_before);
+    CHECK(recomp_audio_output_test_voice_bytes(4) > dry_bytes_4_before);
+    recomp_audio_output_test_retry_now();
+    std::thread([&] { play(4); }).join();
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());  // only the owner thread reopens reverb
+    play(4);
+    CHECK(recomp_audio_output_enabled() && reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_wet_stream(4) != nullptr);
+
+    // Wet data-submission failure also preserves dry voices and recovers reverb.
+    const uint64_t dry_bytes_4_put = recomp_audio_output_test_voice_bytes(4);
+    recomp_audio_output_test_fail_wet_put(1);
+    play(4);
+    recomp_audio_output_test_fail_wet_put(0);
+    CHECK(recomp_audio_output_enabled() && recomp_audio_output_ready());
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_wet_stream(4) == nullptr);
+    CHECK(recomp_audio_output_test_voice_bytes(4) > dry_bytes_4_put);
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    const uint64_t dry_bytes_0_after_put = recomp_audio_output_test_voice_bytes(0);
+    const uint64_t dry_bytes_4_after_put = recomp_audio_output_test_voice_bytes(4);
+    play(0);
+    play(4);
+    CHECK(recomp_audio_output_enabled() && !reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_bytes(0) > dry_bytes_0_after_put);
+    CHECK(recomp_audio_output_test_voice_bytes(4) > dry_bytes_4_after_put);
+    recomp_audio_output_test_retry_now();
+    play(4);
+    CHECK(recomp_audio_output_enabled() && reverb_sounds());
+    CHECK(recomp_audio_output_test_voice_stream(0) == dry_stream_0);
+    CHECK(recomp_audio_output_test_voice_stream(4) == dry_stream_4);
+    CHECK(recomp_audio_output_test_voice_wet_stream(4) != nullptr);
+
+    // Main device loss detected on an already-open slot, even from a background
+    // thread: enabled flips false immediately before the owner runs initialize.
+    recomp_audio_output_test_lose_device();
+    std::thread([&] { play(4); }).join();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    CHECK(recomp_audio_output_set_voice_routing(4, 2, wet_send, wet_send));
+    CHECK(recomp_audio_output_set_reverb(&hall));
+    play(4);
+    CHECK(!recomp_audio_output_enabled() && !reverb_sounds());
+    recomp_audio_output_test_retry_now();
+    play(4);
+    CHECK(recomp_audio_output_enabled() && reverb_sounds());
+
+    // Main device loss on a new voice bind also flips enabled false immediately.
+    recomp_audio_output_test_lose_device();
+    std::thread([&] { play(5); }).join();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_ready() && !recomp_audio_output_enabled());
+    recomp_audio_output_test_retry_now();
+    play(4);
+    CHECK(recomp_audio_output_enabled() && reverb_sounds());
+    recomp_audio_output_shutdown();
+    CHECK(!recomp_audio_output_ready());
+
+    // Reopening capture on a different device format converts incoming blocks
+    // to the original WAV format, flushes them in order when the original
+    // format returns without reattaching, and stops feeding a failed converter
+    // until it is replaced.
+    recomp_audio_output_test_reset();
+    char reopen_capture[] = "/tmp/recomp_reopen_capture_XXXXXX";
+    const int reopen_fd = mkstemp(reopen_capture);
+    CHECK(reopen_fd >= 0);
+    close(reopen_fd);
+    unlink(reopen_capture);
+    setenv("RECOMP_AUDIO_CAPTURE", reopen_capture, 1);
+    recomp_audio_output_initialize();
+    CHECK(recomp_audio_output_enabled() != 0);
+    {
+        DumpProbeGuard dump_probe;
+        recomp_audio_output_test_reattach_capture(6, 44100);
+        std::vector<float> reopened_block(441 * 6, 0.0f);
+        for (size_t f = 0; f < 441; ++f) {
+            reopened_block[f * 6 + 0] = 0.5f;
+            reopened_block[f * 6 + 1] = 0.5f;
+        }
+        recomp_audio_output_test_dump_postmix(6, 44100, reopened_block.data(),
+            static_cast<int>(reopened_block.size() * sizeof(float)));
+        // Original format returns on the live callback without reattaching:
+        // pending converted frames flush first, then direct copy resumes.
+        std::vector<float> direct_block(240 * 2, -0.5f);
+        recomp_audio_output_test_dump_postmix(2, 48000, direct_block.data(),
+            static_cast<int>(direct_block.size() * sizeof(float)));
+        // A converter read failure stops feeding the failed converter until
+        // it is replaced, and reports the error once outside the callback.
+        recomp_audio_output_test_fail_dump_read(1);
+        recomp_audio_output_test_dump_postmix(6, 44100, reopened_block.data(),
+            static_cast<int>(reopened_block.size() * sizeof(float)));
+        recomp_audio_output_test_fail_dump_read(0);
+        CHECK(recomp_audio_output_test_dump_converter_failed() != 0);
+        CHECK(recomp_audio_output_test_dump_converter_queued() == 0);
+        recomp_audio_output_test_dump_postmix(6, 44100, reopened_block.data(),
+            static_cast<int>(reopened_block.size() * sizeof(float)));
+        CHECK(recomp_audio_output_test_dump_converter_failed() != 0);
+        CHECK(recomp_audio_output_test_dump_converter_queued() == 0);
+        recomp_audio_output_initialize();  // reports conversion error once on owner thread
+        recomp_audio_output_test_reattach_capture(6, 44100);  // replaces converter and clears failure
+        CHECK(recomp_audio_output_test_dump_converter_failed() == 0);
+        std::vector<float> recovered_block(441 * 6, 0.0f);
+        for (size_t f = 0; f < 441; ++f) {
+            recovered_block[f * 6 + 0] = 0.75f;
+            recovered_block[f * 6 + 1] = 0.75f;
+        }
+        recomp_audio_output_test_dump_postmix(6, 44100, recovered_block.data(),
+            static_cast<int>(recovered_block.size() * sizeof(float)));
+        CHECK(recomp_audio_output_test_dump_converter_failed() == 0);
+    }
+    recomp_audio_output_shutdown();
+    unsetenv("RECOMP_AUDIO_CAPTURE");
+    FILE *reopen_wav = std::fopen(reopen_capture, "rb");
+    CHECK(reopen_wav != nullptr);
+    uint16_t reopen_channels = 0;
+    uint32_t reopen_rate = 0;
+    std::fseek(reopen_wav, 22, SEEK_SET);
+    CHECK(std::fread(&reopen_channels, sizeof reopen_channels, 1, reopen_wav) == 1);
+    CHECK(std::fread(&reopen_rate, sizeof reopen_rate, 1, reopen_wav) == 1);
+    CHECK(reopen_channels == 2 && reopen_rate == 48000);
+    std::fseek(reopen_wav, 44, SEEK_SET);
+    float converted_frame[2];
+    int first_converted = 0, direct_after_converted = 0, recovered_after_direct = 0;
+    int stage = 0;
+    while (std::fread(converted_frame, sizeof converted_frame, 1, reopen_wav) == 1) {
+        if (stage == 0) {
+            if (converted_frame[0] > 0.1f && converted_frame[1] > 0.1f) ++first_converted;
+            else if (first_converted > 200 && converted_frame[0] < -0.4f && converted_frame[1] < -0.4f) {
+                stage = 1;
+                ++direct_after_converted;
+            }
+        } else if (stage == 1) {
+            if (converted_frame[0] < -0.4f && converted_frame[1] < -0.4f) ++direct_after_converted;
+            else if (direct_after_converted >= 200 && converted_frame[0] > 0.2f && converted_frame[1] > 0.2f) {
+                stage = 2;
+                ++recovered_after_direct;
+            }
+        } else if (converted_frame[0] > 0.2f && converted_frame[1] > 0.2f) {
+            ++recovered_after_direct;
+        }
+    }
+    std::fclose(reopen_wav);
+    unlink(reopen_capture);
+    CHECK(first_converted > 200);
+    CHECK(direct_after_converted == 240);
+    CHECK(recovered_after_direct > 200);
 
     // Reset attempted flag for muted lifecycle test
     recomp_audio_output_test_reset();

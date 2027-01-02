@@ -3,6 +3,7 @@
 #include "christie.h"
 #include "costume_menu.h"
 #include "costume_picture.h"
+#include "costume_accessory.h"
 #include "costume_select.h"
 #include "extra_costumes.h"
 #include "input_host_win32.h"
@@ -46,6 +47,7 @@ uint8_t sideInUse[4], sideSlots[4], padSlots[32];
 uint32_t pads[4][12]; /* held at 0, pressed at 2, repeating at 4 */
 bool hasDisc, starred[4], failedLoad, failStarSave;
 int failIndex = -1;
+int brokenLater = -1; /* failed by its background build, after it was selected */
 unsigned failMask = 0u;
 bool pickerActive[2];
 int chosen[2], confirmations, groupCount, loadAttempts;
@@ -69,6 +71,7 @@ int stubHairOverride[4] = {-1, -1, -1, -1};
 int stubConfirmHairOverride = -99;
 unsigned stubHairs = 1u;
 int stubTakenOutfitGroup = -1;
+int stubTakenVariant = -1;
 bool stubFailRestore = false;
 
 #ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
@@ -102,6 +105,7 @@ bool stubPreviewOutfit(uint32_t menu, uint32_t state, unsigned group, unsigned v
     (void)menu;
     (void)playSfx;
     if (!checkTaken && stubFailRestore) return false;
+    if (checkTaken && static_cast<int>(variant) == stubTakenVariant) return false;
     if (checkTaken && stubTakenOutfitGroup >= 0 && static_cast<int>(group) == stubTakenOutfitGroup)
         return false;
     uint8_t *fields = recomp_memory(state, RECORD_STRIDE);
@@ -132,6 +136,7 @@ unsigned recomp_extra_costumes_list_entries(unsigned character, unsigned side,
             out[i].variant = stubOutfitEntries[i].variant;
             out[i].raw_id = stubOutfitEntries[i].rawId;
             out[i].source = static_cast<RecompCostumeSource>(stubOutfitEntries[i].source);
+            out[i].shares_previous_tile = stubOutfitEntries[i].sharesPreviousTile;
             std::snprintf(out[i].label, sizeof out[i].label, "%s", stubOutfitEntries[i].label);
         }
     }
@@ -172,7 +177,8 @@ uint32_t lastResolveStemUnlocked = 0xffffffffu;
 
 uint8_t characterAt(uint8_t cursor) { return cursor == 15u ? 20u : cursor == 3u ? 7u : cursor == 2u ? 6u : cursor == 0u ? 5u : 0xffu; }
 uint8_t cursorOf(uint8_t character) { return character == 20u ? 15u : character == 7u ? 3u : character == 6u ? 2u : character == 5u ? 0u : 8u; }
-uint8_t groupsOf(uint8_t character) { return character == 20u ? static_cast<uint8_t>(groupCount) : character == 7u ? 3u : 1u; }
+uint8_t helenaGroups = 3u;
+uint8_t groupsOf(uint8_t character) { return character == 20u ? static_cast<uint8_t>(groupCount) : character == 7u ? helenaGroups : 1u; }
 
 uint32_t arg(unsigned index) { return *recomp_memory_u32(recomp_runtime.registers.esp + 4u * index); }
 
@@ -229,8 +235,35 @@ extern "C" RecompCostumePictureState recomp_costume_picture_copy(uint32_t key, u
     return key == recomp_costume_picture_suit_key(5u, 0u) ? RECOMP_COSTUME_PICTURE_READY : RECOMP_COSTUME_PICTURE_PENDING;
 }
 
+namespace {
+bool accessoriesOn = false;
+int16_t donned[2][RECOMP_ACCESSORY_KINDS];
+}
+
 /* The synthetic pack interleaves a second fighter to check filtering. */
 extern "C" {
+const char *recomp_accessory_item(unsigned index, int *girl, int *kind, int16_t *id)
+{
+    static const struct { const char *name; int girl, kind; int16_t id; } items[] = {
+        {"Headwear 1", 3, RECOMP_ACCESSORY_HEAD, 2000}, {"Headwear 1", 1, RECOMP_ACCESSORY_HEAD, 2000},
+        {"Headwear 2", 3, RECOMP_ACCESSORY_HEAD, 2004}, {"Glasses 1", 3, RECOMP_ACCESSORY_FACE, 2501}};
+    if (!accessoriesOn || index >= 4u) return nullptr;
+    *girl = items[index].girl;
+    *kind = items[index].kind;
+    *id = items[index].id;
+    return items[index].name;
+}
+const char *recomp_accessory_kind_name(int kind)
+{
+    static const char *const names[] = {"Headwear", "Glasses", "Wristwear", "Footwear"};
+    return names[kind];
+}
+int16_t recomp_accessory_worn(unsigned team, int, int kind) { return donned[team][kind]; }
+void recomp_accessory_wear(unsigned team, int girl, int kind, int16_t id)
+{
+    check(team < 2 && girl == 3, "accessories go to the right fighter");
+    donned[team][kind] = id;
+}
 bool recomp_costume_menu_enabled() { return hasDisc; }
 int recomp_costume_menu_girl(uint8_t ch)
 {
@@ -271,6 +304,7 @@ void recomp_costume_menu_set_picker_active(unsigned team, bool active)
     if (team < 2) pickerActive[team] = active;
 }
 void recomp_costume_menu_reset_selection() { chosen[0] = chosen[1] = RECOMP_COSTUME_UNSET; }
+bool recomp_costume_menu_failed(int index) { return index >= 0 && index == brokenLater; }
 bool recomp_costume_menu_select(unsigned team, int girl, int index)
 {
     check(team < 2 && girl == 3 && index != 1, "only the right fighter's suits can be selected");
@@ -391,7 +425,7 @@ int recomp_extra_costume_resolve_stock(unsigned character, unsigned stock_id, un
 bool recomp_extra_costume_resolve_legacy_stock(unsigned character, unsigned orig_stock_group,
     unsigned unlocked, uint8_t *group_out, uint8_t *col_out)
 {
-    if (!stubStockFolded || character != 7u || orig_stock_group != 2u || unlocked < 3u) return false;
+    if (!stubStockFolded || character != 7u || orig_stock_group != 2u || unlocked < 2u) return false;
     if (group_out != nullptr) *group_out = 1u;
     if (col_out != nullptr) *col_out = 1u;
     return true;
@@ -579,7 +613,7 @@ void writePicks(const std::filesystem::path &path, const std::string &text)
     recomp_settings_write(path, text);
 }
 
-RecompOverlayText stepListAt(unsigned recordIndex, uint32_t pressed, uint32_t held = 0u)
+const RecompOverlayText &stepListAt(unsigned recordIndex, uint32_t pressed, uint32_t held = 0u)
 {
     resetStack(RECORDS - 0x18);
     *recomp_memory_u32(STACK + 8) = RECORDS + recordIndex * RECORD_STRIDE;
@@ -588,14 +622,15 @@ RecompOverlayText stepListAt(unsigned recordIndex, uint32_t pressed, uint32_t he
     pads[simulatedPad][4] = pressed | held;
     recomp_select_memory_lookup_manual(0x123e90)();
     check(recomp_runtime.registers.esp == STACK + 4, "choose_costume returns cdecl");
-    RecompOverlayText text{};
+    static RecompOverlayText text;
+    text = {};
     recomp_overlay_take(&text);
     return text;
 }
 
-RecompOverlayText stepList(uint32_t pressed) { return stepListAt(0u, pressed); }
+const RecompOverlayText &stepList(uint32_t pressed) { return stepListAt(0u, pressed); }
 /* A frame on which the held direction repeats. */
-RecompOverlayText holdList(uint32_t held, uint32_t pressed = 0u) { return stepListAt(0u, pressed, held); }
+const RecompOverlayText &holdList(uint32_t held, uint32_t pressed = 0u) { return stepListAt(0u, pressed, held); }
 
 bool test_virtual_row()
 {
@@ -917,6 +952,7 @@ bool test_virtual_row()
     *reinterpret_cast<uint32_t *>(previews) = 0u;
     previews[0x0bu] = 0u;
     previews[0x0cu] = 1u;
+    previews[0x0du] = 5u;
     bankLoaded[0] = 1u;
     cameraSetupCalls = 0;
     lastCameraConfirmed = -1;
@@ -949,6 +985,12 @@ bool test_virtual_row()
         lastCameraConfirmed == 1 && previews[0x0bu] == 0u &&
         *reinterpret_cast<uint16_t *>(previews + 0x08u) == 3u,
         "select_preview_setup_camera hook applies full-body while DOAXBV is active");
+    previews[0x0du] = 9u;
+    resetStack(PREVIEW_BASE);
+    *recomp_memory_u32(STACK + 8u) = 0u;
+    recomp_select_memory_lookup_manual(0x0012ea40u)();
+    check(lastCameraConfirmed == 0, "a man keeps the portrait camera");
+    previews[0x0du] = 5u;
 
     // Leaving DOAXBV via Down restores close-up camera immediately.
     stepList(0x100); // accept suit -> compact DOAXBV row
@@ -1112,6 +1154,11 @@ bool test_extra_costume()
     resetPad(0u, 0xffu);
     setupNewMatch();
     check(record(0u)[3] == 1u && lastIdCol == 1u, "legacy stock group resolves into folded row and column");
+    helenaGroups = 2u; /* past the raw count, but a color of an open outfit */
+    freshRecords();
+    resetPad(0u, 0xffu);
+    check(record(0u)[3] == 1u && lastIdCol == 1u, "legacy pick of an open outfit's color is kept");
+    helenaGroups = 3u;
     for (const char *key : {"s:", "s:abc", "s:1abc", "s:80", "s:258", "s:9999999999999999999999"}) {
         writePicks(path, std::string("{\"pick0Character\":7,\"pick0Costume\":2,\"pick0CostumeKey\":\"") + key + "\"}");
         recomp_select_memory_install(path.string().c_str(), false);
@@ -1266,6 +1313,79 @@ bool test_stage()
     return failures == 0;
 }
 
+bool shows(const RecompOverlaySuitSlot &slot, const char *title, unsigned count, const char *first)
+{
+    return slot.browsing && std::strstr(slot.title, title) != nullptr && slot.tile_count == count &&
+        std::strcmp(slot.tiles[0].label, first) == 0;
+}
+
+RecompOverlaySuitSlot openList(unsigned groups)
+{
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    nextPickSlot = 1u;
+    sideSlots[3] = 0u;
+    padSlots[0] = simulatedPad = 2u;
+    groupCount = static_cast<int>(groups);
+    return stepList(1).suits[1];
+}
+
+/* Accessories have groups after the suits; A puts one on and takes it off.
+   Apart from the other groups' test, whose copies of the overlay nearly fill a
+   debug build's 1 MB stack on Windows. */
+bool test_browser_accessories()
+{
+    constexpr uint32_t RT = 0x8000u;
+    selectedMode = onlineFlag = 0u;
+    hasDisc = true;
+    std::memset(starred, 0, sizeof starred);
+    confirmations = 0;
+    suitOrigins[0] = 0;
+    suitOrigins[2] = 1;
+    suitOrigins[3] = -1;
+    accessoriesOn = true;
+    recomp_select_memory_install(nullptr, false);
+    costume_select::setOutfitProvider(nullptr);
+    check(shows(openList(5u), "< Kasumi's suits >", 1u, "Alpha") && chosen[1] == 0, "accessories do not move the suits");
+    check(shows(stepList(RT).suits[1], "< Ayane's suits >", 1u, "Bravo"), "nor their groups");
+    auto hats = stepList(RT).suits[1];
+    check(shows(hats, "< Headwear >   1/2", 2u, "Headwear 1") && chosen[1] == 2 && donned[1][RECOMP_ACCESSORY_HEAD] == 0 &&
+        hats.tiles[1].picture == recomp_costume_picture_accessory_key(5u, 2u), "opening their group puts none on and keeps the suit");
+    hats = stepList(0x100).suits[1];
+    check(shows(hats, "Headwear", 2u, "Headwear 1 (on)") && donned[1][RECOMP_ACCESSORY_HEAD] == 2000 && confirmations == 0,
+        "A wears it and keeps the browser open");
+    hats = stepList(8).suits[1];
+    check(hats.highlight == 1u && donned[1][RECOMP_ACCESSORY_HEAD] == 2000, "moving on does not change it");
+    hats = stepList(0x100).suits[1];
+    check(shows(hats, "Headwear", 2u, "Headwear 1") && std::strcmp(hats.tiles[1].label, "Headwear 2 (on)") == 0 &&
+        donned[1][RECOMP_ACCESSORY_HEAD] == 2004, "one of each kind at a time");
+    holdList(4);
+    hats = holdList(4, 0x100).suits[1];
+    check(hats.highlight == 0u && donned[1][RECOMP_ACCESSORY_HEAD] == 2000, "A wears one while still scrolling");
+    check(std::strstr(stepList(0x800).suits[1].hint, "swimsuits") != nullptr, "they are not favorites");
+    check(shows(stepList(RT).suits[1], "< Glasses >", 1u, "Glasses 1"), "RT opens the next kind");
+    check(stepList(0x100).suits[1].browsing && donned[1][RECOMP_ACCESSORY_FACE] == 2501, "A wears that kind too");
+    stepList(0x100);
+    check(donned[1][RECOMP_ACCESSORY_FACE] == 0 && donned[1][RECOMP_ACCESSORY_HEAD] == 2000 && donned[0][RECOMP_ACCESSORY_HEAD] == 0,
+        "A again takes it off, for this side alone");
+    const auto dressed = stepList(0x200).suits[1];
+    check(!dressed.browsing && donned[1][RECOMP_ACCESSORY_HEAD] == 2000, "Back keeps what she wears");
+    costume_select::reset();
+    openList(5u);
+    stepList(RT);
+    stepList(RT);
+    brokenLater = chosen[1];
+    const auto lost = stepList(0).suits[1];
+    check(brokenLater == 2 && !lost.active && !lost.browsing && chosen[1] == -1 &&
+        std::strstr(lost.title, "Could not load suit") != nullptr, "a suit that fails behind the accessories ends the browser");
+    brokenLater = -1;
+    accessoriesOn = false;
+    std::memset(donned, 0, sizeof donned);
+    return failures == 0;
+}
+
 bool test_browser_filters()
 {
     selectedMode = onlineFlag = 0u;
@@ -1286,21 +1406,6 @@ bool test_browser_filters()
     suitOrigins[2] = 1;
     suitOrigins[3] = -1;
 
-    auto shows = [](const RecompOverlaySuitSlot &slot, const char *title, unsigned count, const char *first) {
-        return slot.browsing && std::strstr(slot.title, title) != nullptr && slot.tile_count == count &&
-            std::strcmp(slot.tiles[0].label, first) == 0;
-    };
-    auto openList = [](unsigned groups) {
-        freshRecords();
-        record(0)[0x12] = nextCharacter = 5u;
-        record(0)[0x14] = nextCursor = 0u;
-        record(0)[0] = 0u;
-        nextPickSlot = 1u;
-        sideSlots[3] = 0u;
-        padSlots[0] = simulatedPad = 2u;
-        groupCount = static_cast<int>(groups);
-        return stepList(1).suits[1];
-    };
     constexpr uint32_t LT = 0x4000u, RT = 0x8000u;
 
     /* 1) Without an OutfitProvider only the DOAXBV groups exist, and a suit of
@@ -1362,13 +1467,13 @@ bool test_browser_filters()
         stubLastPreviewGroup == 2 && doa3.tiles[0].picture == recomp_costume_picture_costume_key(5u, 80u),
         "LT skips the empty DOA4 group and names the costume's game");
     auto doa1u = stepList(LT).suits[1];
-    check(shows(doa1u, "< DOA1U >", 2u, "COS. 5") && std::strcmp(doa1u.tiles[1].label, "COS. 5/2") == 0 &&
-        stubLastPreviewGroup == 4 && stubLastPreviewVariant == 0, "DOA1U group shows both colors of its row");
+    check(shows(doa1u, "< DOA1/DOA1U >", 2u, "COS. 5") && std::strcmp(doa1u.tiles[1].label, "COS. 5/2") == 0 &&
+        stubLastPreviewGroup == 4 && stubLastPreviewVariant == 0, "DOA1/DOA1U group shows both colors of its row");
     check(stepList(8).suits[1].highlight == 1u && stubLastPreviewVariant == 1, "Right wears the second color");
     check(shows(stepList(LT).suits[1], "< DOA2U >", 2u, "COS. 1") && stubLastPreviewGroup == 0 && chosen[1] == -1,
         "DOA2U group previews COS. 1 with the swimsuit cleared");
     auto starCostume = stepList(0x800).suits[1];
-    check(!starred[0] && std::strstr(starCostume.hint, "DOAXBV") != nullptr,
+    check(!starred[0] && std::strstr(starCostume.hint, "swimsuits") != nullptr,
         "starring a DOA2U outfit shows notice without modifying favorites");
     check(stepList(8).suits[1].highlight == 1u && record(0)[0] == 1u, "Right previews COS. 2");
 
@@ -1406,7 +1511,7 @@ bool test_browser_filters()
     /* Back restores the suit, base group and scope, and stays open until it can. */
     stepList(0x400);
     stepList(RT); // DOA2U
-    stepList(RT); // DOA1U
+    stepList(RT); // DOA1/DOA1U
     check(shows(stepList(RT).suits[1], "< DOA3 >", 1u, "COS. 3") && record(0)[0] == 2u, "RT walks the games in order");
     stubFailRestore = true;
     auto restoreFailed = stepList(0x200).suits[1];
@@ -1623,8 +1728,118 @@ bool test_browser_filters()
         "online mode preserves native costume list without browser filters or pictures");
     recomp_select_memory_set_online(false);
 
+    /* 3) Without DOAXBV suits, and for fighters who have none, it browses the costume list alone. */
+    stubOutfitEntryCount = 4u;
+    stubOutfitEntries[0] = {0u, 0u, 0u, costume_select::OutfitSource::Doa2u, "COS. 1"};
+    stubOutfitEntries[1] = {1u, 0u, 1u, costume_select::OutfitSource::Doa2u, "COS. 2"};
+    stubOutfitEntries[2] = {2u, 0u, 80u, costume_select::OutfitSource::Doa1, "COS. 3"};
+    stubOutfitEntries[3] = {3u, 0u, 81u, costume_select::OutfitSource::Doa1u, "COS. 4"};
+    for (const bool disc : {false, true}) {
+        hasDisc = disc;
+        setupNewMatch();
+        costume_select::reset();
+        openList(3u);
+        costume_select::reset();
+        chosen[1] = -1;
+        record(0)[0] = 0u;
+        record(0)[0x12] = nextCharacter = disc ? 6u : 5u;
+        const auto plain = stepList(1).suits[1];
+        check(shows(plain, "< DOA2U >", 2u, "COS. 1") && stubLastPreviewGroup == 0 &&
+            std::strstr(plain.hint, "Star") == nullptr, "opens on the worn costume, with no hint for suits");
+        const auto unchanged = stepList(0x400).suits[1];
+        check(unchanged.browsing && shows(unchanged, "< DOA2U >", 2u, "COS. 1") && stepList(0x800).suits[1].browsing,
+            "X and Y have no favorites to show");
+        check(shows(stepList(RT).suits[1], "< DOA1/DOA1U >", 2u, "COS. 3"), "RT changes game; DOA1 and DOA1U share a group");
+        const auto closed = stepList(0x200).suits[1];
+        check(closed.visible && !closed.active && !closed.browsing && record(0)[0] == 0u &&
+            std::strstr(closed.title, "All costumes") != nullptr, "Back returns to the costume worn before");
+        check(stepList(1).suits[1].browsing, "Up from the first costume opens it again");
+        stepList(RT);
+        const auto picked = stepList(0x100).suits[1];
+        check(!picked.active && !picked.browsing && record(0)[0] == 2u && chosen[1] == -1, "A wears the costume");
+        record(0)[0] = 3u;
+        const auto last = stepList(2).suits[1];
+        check(shows(last, "< DOA1/DOA1U >", 2u, "COS. 3") && last.highlight == 1u, "Down from the last costume opens on it");
+        check(!stepList(0x200).suits[1].browsing && record(0)[0] == 3u, "and Back returns to it");
+
+        /* Another player may hold the costume worn. */
+        record(0)[0] = 0u;
+        stubTakenOutfitGroup = 0;
+        const auto next = stepList(1).suits[1];
+        check(shows(next, "< DOA2U >", 2u, "COS. 1") && next.highlight == 1u && record(0)[0] == 1u,
+            "opens on the next free costume");
+        check(!stepList(0x100).suits[1].active && record(0)[0] == 1u, "and A wears that one");
+        for (unsigned i = 0u; i < 4u; ++i) stubOutfitEntries[i].group = i < 3u ? 0u : 3u;
+        costume_select::reset();
+        record(0)[0] = 0u;
+        check(stepList(1).suits[1].browsing && record(0)[0] == 3u, "however many are taken");
+        stepList(0x200);
+        stubOutfitEntryCount = 1u;
+        costume_select::reset();
+        record(0)[0] = 0u;
+        check(!stepList(1).suits[1].browsing, "nothing free to show");
+        stubTakenOutfitGroup = -1;
+        record(0)[0] = 0u;
+        check(stepList(1).suits[1].browsing, "and it opens once the costume is free again");
+        stepList(0x200);
+        stubOutfitEntryCount = 4u;
+        for (unsigned i = 0u; i < 4u; ++i) stubOutfitEntries[i].group = static_cast<uint8_t>(i);
+    }
+
     costume_select::setOutfitProvider(nullptr);
     stubOutfitEntryCount = 0u;
+    /* A background build can fail after its suit was picked. */
+    suitOrigins[2] = suitOrigins[3] = 0; /* one group with another suit to step to */
+    recomp_select_memory_install(nullptr, false);
+    costume_select::setOutfitProvider(nullptr);
+    openList(19);
+    const int picked = chosen[1];
+    brokenLater = failIndex = picked;
+    stepList(0);
+    const int fallback = chosen[1];
+    check(picked >= 0 && fallback >= 0 && fallback != picked, "a suit that fails after being picked steps on");
+    check(!stepList(0x200).suits[1].browsing && chosen[1] == fallback, "and Back closes the browser on the fallback");
+    const int confirmed = confirmations;
+    brokenLater = failIndex = fallback;
+    const auto swapped = stepList(0x100).suits[1];
+    check(swapped.active && confirmations == confirmed && chosen[1] >= 0 && chosen[1] != fallback,
+        "A pressed on a suit that just failed does not confirm its replacement");
+    brokenLater = chosen[1];
+    failMask = 0xffffffffu;
+    const auto none = stepList(0x100).suits[1];
+    check(!none.active && !none.browsing && confirmations == confirmed && chosen[1] == -1 &&
+        std::strstr(none.title, "Could not load suit") != nullptr, "with no suit left the picker goes back to stock");
+    failMask = 0u;
+    brokenLater = failIndex = -1;
+
+    /* The suit Back returns to can fail while another group's is worn, or none. */
+    suitOrigins[2] = 1;
+    costume_select::reset();
+    openList(19);
+    stepList(0x100); /* accept, so the row keeps to this suit's group */
+    stepList(0x400);
+    const int left = chosen[1];
+    for (int i = 0; i < 8 && chosen[1] != 2; ++i) stepList(RT);
+    brokenLater = failIndex = left;
+    const auto kept = stepList(0x200).suits[1];
+    check(kept.active && !kept.browsing && chosen[1] == 2 && std::strstr(kept.title, "Bravo") != nullptr,
+        "Back names the worn suit from another group");
+    brokenLater = failIndex = -1;
+    stubOutfitEntryCount = 1u;
+    recomp_select_memory_install(nullptr, false);
+#ifndef RECOMP_EXTRA_COSTUMES_HAS_SOURCE_METADATA
+    costume_select::setOutfitProvider(&provider);
+#endif
+    openList(19);
+    const int before = chosen[1];
+    for (int i = 0; i < 8 && chosen[1] >= 0; ++i) stepList(RT);
+    brokenLater = failIndex = before;
+    const auto stock = stepList(0x200).suits[1];
+    check(before >= 0 && !stock.active && !stock.browsing && chosen[1] == -1, "Back to a failed suit from stock stays on stock");
+    brokenLater = failIndex = -1;
+    stubOutfitEntryCount = 0u;
+    costume_select::setOutfitProvider(nullptr);
+
     nextPickSlot = 0xffffffffu;
     hasDisc = false;
     return failures == 0;
@@ -1847,6 +2062,65 @@ bool test_christie_earn_mode_count()
     return failures == 0;
 }
 
+bool test_native_variant_hint()
+{
+    selectedMode = onlineFlag = 0u;
+    hasDisc = false;
+    std::memset(stubSelectedVariant, 0, sizeof stubSelectedVariant);
+    recomp_select_memory_install(nullptr, false);
+    costume_select::reset();
+    freshRecords();
+    record(0)[0x12] = nextCharacter = 5u;
+    record(0)[0x14] = nextCursor = 0u;
+    record(0)[0] = 0u;
+    nextPickSlot = 1u;
+    sideSlots[3] = 0u;
+    padSlots[0] = simulatedPad = 2u;
+    groupCount = 2;
+
+    stubOutfitEntryCount = 4u;
+    stubOutfitEntries[0] = {0u, 0u, 0u, costume_select::OutfitSource::Doa2u, "COS. 1"};
+    stubOutfitEntries[1] = {1u, 0u, 1u, costume_select::OutfitSource::Doa2u, "COS. 2"};
+    stubOutfitEntries[2] = {1u, 1u, 80u, costume_select::OutfitSource::Doa3, "COS. 2/2"};
+    stubOutfitEntries[3] = {1u, 2u, 81u, costume_select::OutfitSource::Doa4, "COS. 2/3"};
+    const uint8_t hintSide = record(0)[0x18];
+    stubSelectedVariant[hintSide] = 0u;
+
+    const auto single = stepList(0u).suits[1];
+    check(single.visible && !single.active && single.hint[0] == '\0',
+        "single-variant COS. row shows no Left/Right variant hint");
+    record(0)[0] = 1u;
+    const auto multi0 = stepList(0u).suits[1];
+    check(multi0.visible && !multi0.active &&
+        std::strcmp(multi0.hint, "< Left/Right >   COS. 2   1/3") == 0,
+        "multi-variant COS. row shows Left/Right count");
+    stubSelectedVariant[hintSide] = 2u;
+    const auto multi2 = stepList(0u).suits[1];
+    check(std::strcmp(multi2.hint, "< Left/Right >   COS. 2   3/3") == 0,
+        "multi-variant COS. hint tracks the selected variant");
+
+    costume_select::reset();
+    record(0)[0x12] = nextCharacter = 21u;
+    stubOutfitEntryCount = 5u;
+    stubOutfitEntries[4] = {1u, 3u, 82u, costume_select::OutfitSource::Doa4, "COS. 2/4", true};
+    stubSelectedVariant[hintSide] = 3u;
+    const auto pair = stepList(2).suits[1];
+    check(pair.browsing && pair.tile_count == 1u && std::strcmp(pair.tiles[0].label, "COS. 2/3+4") == 0 &&
+        stubLastPreviewVariant == 3, "one blue maid tile preserves the worn alternate");
+    const auto accepted = stepList(0x100).suits[1];
+    check(!accepted.active && std::strstr(accepted.hint, "4/4"), "the native row still cycles all four variants");
+    stubTakenVariant = 3;
+    check(stepList(2).suits[1].browsing && stubLastPreviewVariant == 2,
+        "the shared tile previews its free variant in a mirror match");
+    stubTakenVariant = -1;
+    stepList(0x200);
+
+    stubSelectedVariant[hintSide] = 0u;
+    stubOutfitEntryCount = 0u;
+    nextPickSlot = 0xffffffffu;
+    return failures == 0;
+}
+
 } // namespace
 
 int main()
@@ -1862,7 +2136,9 @@ int main()
     if (!test_online_stands_down()) return 1;
     if (!test_stage()) return 1;
     if (!test_virtual_row()) return 1;
+    if (!test_browser_accessories()) return 1;
     if (!test_browser_filters()) return 1;
+    if (!test_native_variant_hint()) return 1;
     if (!test_preview_camera_framing()) return 1;
     return failures == 0 ? 0 : 1;
 }

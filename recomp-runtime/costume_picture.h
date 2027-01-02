@@ -26,6 +26,10 @@ static inline uint32_t recomp_costume_picture_suit_key(uint8_t character, unsign
 {
     return 0x80000000u | (uint32_t)(character & 0x3fu) << 24 | (pack_index & 0xffffu);
 }
+static inline uint32_t recomp_costume_picture_accessory_key(uint8_t character, unsigned pack_index)
+{
+    return recomp_costume_picture_suit_key(character, pack_index) | 0x10000u;
+}
 static inline uint32_t recomp_costume_picture_costume_key(uint8_t character, uint8_t raw_id)
 {
     return 0xc0000000u | (uint32_t)(character & 0x3fu) << 24 | raw_id;

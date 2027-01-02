@@ -76,6 +76,7 @@ typedef struct RecompOverlaySuitSlot {
     /* native_list tracks the game's own costume list on a side that has no
        swimsuit overlay, so the browser can avoid docking over it. */
     bool visible, active, browsing, native_list;
+    bool costumes_only; /* no DOAXBV suits, so no swimsuit on its badge */
     unsigned columns, tile_count, highlight;
     char title[RECOMP_OVERLAY_LINE_SIZE];
     char current[RECOMP_OVERLAY_LINE_SIZE]; /* the highlighted costume, or why there is none */

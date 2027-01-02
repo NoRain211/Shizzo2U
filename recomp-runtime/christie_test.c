@@ -209,6 +209,7 @@ void sub_00122FA0(void)
 void sub_00025220(void) { stats_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000140D0(void) { ai_index = *b(STAT_INDEX + CHRISTIE); }
 void sub_000BD120(void) { recomp_runtime.registers.eax = 0x2a0018u; }
+void sub_00127580(void) { recomp_runtime.registers.eax = 0x1a30000u; recomp_runtime.registers.esp += 4u; }
 void sub_000BD240(void) { recomp_runtime.registers.eax = 0x2a0036u; }
 void sub_00110B70(void)
 {
@@ -455,6 +456,9 @@ void sub_002FDC30(void)
 
 unsigned cmd_list_calls;
 uint32_t cmd_list_seen[4];
+unsigned cmd_list_header_calls;
+uint32_t cmd_list_header_sit;
+uint32_t cmd_list_header_texts[6];
 static void record_cmd_list(void)
 {
     ++cmd_list_calls;
@@ -468,6 +472,14 @@ void sub_0028B4C0(void) { record_cmd_list(); }
 void sub_0028B590(void) { record_cmd_list(); }
 void sub_0028B760(void) { record_cmd_list(); }
 void sub_0028B8F0(void) { record_cmd_list(); }
+void sub_0028CF30(void)
+{
+    ++cmd_list_header_calls;
+    const uint32_t entry = argument(0u);
+    cmd_list_header_sit = entry != 0u ? *u(entry + 8u) : 0xffffffffu;
+    for (unsigned i = 0u; i < 6u; ++i)
+        cmd_list_header_texts[i] = *u(LOCALIZED_TEXT_TABLE + (CMD_LIST_CROUCH_TEXT_ID * 6u + i) * 4u);
+}
 void sub_0028D3C0(void) { record_cmd_list(); }
 void sub_0028D580(void) { record_cmd_list(); }
 void sub_0028D960(void) { record_cmd_list(); }
@@ -481,6 +493,12 @@ void recomp_runner_sprite_argb(unsigned slot, unsigned log_width, unsigned log_h
         face_slot[faces_made] = slot;
         face_texel[faces_made++] = argb[64u * 64u - 1u];
     }
+}
+static uint32_t team_icon_texture[2];
+void recomp_runner_sprite_cell(unsigned slot, uint32_t texture, int left, int top, int right, int bottom)
+{
+    if (slot - RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON < 2u && right - left == 60 && bottom - top == 33)
+        team_icon_texture[slot - RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON] = texture;
 }
 void recomp_runner_sprite_size(unsigned slot, int width, int height)
 {
@@ -660,34 +678,67 @@ void write_edges(const char *folder)
     fclose(file);
 }
 
-/* Synthetic command_list.bin: 1 entry on page 0 ("Jab", sit=0x31, inp="6F", move 0x141),
-   title "CHRISTIE", matching christie_tables.command_list layout. */
-static void write_command_list(const char *folder)
+/* Synthetic command_list.bin matching christie_tables.command_list:
+   flags=0 -> legacy 40-byte header, flags=1 -> 64-byte header with 6 localized
+   "While running" UTF-16LE strings; 2 entries on page 0 ("Jab" sit=0x31,
+   "Slide" sit=0x39). */
+void write_command_list(const char *folder, uint8_t flags, bool bad_running_off)
 {
-    uint8_t blob[40u + 48u + 4u + 18u + 8u + 6u];
+    uint8_t blob[512];
     memset(blob, 0, sizeof blob);
-    const uint32_t entry_off = 40u, mv_base = 88u, mv_last = 90u;
-    const uint32_t title_off = 92u, en_off = 110u, inp_off = 118u;
-    blob[0] = 1u; /* counts[0] = 1, pages 1..6 = 0 */
-    memcpy(blob + 8u, &entry_off, 4u);
-    memcpy(blob + 36u, &title_off, 4u);
-    const uint32_t sit = 0x31u;
-    memcpy(blob + entry_off + 0u, &en_off, 4u);
-    memcpy(blob + entry_off + 8u, &sit, 4u);
-    memcpy(blob + entry_off + 12u, &inp_off, 4u);
-    memcpy(blob + entry_off + 20u, &mv_last, 4u);
-    const uint16_t seq[2] = {0xffffu, 0x0141u};
-    memcpy(blob + mv_base, seq, sizeof seq);
+    const uint32_t hdr = flags != 0u ? 64u : 40u;
+    const uint32_t entry0 = hdr, entry1 = hdr + 48u;
+    const uint32_t mv0_base = entry1 + 48u, mv0_last = mv0_base + 2u;
+    const uint32_t mv1_base = mv0_base + 4u, mv1_last = mv1_base + 2u;
+    uint32_t pos = mv1_base + 4u;
+    const uint32_t title_off = pos;
     const uint16_t title[] = {'C', 'H', 'R', 'I', 'S', 'T', 'I', 'E', 0u};
-    const uint16_t en[] = {'J', 'a', 'b', 0u};
-    const uint16_t inp[] = {'6', 'F', 0u};
-    memcpy(blob + title_off, title, sizeof title);
-    memcpy(blob + en_off, en, sizeof en);
-    memcpy(blob + inp_off, inp, sizeof inp);
+    memcpy(blob + pos, title, sizeof title); pos += (uint32_t)sizeof title;
+    const uint32_t en0_off = pos;
+    const uint16_t en0[] = {'J', 'a', 'b', 0u};
+    memcpy(blob + pos, en0, sizeof en0); pos += (uint32_t)sizeof en0;
+    const uint32_t inp0_off = pos;
+    const uint16_t inp0[] = {'6', 'F', 0u};
+    memcpy(blob + pos, inp0, sizeof inp0); pos += (uint32_t)sizeof inp0;
+    const uint32_t en1_off = pos;
+    const uint16_t en1[] = {'S', 'l', 'i', 'd', 'e', 0u};
+    memcpy(blob + pos, en1, sizeof en1); pos += (uint32_t)sizeof en1;
+    const uint32_t inp1_off = pos;
+    const uint16_t inp1[] = {'2', '_', 'K', 0u};
+    memcpy(blob + pos, inp1, sizeof inp1); pos += (uint32_t)sizeof inp1;
+    uint32_t run_offs[6] = {0};
+    if (flags != 0u) {
+        for (uint32_t lang = 0u; lang < 6u; ++lang) {
+            run_offs[lang] = pos;
+            const uint16_t txt[3] = {'R', (uint16_t)('0' + lang), 0u};
+            memcpy(blob + pos, txt, sizeof txt);
+            pos += (uint32_t)sizeof txt;
+        }
+        if (bad_running_off) run_offs[5] = 4u;
+    }
+    const uint32_t size = (pos + 3u) & ~3u;
+    blob[0] = 2u; /* counts[0] = 2, pages 1..6 = 0 */
+    blob[7] = flags;
+    memcpy(blob + 8u, &entry0, 4u);
+    memcpy(blob + 36u, &title_off, 4u);
+    if (flags != 0u) memcpy(blob + 40u, run_offs, sizeof run_offs);
+    const uint32_t sit0 = 0x31u, sit1 = 0x39u;
+    memcpy(blob + entry0 + 0u, &en0_off, 4u);
+    memcpy(blob + entry0 + 8u, &sit0, 4u);
+    memcpy(blob + entry0 + 12u, &inp0_off, 4u);
+    memcpy(blob + entry0 + 20u, &mv0_last, 4u);
+    memcpy(blob + entry1 + 0u, &en1_off, 4u);
+    memcpy(blob + entry1 + 8u, &sit1, 4u);
+    memcpy(blob + entry1 + 12u, &inp1_off, 4u);
+    memcpy(blob + entry1 + 20u, &mv1_last, 4u);
+    const uint16_t seq0[2] = {0xffffu, 0x0141u};
+    const uint16_t seq1[2] = {0xffffu, 0x0133u};
+    memcpy(blob + mv0_base, seq0, sizeof seq0);
+    memcpy(blob + mv1_base, seq1, sizeof seq1);
     char path[256];
     snprintf(path, sizeof path, "%s/command_list.bin", folder);
     FILE *file = fopen(path, "wb");
-    if (file == NULL || fwrite(blob, 1u, sizeof blob, file) != sizeof blob) abort();
+    if (file == NULL || fwrite(blob, 1u, size, file) != size) abort();
     fclose(file);
 }
 
@@ -1583,7 +1634,7 @@ int main(void)
     const uint64_t digest_no_cmd = recomp_christie_digest();
     write_cameras(folder);
     write_throw_cameras(folder);
-    write_command_list(folder);
+    write_command_list(folder, 1u, false);
     expect("digest covers cameras and command_list.bin",
         digest_no_cmd != 0u && recomp_christie_digest() != digest_no_cmd);
     recomp_christie_install_assets();
@@ -1767,6 +1818,16 @@ int main(void)
     expect("her tag panel face", call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0085u && last_esp_delta == 4 &&
         call(0x000bd120u, 1u, 0u, 0u, 0u) == 0x2a0018u &&
         call(0x000bd120u, 1u, KASUMI, 0u, 0u) == 0x2a0018u);
+    uint32_t team_icon[3];
+    for (uint32_t i = 0u; i < 3u; ++i) {
+        recomp_runtime.registers.eax = 0xabcd00u | (i < 2u ? CHRISTIE : KASUMI);
+        team_icon[i] = call(0x00127580u, 1u, i & 1u, 0u, 0u);
+        expect("team icon stack", last_esp_delta == 4);
+    }
+    expect("team icons", team_icon[0] == recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON_ALT) &&
+        team_icon[1] == recomp_runner_sprite_id(RECOMP_RUNNER_SPRITE_CHRISTIE_TEAM_ICON) &&
+        team_icon[2] == 0x1a30000u);
+    expect("team icon textures", team_icon_texture[0] == 0x40001u && team_icon_texture[1] == 0x40004u);
     *b(VIDEO_MODE_FLAGS) = 1u;
     expect("her other panel face", call(0x000bd240u, 1u, CHRISTIE, 0u, 0u) == 0x2a0084u &&
         call(0x000bd120u, 1u, CHRISTIE, 0u, 0u) == 0x2a0086u);

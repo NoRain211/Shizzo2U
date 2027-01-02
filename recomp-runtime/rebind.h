@@ -47,7 +47,8 @@ const char *recomp_rebind_label(unsigned binding, unsigned device);
    come from the shared set. The keyboard file also holds its menu keys,
    "confirm" and "cancel"; a file without them gives them the keys it gives
    "a" and "b", so the menus keep working as before menu keys were kept. Load reads them before pads are sampled,
-   reporting what it cannot use; save writes them back if anything changed. */
+   reporting what it cannot use; save writes them back if anything changed. The
+   filter saves each change as it makes it; the screen closing retries a failed save. */
 void recomp_rebind_load(void);
 void recomp_rebind_save(void);
 /* Sees each sampled pad first: while it listens, and after a change until

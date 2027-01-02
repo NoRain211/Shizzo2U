@@ -260,6 +260,13 @@ static void atan2_u16(void)
     kernel_return_caller_cleanup(angle);
 }
 
+/* RECOMP_WATCH sees a write at the next guest lookup, so a body whose last
+   lookup came before its last writes makes one more to be named their writer. */
+static inline void poll_guest_watch(void)
+{
+    (void)game_guest_memory(GUEST_WORLD_MATRIX, 1u);
+}
+
 /* Rotates rows a and b of g_matrix_current by (s, c), all four lanes:
    a' = c*a + s*b, b' = c*b - s*a. */
 static void rotate_world_rows(unsigned row_a, unsigned row_b, float s, float c)
@@ -268,15 +275,16 @@ static void rotate_world_rows(unsigned row_a, unsigned row_b, float s, float c)
     float b[4];
     float out_a[4];
     float out_b[4];
+    uint8_t *const world = game_guest_memory(GUEST_WORLD_MATRIX, 64u);
 
-    game_guest_read_vec4(GUEST_WORLD_MATRIX + row_a * 16u, a);
-    game_guest_read_vec4(GUEST_WORLD_MATRIX + row_b * 16u, b);
+    memcpy(a, world + row_a * 16u, sizeof a);
+    memcpy(b, world + row_b * 16u, sizeof b);
     for (unsigned lane = 0u; lane < 4u; ++lane) {
         out_a[lane] = (c * a[lane]) + (s * b[lane]);
         out_b[lane] = (c * b[lane]) - (s * a[lane]);
     }
-    game_guest_write_vec4(GUEST_WORLD_MATRIX + row_a * 16u, out_a);
-    game_guest_write_vec4(GUEST_WORLD_MATRIX + row_b * 16u, out_b);
+    memcpy(world + row_a * 16u, out_a, sizeof out_a);
+    memcpy(world + row_b * 16u, out_b, sizeof out_b);
 }
 
 /* 0x002852c0 / 0x002853e0 / 0x00285500: rotate two rows of g_matrix_current
@@ -292,14 +300,17 @@ static void matrix_stack_rotate_rows(unsigned row_a, unsigned row_b, uint32_t ca
 
     rotate_world_rows(row_a, row_b, game_bits_to_f32(s_bits), game_bits_to_f32(c_bits));
 
-    /* Mirror leftover stack frame from SUB ESP,0x10; CALL 0x283610; PUSH ECX. */
-    *recomp_memory_u32(entry_esp - 4u) = c_bits;
-    *recomp_memory_u32(entry_esp - 8u) = s_bits;
-    *recomp_memory_u32(entry_esp - 12u) = s_bits;
-    *recomp_memory_u32(entry_esp - 16u) = c_bits;
-    *recomp_memory_u32(entry_esp - 20u) = entry_esp - 8u;
-    *recomp_memory_u32(entry_esp - 24u) = angle;
-    *recomp_memory_u32(entry_esp - 28u) = call_ret;
+    /* Mirror leftover stack frame from SUB ESP,0x10; CALL 0x283610; PUSH ECX,
+       lowest word (ESP - 28) first. */
+    {
+        const uint32_t frame[7] = {
+            call_ret, angle, entry_esp - 8u, c_bits, s_bits, s_bits, c_bits
+        };
+
+        memcpy(game_guest_memory(entry_esp - sizeof frame, sizeof frame), frame,
+            sizeof frame);
+    }
+    poll_guest_watch();
 
     recomp_runtime.registers.ecx = entry_esp - 8u;
     recomp_runtime.registers.edx = c_bits;
@@ -328,6 +339,7 @@ static void matrix_stack_rotate_rows_rad(unsigned row_a, unsigned row_b, uint32_
     *recomp_memory_u32(entry_esp - 0x0cu) = s_bits;
     *recomp_memory_u32(entry_esp - 0x14u) = recomp_runtime.registers.ecx;
     rotate_world_rows(row_a, row_b, game_bits_to_f32(s_bits), game_bits_to_f32(c_bits));
+    poll_guest_watch();
     kernel_return_caller_cleanup(recomp_runtime.registers.eax);
 }
 

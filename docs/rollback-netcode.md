@@ -137,6 +137,20 @@ SyncTest.
   re-applies routing cleanly. A skipped flip still
   runs Present's vblank wait, which moves guest time even though the frame
   clock never sleeps there; without it hidden frames diverged.
+- The DOA4 costumes' host-side cloth (`multi_cloth.c`) is only drawn, never
+  read by the fight. In a Live session it steps once per shown frame and is
+  neither saved nor rewound; a physics reset on a hidden frame waits for the
+  next shown one. Its vertex bytes in guest RAM therefore differ between
+  peers, outside the fight hash. SyncTest, and Loopback without
+  `RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1`, still step, save and restore it on
+  every frame, since they compare those bytes.
+- The game's own cloth, hair, ribbons, ropes and grids (`0x5a740`) follow the
+  same rule: only draws read them, and they were about a third of a hidden
+  frame. Their nodes live in guest RAM, which a rewind does undo, so
+  `live_fight.c` keeps the last shown frame's nodes and puts them back before
+  the next one. Accessories, which move thrown items, still run on every
+  frame. The node pools (from `0x80b7a8`) differ between peers, outside the
+  fight hash.
 - Frames that write saves or present from the display mode change cannot be
   rewound. A rollback window must not reach back past one.
 - Both peers must produce identical floating-point results. Basic float
@@ -200,10 +214,15 @@ back 594 times (2,376 frames run again) and lag 8 over 900 frames 890 times
 match each other, so separate processes simulate the same frames. File
 times are reported to the guest: a loopback run reads the save folder's
 host write time into guest RAM (8 bytes at `0x49c304`), so two dumps
-compare only while that folder is unchanged between their runs. A hidden
-frame costs about 3.7 ms on the development machine (26.4 s more than the
-paced lag 0 run for 7,120 frames), so about three frames of rollback fit in
-a 60 Hz frame; longer delays need input delay as well.
+compare only while that folder is unchanged between their runs.
+
+With `RECOMP_ROLLBACK_SKIP_HIDDEN_DRAW=1`, as Live runs, a hidden frame at
+lag 8 costs about 0.7 ms in a Story fight and 1.0 to 1.1 ms in a four-fighter
+Tag fight on the development machine, plus about 0.2 ms for its save. Before
+cloth moved only on shown frames and a sound status stopped pumping its
+voice, the same runs, side by side, took 0.8 to 1.0 ms and 1.5 to 1.7 ms. On
+that Tag stage an effect asks for the status of all 40 voices once per
+object, about two million calls a second.
 
 Limits of this stage:
 
@@ -304,6 +323,45 @@ rerun frames so rewinding an open Friends or Players overlay does not resend
 duplicate backend requests. Loopback keeps its own order (its generated peer on
 port 0, the local port 1 empty).
 
+### Agreed match setup
+
+Each console works out both fighters for itself, from selection bytes that
+spectating, Story and the demos also write. In #781 a former spectator held
+costume 0 for its own fighter and the opponent held 80. `battle_start_fight`
+(`0xce050`) writes the side records back from the fighters it loaded, so by the
+round start a different costume byte is a different model, and copying either
+byte over the other would only hide it. So the two agree before either loads
+(`live_match_setup.c`), in a hook on `battle_online_start_sync` (`0xd0cf0`), the first call
+`battle_start_fight` makes online:
+
+- Each player's own side is what that player's runner says it is: one fighter
+  in a Single match or a two-player Team Battle, two in a Tag match. The lower
+  virtual address says the stage. Rounds, time and life already come from the
+  session's own settings.
+- The message is content kind 6, with its own version byte, over the same
+  datagram as the costume lists. It carries a nonce that is new for each fight
+  and echoes the other side's, so a late message of the last fight cannot settle
+  this one. It goes again every 50 ms, while frames run, and a side that is done
+  keeps answering.
+- A side whose bytes differ from the agreed setup logs `match setup here
+  differed` and rewrites its side records, lists, rosters and the header its
+  spectators load from. A side that already agrees writes nothing.
+- The wait ends when the game loses the match, or after 15 s without an answer.
+  The game's own picks then stay.
+
+The hash of the setup each side holds as the session starts is part of the
+rollback session id. If the two still differ, neither accepts the other's pads,
+so frame 0 never runs and the session ends as a timeout. The `RNG seed inputs`
+log line has the hash on both sides.
+
+Survival and larger Team Battles skip this: they have no rollback session, and
+their members can be more than two players. The round start then clears the list
+places a fight does not use, in Tag matches too.
+
+This is tested over synthetic guest RAM only (`live_fight_test.c`). It has not
+been played on two runners yet, and which code first writes the wrong pick in
+#781 is still not known.
+
 ## Netplay stats
 
 PC SETTINGS' **Netplay Stats** row, off by default, renders a native-resolution
@@ -344,6 +402,12 @@ counters; it writes no guest memory, input record or desync hash, so it is safe
 in a Live fight and applies at once online (the reworked ImGui card has been
 verified in unit and presenter tests, not yet in a live SyncTest run).
 
+A match that desyncs also shows a red banner at the top of the picture, `DESYNC
+DETECTED - MATCH WILL NOT COUNT`, whether the row is on or not, until its fight
+is left. Like the card, it is host output only. In DOA1U, whose ranking code is
+not hooked, and after a desync found once the result was already written, it
+says only `DESYNC DETECTED`.
+
 ## Transport and pacing
 
 `netplay.c` sends one UDP packet per frame, and repeats the newest one every
@@ -357,7 +421,7 @@ repeated pads compress tightly and the next packet covers a lost one without
 resends. Packets from any address other than the
 configured peer are dropped, and a malformed packet changes nothing. The
 session id is a hash of the values that seed the match's RNG, which both sides
-hold (`recomp_netplay_session_id`). Every session packet carries it, so a late
+hold, and of the agreed match setup (`recomp_netplay_session_id`). Every session packet carries it, so a late
 packet of the last match cannot end or feed the next one. A runner of another
 version is refused before a match, by the build digest.
 
@@ -483,9 +547,10 @@ this side's, so each side sizes it to the budget the other side sends. The locks
 round trip, from a pad's first send until the other side says it holds it;
 pads first sent before the other side was heard are not counted, so a slow
 start-up does not inflate it. If no such sample has arrived when the window opens, the adaptive delay is 0.
-Otherwise the adaptive delay uses an effective round trip of `rtt_ms + 2 * rtt_jitter_ms`:
+Otherwise the adaptive delay uses an effective round trip of `rtt_ms + 2 * rtt_jitter_ms`,
+where the jitter part adds at most 66 ms (2 frames) so one spike cannot slow a whole round:
 half that in frames, rounded up, plus one, less the other side's budget, at
-most 4. A side's budget is how many frames it can run again in 9 ms of a frame:
+most 8. A side's budget is how many frames it can run again in 9 ms of a frame:
 2 until it has timed 16 rerun frames, then 1 to 4 from its moving averages of a
 rewind's load and of one hidden frame. If at least 6 rewinds in one second still
 take longer than that, the side sends one frame less (`asking the other side for
@@ -496,7 +561,8 @@ each such second also takes a frame off. A later
 round lowers the delay only with 16 round-trip samples or more, and only if the
 round trip is 8 ms clear of the step. At zero jitter
 and the default 2-frame budget, that gives 0 up to 33 ms, 1 from 34 to 66 ms,
-2 from 67 to 100 ms, 3 from 101 to 133 ms, and 4 from 134 ms on. One pad is
+2 from 67 to 100 ms, 3 from 101 to 133 ms, 4 from 134 to 166 ms, and so on up
+to 8 from 267 ms. One pad is
 read per frame and queued for the frame that many frames on; the slots the
 chosen delay opens at that frame are neutral pads. While queued pads drain
 after a delay falls, the pad is still read once a frame, and a press in a
@@ -557,7 +623,9 @@ Limits of the transport:
   half a second, then sends `D2EN` (the session ended, the player stays in the
   match) or `D2BY` (the player leaves) six times over half a second. A side that
   gets a normal `D2EN` before its own stop frame still runs up to it on the pads
-  it holds, and does not wait there for the last ack. When neither the ack nor a
+  it holds, and does not wait there for the last ack. A side that already ran
+  ahead of those pads on guesses, as when the other player picks Pause and Quit,
+  hands the fight back to the game with no dump and no `FALLBACK` mark. When neither the ack nor a
   `D2EN` comes, a side holding every pad finishes after 2 s. For 15 s after a
   session ends, the transport answers an opponent that still sends with this
   side's last pads and goodbye (`answer_ended` in `live_transport.c`), so a
@@ -592,7 +660,16 @@ side ends first); writes guest RAM to
 `RECOMP_ROLLBACK_DUMP` when that is set (as of the frame that found it, a
 few frames after the checked one); and marks the netplay card with `DESYNC`.
 The session goes on with rollback, and later checks of that match stay quiet.
-So a false alarm costs a log line and a dump, not the match. Loopback runs
+
+The match no longer counts in DOA2U's rankings, on either side. The game writes
+a match as lost and unfinished when it starts (`0xd07f0`) and writes the result
+over that when it ends (`0xd08e0`), as running totals. Blocking only the last
+write would leave both players with the loss, and the next match would upload the
+desynced one anyway. So the match-end hook (`live_fight.c`) writes back the
+points, win streak and unfinished count from before the match, and the character
+board (`0x297870`) is left alone. The next match starts clean. A desync found
+only after the result was written cannot undo it. A false alarm costs the
+match's ranking result as well as a log line and a dump. Loopback runs
 make no desync checks. A side stalled on the other still compares. Every 20 matching checks
 the log says so, with the slowest check.
 
@@ -617,7 +694,7 @@ run (with collision suffixes if two launches share the same second): each
 confirmed check frame this side still holds (up to
 eight), as the kept spans' bytes exactly as hashed, with the own spans
 zeroed, beside their hashes, the span tables, the session id and the build digest (format 2, in
-`RecompDesyncLog::writeDump`, `netplay_desync_dump.cpp`). Each is about 120 KB a frame. A
+`RecompDesyncLog::writeDump`, `netplay_desync_dump.cpp`). Each is about 39 KB a frame. A
 failed write is logged and play goes on. With both players' dumps from one
 match,
 
@@ -655,7 +732,11 @@ One camera byte is not local: `camera_pick_move_camera` (`0x376d0`) picks a
 move's camera side from the picture's shape, and `0x87d49f` holds the result,
 which the fight reads. A 16:9 and a 4:3 player could then play different
 fights. In a session the hook gives both the 4:3 answer, and the byte stays
-checked. With the whole of guest
+checked. A thrown accessory (`fighter_accessory_item_update`, `0x53680`) had the
+same problem: it comes to rest when it leaves the camera's view, and only then
+may the throw move start again. Its view test (`0x286790`, called from
+`0x53fb5`) now uses the 4:3 cone on both sides; drawing keeps each PC's own.
+With the whole of guest
 RAM hashed, the first live round failed its first check after the HUD
 appeared, at frame 1,500, and both sides' guest RAM at that frame differed in
 15 bytes, all of them HUD colours. SyncTest and the dumps still compare them.
@@ -695,11 +776,20 @@ A finished Live match leaves more. Players who had just fought stayed in sync
 with each other, but failed the frame-30 check against a fresh runner whose
 match-load history differed. Every match load advances the
 music rotation (`0x879bf0`), and only the choice of music reads it, so it stays
-out of the hash, as does offline 2P Versus's stage rotation (`0x8783b5`). The
+out of the hash, as does offline 2P Versus's stage rotation (`0x8783b5`).
+Returning winners and rematches also skip `select_init_new_match_online`, so
+post-match win/draw counts (`g_match_result_counts`, `0x87cfb4`-`0x87cfb9`,
+read only by the offline Versus scoreboard `0xbde80`) and the post-match
+counter byte (`0x87d49c`, offline wrap only) stay out of the hash, along with
+the back-buffer size and aspect globals (`0x877ea0`, `0x8783b8`, `0x87d3b0`)
+and the 74 KB draw-only matrix scratch buffer before `g_spectator_view_mode`
+(`0x863a8c`-`0x875c0f`). The
 round start also zeroes the KO replay's position (`0x87d25c`, `0x87ae2c`),
 which every replay leaves at 299; the four hurtbox buffers, whose unused
-slots keep the last fight's values; and fighters 2 and 3's bone banks, which
-a Tag match leaves behind. The attack hitbox radii (`0x87d408`-`0x87d480`)
+slots keep the last fight's values; all four fighters' bone position banks
+(`0x8783f0`, `0x8793f0`) so frame 0 does not shift pre-handshake positions into
+frame 1; fighters 2 and 3's second bone bank; `0x87d3d0` selection scratch; and
+unused `g_player_pick_costumes` slots (`0x87d3b8`) in Single Battle. The attack hitbox radii (`0x87d408`-`0x87d480`)
 are live fight state, so the round start zeroes them and they stay checked, like
 the other attack and body collision slots.
 
@@ -739,7 +829,7 @@ in 15,600 frames, about 10,400 of them with the rollback window open, and
 every check matched. After the first, a check took 0.01 to 0.06 ms, and
 saves spent about 0.06 ms a frame hashing the pages they copy. Saves and rewinds later switched to marking pages stale for
 `recomp_snapshots_hash` (0.1 to 0.6 ms every 30 frames, or 4 to 6 ms on a
-64 MB first pass). Live sessions now bypass that scan and hash only the 32
+64 MB first pass). Live sessions now bypass that scan and hash only the 15
 kept fight pages directly from live RAM via `recomp_snapshots_hash_ranges`
 (~8 us per check, bit-identical to `recomp_snapshots_hash`), while
 `recomp_snapshots_hash` remains available for whole-RAM callers with moving

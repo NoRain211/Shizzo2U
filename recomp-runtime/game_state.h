@@ -3,6 +3,7 @@
 #define DOA2U_RECOMP_GAME_STATE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -17,7 +18,8 @@ bool recomp_game_in_fight(void);
 /* A Live fight predicts only while a round is live: the game-mode task in
    its match state (recomp_game_in_fight), the fight not frozen
    by the pause menu (g_game_tasks_suspended, 0x8783c9), time left
-   (g_round_timer_seconds, 0x87ae08) and both fighters' life (0x87ae54,
+   (g_round_timer_seconds, 0x87ae08, or g_round_timer_hundredths, 0x87d400:
+   the last second starts at 0 seconds) and both fighters' life (0x87ae54,
    stride 0x94) above 0. A KO or time-over ends it seconds before the save
    at the end of a match, so menus and saves run in lockstep, which never
    rewinds. */
@@ -32,6 +34,21 @@ bool recomp_game_round_live(void);
    0xd..0x10), and no Live overlay page is shown. Used to scope controller
    button rebinds to fights so menus keep their standard pad layout. */
 bool recomp_game_in_active_fight(void);
+/* How far the run is, for the acceptance milestones (milestones.h): BOOT is
+   anything before the frontend, MENU the frontend (g_game_mode_state 4), FIGHT
+   a live round the player fights in, ROUND_OVER that round after a KO or
+   time-over, and BATTLE the rest of a match: intros, results, pauses, demos
+   and matches only watched. */
+typedef enum RecompGameProgress {
+    RECOMP_GAME_PROGRESS_BOOT,
+    RECOMP_GAME_PROGRESS_MENU,
+    RECOMP_GAME_PROGRESS_FIGHT,
+    RECOMP_GAME_PROGRESS_ROUND_OVER,
+    RECOMP_GAME_PROGRESS_BATTLE,
+} RecompGameProgress;
+RecompGameProgress recomp_game_progress(void);
+/* g_battle_game_mode's name as recomp_game_presence shows it; "none" for no battle mode. */
+const char *recomp_game_mode_name(void);
 /* A Live match's two fighters. In a session the game's own lockstep picks them
    (g_lockstep_player0_id/player1_id, 0xf1a190/0xf1a198, valid while bit 0 of
    g_online_lockstep_flags 0xf0a548 is set), so a 3+ player lobby's fighters
@@ -52,6 +69,11 @@ bool recomp_game_live_fight_pair(uint32_t *local, uint32_t *opponent);
 /* The same two, lower address first, whoever this player is: a spectator gets
    them too. False when they cannot be named. */
 bool recomp_game_live_fighters(uint32_t pair[2]);
+/* The same two by the side they fight on, as online_get_player0_side
+   (0x299fa0) tells it: side[0] is P1's. */
+bool recomp_game_live_sides(uint32_t side[2]);
+/* Whether the player at this virtual address is in this room. */
+bool recomp_game_live_member(uint32_t ina);
 
 /* Where the game is, for the Live log: g_game_mode (0x878392), the frontend
    scene (g_frontend_scene_current 0xdf5dd8, an index into the table at
@@ -117,6 +139,13 @@ typedef struct RecompGameLiveLeave {
 } RecompGameLiveLeave;
 
 RecompGameLiveLeave recomp_game_live_leave_action(uint32_t opponent_ina);
+
+/* The fighter's short name by character number; "" for an unknown one. */
+const char *recomp_game_character_name(uint8_t id);
+/* The two lines Discord shows: the mode (details) and who is fighting (state,
+   the local player's side first) or the lobby's size; state may be empty.
+   Plain ASCII that needs no JSON escaping, and no player names. */
+void recomp_game_presence(char *details, size_t details_size, char *state, size_t state_size);
 
 #ifdef __cplusplus
 }

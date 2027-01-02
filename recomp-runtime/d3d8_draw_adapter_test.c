@@ -86,6 +86,15 @@ uint32_t recomp_kernel_allocate_pool(uint32_t size)
 }
 void recomp_kernel_free_pool(uint32_t address) { freed = address; }
 uint32_t recomp_d3d8_require_device(void) { return DEVICE; }
+void (*recomp_d3d8_intercept_flush_hook)(void);
+static unsigned flushes;
+static void count_flush(void) { ++flushes; }
+static bool never_taken(uint32_t vertex_data, const float world[16], const float view[16], const float projection[16],
+    const RecompD3dPresenterDrawCommand *draw, const float *material, const RecompD3d8SceneLights *lights)
+{
+    (void)vertex_data; (void)world; (void)view; (void)projection; (void)draw; (void)material; (void)lights;
+    return false;
+}
 static bool overlay_hidden;
 bool recomp_scene_freeze_overlay_hidden(void) { return overlay_hidden; }
 /* skippable: a hidden frame; back_buffer_kept: its back buffer flags are still set. */
@@ -428,6 +437,14 @@ static int draw_tests(void)
     *recomp_memory_u32(DEVICE + 0xf88u) = 0u;
     invoke(0x348240u, 2u, 2u, VERTICES, 20u);
     CHECK(submits == quads + 4u && submitted.data.draw.fvf == 0x44u && !submitted.data.draw.has_texture);
+    /* A 2D draw is not shown to the intercept, which first finishes what it held back. */
+    recomp_d3d8_set_draw_intercept(never_taken);
+    recomp_d3d8_intercept_flush_hook = count_flush;
+    invoke(0x348240u, 2u, 2u, VERTICES, 20u);
+    recomp_d3d8_intercept_flush_hook = NULL;
+    recomp_d3d8_set_draw_intercept(NULL);
+    CHECK(flushes == 1u && submits == quads + 5u);
+    --submits;
     /* The clean view leaves out a pretransformed fixed-function draw but still counts it. */
     const uint32_t counted = recomp_d3d8_draw_submitted();
     overlay_hidden = true;
@@ -786,6 +803,26 @@ static int lighting_tests(void)
     CHECK(lit->normal_transforms[0][0] == 0.5f && lit->normal_transforms[0][10] == 0.25f);
     CHECK(lit->world_transforms[0][12] == 5.0f && lit->view[2] == -1.0f && lit->view[3] == 16.0f);
     CHECK(lit->stage[0] == 1.0f && lit->stage[1] == 1.0f && lit->stage[2] == 1.0f && lit->stage[3] == 1.0f);
+    /* Guest code writes material, ambient and lights without a setter: each
+       byte must reach the next draw, and a restored byte must restore it. */
+    const RecompD3dDirectionalLighting first = *lit;
+    const uint32_t sources[] = {DEVICE + 0xf00u, 0x35542cu, lights + 4u,
+        lights + 3u * (uint32_t)sizeof point + 4u};
+    for (uint32_t i = 0u; i < sizeof sources / sizeof sources[0]; ++i) {
+        const uint32_t saved = *recomp_memory_u32(sources[i]);
+        *recomp_memory_u32(sources[i]) = i == 1u ? 0xff102030u : 0x3e800000u;
+        invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+        CHECK(memcmp(lit, &first, sizeof first) != 0);
+        *recomp_memory_u32(sources[i]) = saved;
+        invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+        CHECK(memcmp(lit, &first, sizeof first) == 0);
+    }
+    *recomp_memory_u32(DEVICE + 0x7acu + 12u) = 0u;
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(lit->count == 1u && lit->positions[1][3] == 0.0f);
+    *recomp_memory_u32(DEVICE + 0x7acu + 12u) = lights + 3u * sizeof(RecompD3dLightRecord);
+    invoke(0x348240u, 5u, 3u, VERTICES, 32u);
+    CHECK(memcmp(lit, &first, sizeof first) == 0);
     /* SELECTARG2(DIFFUSE) alpha is the lit material alpha, not white. */
     *recomp_memory_u32(STAGES + 64u) = 3u;
     invoke(0x348240u, 5u, 3u, VERTICES, 32u);
@@ -2109,6 +2146,8 @@ static int frame_buffer_tests(void)
     CHECK(recomp_d3d8_state_set_simple(0x4034cu, 0x80ff0000u));
     invoke(0x348240u, 5u, 3u, VERTICES, 28u);
     CHECK(submitted.data.draw.texture_is_backbuffer && submitted.data.draw.texture_is_front_buffer);
+    CHECK(submitted.data.draw.has_texture && submitted.data.draw.texture_bytes == NULL &&
+        submitted.data.draw.texture_byte_count == 0u);
     CHECK(submitted.data.draw.blend.src_factor == RECOMP_D3D_BLEND_CONSTANT_ALPHA &&
         submitted.data.draw.blend.dst_factor == RECOMP_D3D_BLEND_INV_CONSTANT_ALPHA &&
         submitted.data.draw.blend.constant_color == 0x80ff0000u);
@@ -2118,6 +2157,7 @@ static int frame_buffer_tests(void)
     texture.data = 0x12000u;
     invoke(0x348240u, 5u, 3u, VERTICES, 28u);
     CHECK(!submitted.data.draw.texture_is_backbuffer && !submitted.data.draw.texture_is_front_buffer);
+    CHECK(submitted.data.draw.texture_bytes == ram + 0x12000u && submitted.data.draw.texture_byte_count == 64u);
     return 0;
 }
 

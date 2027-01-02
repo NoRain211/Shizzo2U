@@ -2062,6 +2062,96 @@ static void checkChat(const RecompLiveIdentity *identity)
     recomp_live_client_detach();
 }
 
+static unsigned notice_count;
+static uint8_t notice_code;
+static char notice_version[16];
+
+static void on_test_notice(uint8_t code, const char *version)
+{
+    ++notice_count;
+    notice_code = code;
+    snprintf(notice_version, sizeof notice_version, "%s", version);
+}
+
+static void checkNotice(const RecompLiveIdentity *identity)
+{
+    static RecompLiveIdentity copy;
+    copy = *identity;
+    backend = recomp_live_client_attach(&copy, "PLAYER", transcript_digest, NULL);
+    check("attach for notice test", backend != NULL);
+    recomp_live_client_tick(1000u);
+    const RecompLiveRequest logon = backend->logon(backend->self);
+    answer_logon(false, 0u, 0x0a010011u);
+    check("notice test logs on", done(logon));
+    backend->release(backend->self, logon);
+    uint8_t body[21] = {0u};
+    body[4] = RECOMP_LIVE_NOTICE_LATEST_VERSION;
+    memcpy(body + 5u, "1.2.3", 5u);
+    feed_body(LIVE_NOTICE, body, sizeof body);
+    check("a notice without a handler is dropped", notice_count == 0u);
+    recomp_live_client_set_notice_handler(on_test_notice);
+    feed_body(LIVE_NOTICE, body, sizeof body);
+    check("the latest version reaches the handler", notice_count == 1u &&
+        notice_code == RECOMP_LIVE_NOTICE_LATEST_VERSION && strcmp(notice_version, "1.2.3") == 0);
+    feed_body(LIVE_NOTICE, body, sizeof body - 1u);
+    memset(body + 5u, '9', 16u);
+    feed_body(LIVE_NOTICE, body, sizeof body);
+    check("a short or unterminated notice is dropped", notice_count == 1u);
+
+    captured_count = 0u;
+    const uint32_t peer_a = net_ina(0x0a010022u);
+    const uint32_t peer_b = net_ina(0x0a010033u);
+    backend->connect(backend->self, peer_a);
+    check("a CONNECT goes out", captured_count == 1u && captured[0][5] == LIVE_CONNECT);
+    recomp_live_client_tick(2000u);
+    recomp_live_client_tick(3000u);
+    check("and repeats unanswered", captured_kind(LIVE_CONNECT) >= 2u);
+    memset(body, 0, sizeof body);
+    memcpy(body, captured[0] + MATCH_ASKED, 4u);
+    body[4] = RECOMP_LIVE_NOTICE_BUILD_MISMATCH;
+    feed_body(LIVE_NOTICE, body, sizeof body);
+    check("a build mismatch reaches the handler", notice_count == 2u &&
+        notice_code == RECOMP_LIVE_NOTICE_BUILD_MISMATCH && notice_version[0] == '\0');
+    feed_body(LIVE_NOTICE, body, sizeof body);
+    check("a duplicate mismatch notice for the same CONNECT is dropped", notice_count == 2u);
+    captured_count = 0u;
+    recomp_live_client_tick(4100u);
+    recomp_live_client_tick(5200u);
+    check("and ends the CONNECT's repeats", captured_kind(LIVE_CONNECT) == 0u);
+    /* A transport peer_tick retry for the same refused attempt must not send another CONNECT. */
+    recomp_live_client_tick(15000u);
+    backend->connect(backend->self, peer_a);
+    check("transport retry for the same refused peer sends no CONNECT", captured_kind(LIVE_CONNECT) == 0u);
+    /* Another peer is unaffected by peer_a's refusal. */
+    backend->connect(backend->self, peer_b);
+    check("a different peer can still CONNECT", captured_kind(LIVE_CONNECT) == 1u);
+    /* Starting a new match search clears the refusal so a fresh join attempt can retry peer_a. */
+    const RecompLiveRequest search = backend->search(backend->self, 0u, NULL, 0u);
+    backend->release(backend->self, search);
+    captured_count = 0u;
+    backend->connect(backend->self, peer_a);
+    check("a new search clears the refusal and allows retry",
+        captured_count == 1u && captured[0][5] == LIVE_CONNECT);
+    /* Refuse the new attempt, then receive an LPEER (peer updated or identity changed). */
+    memset(body, 0, sizeof body);
+    memcpy(body, captured[0] + MATCH_ASKED, 4u);
+    body[4] = RECOMP_LIVE_NOTICE_BUILD_MISMATCH;
+    feed_body(LIVE_NOTICE, body, sizeof body);
+    check("the retried attempt can report a new mismatch", notice_count == 3u);
+    captured_count = 0u;
+    backend->connect(backend->self, peer_a);
+    check("the new refusal also holds across transport retries", captured_kind(LIVE_CONNECT) == 0u);
+    uint8_t lpeer[25] = {0u};
+    memcpy(lpeer, &peer_a, 4u);
+    lpeer[4] = 198u; lpeer[5] = 51u; lpeer[6] = 100u; lpeer[7] = 9u;
+    lpeer[8] = 0x03u; lpeer[9] = 0xe8u;
+    lpeer[16] = 0x42u;
+    feed_body(LIVE_LPEER, lpeer, sizeof lpeer);
+    check("an LPEER for a previously refused peer clears refusal and connects back",
+        captured_kind(LIVE_CONNECT) == 1u);
+    recomp_live_client_detach();
+}
+
 static RecompLiveTvState tv_got_state;
 static unsigned tv_state_calls;
 static RecompLiveTvFrame tv_got_frame;
@@ -2406,6 +2496,7 @@ int main(int argc, char **argv)
     checkRowsAfterReuse(&mine);
     checkRename(&mine);
     checkChat(&mine);
+    checkNotice(&mine);
     checkDowngradeGuard(&mine);
     checkEdLogon(&mine);
     checkTvProtocol(&mine);

@@ -28,7 +28,7 @@ enum RecompPcSetting {
     RECOMP_PC_AUDIO,         /* Stereo, 5.1 Surround */
     RECOMP_PC_INTRO,         /* Play, Skip */
     RECOMP_PC_UNLOCKS,       /* Everything, Earn */
-    RECOMP_PC_CPU_COSTUMES,  /* Default, Random */
+    RECOMP_PC_CPU_COSTUMES,  /* Default, Random, Random without DOA1 costumes */
     RECOMP_PC_FREE_CAMERA,   /* Off, On */
     RECOMP_PC_DEDICATION,    /* Show, Hide */
     RECOMP_PC_LIFE_BAR,      /* Default, 16 colours, Custom (combo_hud.h) */
@@ -51,6 +51,12 @@ enum RecompPcSetting {
     RECOMP_PC_TEXT_CHAT,     /* Left, Stretch, Float, Off: the Live text chat's placement (live_chat.h) */
     RECOMP_PC_SPARRING_DUMMY, /* CPU, 2P: first free pad controls the Sparring dummy (sparring_dummy.h) */
     RECOMP_PC_STAGE_SELECT,  /* Wide Hero, Original: Stage Select's layout (stage_select.h) */
+    RECOMP_PC_VERSUS_CPU,    /* Options, Level 1-8: offline Versus CPU difficulty (vs_cpu.h) */
+    RECOMP_PC_DUMMY_PLAYBACK, /* Once, Loop: how a recorded Sparring dummy plays (sparring_record.h) */
+    RECOMP_PC_CHAT_VOLUME,   /* 0-200% by 25: how loud Live voice chat plays (live_voice.h) */
+    RECOMP_PC_MICROPHONE,    /* Default, then the host's recording devices (voice_capture.h) */
+    RECOMP_PC_SOCD,          /* Neutral, Up Priority, Last Input, Off (RecompInputSocd, input_host_win32.h) */
+    RECOMP_PC_STICK_DEADZONE, /* Off, 10-30%: both sticks' radial deadzone (RECOMP_PC_DEADZONES) */
     RECOMP_PC_SETTING_COUNT
 };
 
@@ -72,6 +78,8 @@ static const float RECOMP_PC_SHARPNESS[] = {0.0f, 0.3f, 0.6f, 1.0f};
 static const char *const RECOMP_PC_SCREENS[] = {"4:3", "16:9", "16:10", NULL, "32:9"};
 static const uint16_t RECOMP_PC_FPS_VALUES[] = {60u, 120u, 180u, 240u};
 enum { RECOMP_PC_FPS_COUNT = sizeof RECOMP_PC_FPS_VALUES / sizeof RECOMP_PC_FPS_VALUES[0] };
+/* Stick Deadzone's choices, in percent; launcher.json's stickDeadzone. */
+static const uint8_t RECOMP_PC_DEADZONES[] = {0u, 10u, 15u, 20u, 25u, 30u};
 /* The Frame Rate choice saving exactly fps; any other value is 60 fps (choice 0). */
 static inline uint8_t recomp_pc_fps_choice(long fps)
 {
@@ -84,6 +92,8 @@ static inline uint16_t recomp_pc_fps_value(unsigned choice)
     return RECOMP_PC_FPS_VALUES[choice % RECOMP_PC_FPS_COUNT];
 }
 enum { RECOMP_PC_ULTRAWIDE = 3 };
+/* Voice Chat Volume's percent a choice. */
+enum { RECOMP_PC_CHAT_VOLUME_STEP = 25, RECOMP_PC_CHAT_VOLUMES = 9 };
 
 /* The number of choices a setting has. */
 unsigned recomp_pc_settings_choices(unsigned setting);
@@ -116,10 +126,16 @@ typedef struct RecompPcSettingsHost {
     /* The host's name for the controller on a player port, or NULL for none;
        the Controllers category shows it. Read as the page draws. */
     const char *(*pad_name)(unsigned port, void *context);
+    /* The Microphone row's choices after Default: a recording device's name by
+       index, NULL past the last. NULL leaves only Default. */
+    const char *(*microphone)(unsigned index, void *context);
     /* Gameplay's Costumes & Christie row: confirm imports a disc, and the help
        line shows how that went ("" for nothing to say). */
     void (*import_extras)(void);
     const char *(*import_status)(void);
+    /* PC SETTINGS' P1-P4 rows: gives a port the next or previous device and
+       returns the keyboard's port after it. NULL leaves the rows read-only. */
+    unsigned (*step_port)(unsigned port, bool forward);
 } RecompPcSettingsHost;
 
 /* Call at each boot, after the XBE is loaded and before the game runs: puts

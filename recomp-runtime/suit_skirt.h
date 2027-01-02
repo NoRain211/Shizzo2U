@@ -27,10 +27,10 @@ extern "C" {
    there is no time step. Positions are metres, bone frames are DOAXBV's,
    matrices are row-vector (point' = point * M). */
 
-enum { RECOMP_SUIT_SKIRT_MAX = 25, RECOMP_SUIT_SKIRT_COLLIDERS = 16 };
+enum { RECOMP_SUIT_SKIRT_MAX = 32, RECOMP_SUIT_SKIRT_COLLIDERS = 16 };
 
 typedef struct RecompSuitSkirtCollider {
-    uint32_t bone, type; /* 3 capsule, 4 sphere, 5 ellipsoid */
+    uint32_t bone, type; /* 2 box, 3 capsule, 4 sphere, 5 ellipsoid, 8 tapered capsule */
     float p[6];          /* in the bone's frame; see suit_skirt.c */
 } RecompSuitSkirtCollider;
 
@@ -57,6 +57,10 @@ typedef struct RecompSuitSkirt {
     RecompSuitSkirtNode node[RECOMP_SUIT_SKIRT_MAX][RECOMP_SUIT_SKIRT_MAX + 1];
     float point[RECOMP_SUIT_SKIRT_MAX][RECOMP_SUIT_SKIRT_MAX + 1][3]; /* world: row 0 the roots, row r the r-th tips */
 } RecompSuitSkirt;
+
+/* How far to move segment a-b (the collider's bone frame) to clear one
+   shape; false when it is clear. A point is a segment with both ends alike. */
+bool recomp_suit_clear_shape(const RecompSuitSkirtCollider *k, const float a[3], const float b[3], float push[3]);
 
 /* The rest direction of a strand from its radial and downward reach (record
    +0x1C, +0x20) and its root: out from the bone's axis (y) by `radial`,
