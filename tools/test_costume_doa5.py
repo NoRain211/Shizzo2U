@@ -72,10 +72,12 @@ def write_exe(folder, key):
     put(bytes(-len(image) % 16))
     put(b"".join(struct.pack("<4I", n, kinds.get(i, 3), archive, 0xFFFFFFFF) for i, n in enumerate(names)))
     looks = put(struct.pack("<6I", 3, 4, 5, 6, 0, 0) + struct.pack("<6I", 0xFFFF, 0xFFFF, 5, 6, 0, 0))
-    # Costume 1 is an unused number and costume 2's body is not installed.
+    look_bodies = put(struct.pack("<6I", 3, 4, 5, 6, 0, 1))
+    # Costume 1 is unused, costume 2's body is not installed, and costume 3 stores its body in its looks row.
     lists = [put(struct.pack("<7I", 0, 1, 2, 0xFFFF, 0xFFFF, looks, 0)
                  + struct.pack("<7I", 0xFFFF, 0xFFFF, 2, 0xFFFF, 0xFFFF, looks, 0)
-                 + struct.pack("<7I", 7, 8, 9, 0xFFFF, 0xFFFF, 0, 0)) for _ in range(49)]
+                 + struct.pack("<7I", 7, 8, 9, 0xFFFF, 0xFFFF, 0, 0)
+                 + struct.pack("<7I", 0xFFFF, 0xFFFF, 2, 0xFFFF, 0xFFFF, look_bodies, 0)) for _ in range(49)]
     put(b"".join(struct.pack("<9I", p, *[0xFFFF] * 8) for p in lists))
     header = bytearray(0x200)
     header[:2] = b"MZ"
@@ -104,9 +106,11 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(len(game.resources), 1200)
         self.assertEqual(game.read(3), self.long[3:])
         self.assertEqual(game.size(3), len(self.long) - 3)
-        costume, = game.costumes(4)
+        costume, per_look = game.costumes(4)
         self.assertEqual((costume.index, costume.body), (0, 0))
         self.assertEqual(costume.hairs, [data.Hair(3, 5), data.Hair(0, 5)])
+        self.assertEqual((per_look.index, per_look.body), (3, 0))
+        self.assertEqual(per_look.hairs, [data.Hair(3, 5)])
 
     def test_rejects_damage(self):
         with self.assertRaisesRegex(ValueError, "game.exe"):

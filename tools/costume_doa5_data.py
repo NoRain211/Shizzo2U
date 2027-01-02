@@ -153,14 +153,15 @@ class Game:
         return struct.unpack_from("<I", self.exe, self.characters + CHARACTER_STRIDE * character)[0]
 
     def _looks(self, va):
-        """{hair, hairL, face, faceL, 0, 0} rows."""
+        """{hair, hairL, face, faceL, body, bodyL} rows; the body pair is 0 unless a costume varies by look."""
         out = []
         while (row := self._words(va, 6)) is not None:
-            hair, _, face, _, last, end = row
-            if self._kind(face) != FACE or not (hair == NONE or self._kind(hair) == HAIR) or last >= len(self.types) \
-                    or end >= len(self.types):
+            hair, _, face, _, body, body_l = row
+            if self._kind(face) != FACE or not (hair == NONE or self._kind(hair) == HAIR) or body >= len(self.types) \
+                    or body_l >= len(self.types):
                 break
-            out.append(Hair(0 if hair == NONE else hair, face))
+            body = body if body_l and self._kind(body) == BODY and self._kind(body_l) == BODY_L else NONE
+            out.append((Hair(0 if hair == NONE else hair, face), body))
             va += 24
         return out
 
@@ -180,13 +181,15 @@ class Game:
             va += COSTUME_STRIDE
         out = []
         for index, (body, _body_l, _change, _a, _b, looks, colors) in enumerate(rows):
+            after = min((p for p in starts if p > looks), default=looks + 24 * 16)
+            found = self._looks(looks)[:(after - looks) // 24] if looks else []
+            if body == NONE:
+                body = next((b for _, b in found if b != NONE and self.installed(b) and self.installed(b + 1)), NONE)
             if body == NONE or not self.installed(body) or not self.installed(body + 1):
                 continue
-            after = min((p for p in starts if p > looks), default=looks + 24 * 16)
-            hairs = self._looks(looks)[:(after - looks) // 24] if looks else []
-            out.append(Costume(character, index, body, [h for h in hairs if all(
-                not r or self.installed(r) and self.installed(r + 1) for r in (h.hair, h.face))],
-                self._colors(colors)))
+            hairs = [h for h, _ in found if all(
+                not r or self.installed(r) and self.installed(r + 1) for r in (h.hair, h.face))]
+            out.append(Costume(character, index, body, hairs, self._colors(colors)))
         return out
 
     def _archive(self, name):
