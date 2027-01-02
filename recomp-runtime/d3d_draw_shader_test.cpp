@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "d3d_draw_shader.h"
 #include "d3d_ao.h"
+#include "d3d_tonemap.h"
 
 #include <cmath>
 #include <cstdio>
@@ -273,6 +274,45 @@ int main()
     ok &= expect_flag("ao-1440p", ao_w == 960u && ao_h == 720u, true);
     recomp_ao_target_size(2880u, 2160u, ao_w, ao_h);
     ok &= expect_flag("ao-4k", ao_w == 720u && ao_h == 540u, true);
+
+    /* Tone mapping env parser and draw-shader HDR uniform gating. */
+    ok &= expect_flag("tm-parse-null", recomp_tonemap_parse(nullptr) == RECOMP_D3D_TONEMAP_OFF, true);
+    ok &= expect_flag("tm-parse-off", recomp_tonemap_parse("off") == RECOMP_D3D_TONEMAP_OFF, true);
+    ok &= expect_flag("tm-parse-neutral", recomp_tonemap_parse("Neutral") == RECOMP_D3D_TONEMAP_NEUTRAL, true);
+    ok &= expect_flag("tm-parse-1", recomp_tonemap_parse("1") == RECOMP_D3D_TONEMAP_NEUTRAL, true);
+    ok &= expect_flag("tm-parse-filmic", recomp_tonemap_parse("filmic") == RECOMP_D3D_TONEMAP_FILMIC, true);
+    ok &= expect_flag("tm-parse-agx", recomp_tonemap_parse("AGX") == RECOMP_D3D_TONEMAP_FILMIC, true);
+    ok &= expect_flag("tm-parse-bogus", recomp_tonemap_parse("aces") == RECOMP_D3D_TONEMAP_OFF, true);
+
+    static RecompD3dDrawConstants hdr_constants;
+    RecompD3dDrawTargetState target_state{};
+    target_state.viewport[2] = 640.0f;
+    target_state.viewport[3] = 480.0f;
+    target_state.viewport[5] = 1.0f;
+    target_state.scale_x = target_state.scale_y = 1.0f;
+    reset();
+    ok &= expect_flag("hdr-off-constants",
+        recomp_d3d_draw_constants(draw, layout, target_state, false, false, hdr_constants), true);
+    ok &= expect_flag("hdr-off-unclamp", near(hdr_constants.core[163], 0.0f), true);
+    ok &= expect_flag("hdr-off-blend-clamp", near(hdr_constants.core[139], 0.0f), true);
+    target_state.hdr_scene = 1.0f;
+    draw.blend.blend_enable = true;
+    draw.blend.op = RECOMP_D3D_BLEND_OP_ADD;
+    draw.blend.src_factor = RECOMP_D3D_BLEND_ONE;
+    draw.blend.dst_factor = RECOMP_D3D_BLEND_ONE;
+    ok &= expect_flag("hdr-add-constants",
+        recomp_d3d_draw_constants(draw, layout, target_state, false, false, hdr_constants), true);
+    ok &= expect_flag("hdr-add-unclamp", near(hdr_constants.core[163], 1.0f), true);
+    ok &= expect_flag("hdr-add-blend-safe", near(hdr_constants.core[139], 0.0f), true);
+    draw.blend.op = RECOMP_D3D_BLEND_OP_REVERSE_SUBTRACT;
+    ok &= expect_flag("hdr-sub-constants",
+        recomp_d3d_draw_constants(draw, layout, target_state, false, false, hdr_constants), true);
+    ok &= expect_flag("hdr-sub-clamp", near(hdr_constants.core[139], 1.0f), true);
+    draw.blend.op = RECOMP_D3D_BLEND_OP_ADD;
+    draw.blend.dst_factor = RECOMP_D3D_BLEND_INV_SRC_COLOR;
+    ok &= expect_flag("hdr-invsrc-constants",
+        recomp_d3d_draw_constants(draw, layout, target_state, false, false, hdr_constants), true);
+    ok &= expect_flag("hdr-invsrc-clamp", near(hdr_constants.core[139], 1.0f), true);
 
     if (!ok) return 1;
     std::puts("PASS 2D texcoord clamp and draw shader variants");

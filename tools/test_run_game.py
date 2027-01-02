@@ -170,7 +170,7 @@ try {
 }
 # A second game changed its own setting while the launcher was open.
 [IO.File]::WriteAllText($env:RECOMP_LAUNCHER_TEST_OUT, '{"sparringDummy2P":' + ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1').ToString().ToLowerInvariant() + ',"versusCpuLevel":' + $(if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { '8' } else { '"options"' }) + '}')
-foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'addedCostumes', 'christie', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect', 'voiceChat', 'textChat') {
+foreach ($name in 'gameRow', 'resolution', 'msaa', 'smaa', 'sharpen', 'ao', 'lighting', 'toneMapping', 'screen', 'renderer', 'vrr', 'fps', 'surround', 'intro', 'unlock', 'cpuCostumes', 'addedCostumes', 'christie', 'freeCamera', 'uiUpscale', 'mainMenu', 'swimsuits', 'startFavorite', 'dedication', 'stageSelect', 'voiceChat', 'textChat') {
     $row = $type.GetField($name, [Reflection.BindingFlags]'NonPublic, Instance').GetValue($form)
     $row.Index = if ($env:RECOMP_LAUNCHER_TEST_LAST -eq '1') { $row.Names.Length - 1 } else { 0 }
 }
@@ -183,11 +183,11 @@ $json = (New-Object Web.Script.Serialization.JavaScriptSerializer).Serialize($ty
             build_launchers(root)
             self.assertTrue((root / "DOA2U.exe").is_file())
             (root / "private").mkdir()
-            for last, expected in ((True, dict(game="doa1u", resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", vrr=True, fps=240,
+            for last, expected in ((True, dict(game="doa1u", resolution=2160, msaa=8, smaa=True, sharpen="high", ao=True, lighting="per-pixel", tonemap="filmic", vrr=True, fps=240,
                                                 skip_intro=True, surround=True, unlock_all=False, vulkan=True,
                                                 d3d12=True, free_camera=True, random_cpu_costumes=True,
                                                 ui_upscale=True, menu_categories=False)),
-                                   (False, dict(game="doa2u", resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", widescreen=False, vrr=False, fps=60,
+                                   (False, dict(game="doa2u", resolution=480, msaa=1, smaa=False, sharpen="off", ao=False, lighting="original", tonemap="off", widescreen=False, vrr=False, fps=60,
                                                 skip_intro=False, surround=False, unlock_all=True, vulkan=False,
                                                 d3d12=False, free_camera=False, random_cpu_costumes=False,
                                                 ui_upscale=False, menu_categories=True))):
@@ -500,12 +500,12 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                 execute.return_value = runner(0, [f"open {Path.home() / 'doa2u'}\n"])
                 for height in (480, 720, 1080, 1440, 2160):
                     self.assertEqual(run(None, widescreen=True, msaa=8, smaa=True, sharpen="low", ao=False,
-                                         resolution=height, lighting="per-pixel"), 0)
+                                         resolution=height, lighting="per-pixel", tonemap="filmic"), 0)
                     env = execute.call_args.kwargs["env"]
                     self.assertEqual([env[name] for name in (
                         "RECOMP_D3D_WIDESCREEN", "RECOMP_D3D_MSAA", "RECOMP_D3D_SMAA",
-                        "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO", "RECOMP_D3D_LIGHTING")],
-                        ["1", "8", "1", "0.3", "0", "per-pixel"])
+                        "RECOMP_D3D_SHARPEN", "RECOMP_D3D_AO", "RECOMP_D3D_LIGHTING", "RECOMP_D3D_TONEMAP")],
+                        ["1", "8", "1", "0.3", "0", "per-pixel", "filmic"])
                     self.assertEqual(float(env["RECOMP_D3D_SCALE"]), height / 480)
                 self.assertIsNone(execute.return_value.wait.call_args.kwargs["timeout"])
                 self.assertEqual(execute.call_args.args[0], [
@@ -673,12 +673,12 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
             with patch("run_game.ROOT", root):
                 self.assertEqual(saved_settings(), {})
                 settings.write_text(json.dumps({"height": 1080, "msaa": 4, "smaa": False, "sharpen": "medium",
-                    "ambientOcclusion": True, "lighting": "per-pixel",
+                    "ambientOcclusion": True, "lighting": "per-pixel", "toneMapping": "neutral",
                     "widescreen": True, "vrr": True, "skipIntro": True, "surround": True, "unlockAll": False,
                     "freeCamera": True, "randomCpuCostumes": True, "textureDump": "dds"}),
                     encoding="utf-8")
                 self.assertEqual(saved_settings(), {"resolution": 1080, "msaa": 4, "smaa": False,
-                    "sharpen": "medium", "ao": True, "lighting": "per-pixel", "dump_textures": "dds",
+                    "sharpen": "medium", "ao": True, "lighting": "per-pixel", "tonemap": "neutral", "dump_textures": "dds",
                     "widescreen": True, "vrr": True, "skip_intro": True, "surround": True, "unlock_all": False,
                     "free_camera": True, "random_cpu_costumes": True})
                 # A launcher before the 8x cap could save 32x.
@@ -702,7 +702,7 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
                                          ("16:9", "16:9"), ("5:1", True), ("wide", True)):
                     settings.write_text(json.dumps({"widescreen": True, "screen": screen}), encoding="utf-8")
                     self.assertEqual(saved_settings(), {"widescreen": expected}, screen)
-                settings.write_text(json.dumps({"sharpen": "bogus", "textureDump": "off", "lighting": "bogus"}),
+                settings.write_text(json.dumps({"sharpen": "bogus", "textureDump": "off", "lighting": "bogus", "toneMapping": "bogus"}),
                     encoding="utf-8")
                 self.assertEqual(saved_settings(), {})
                 settings.write_text("{", encoding="utf-8")
@@ -954,6 +954,11 @@ $type.GetMethod('RedactPrivate').Invoke($null, @($line))
         for rate in (0, 30, 90, 144, 300):
             with self.assertRaisesRegex(ValueError, "FPS"):
                 run(1, fps=rate)
+
+    def test_rejects_invalid_tonemap_before_reading_inputs(self):
+        for mode in ("", "aces", "on", 1):
+            with self.assertRaisesRegex(ValueError, "Tone mapping"):
+                run(1, tonemap=mode)
 
     def test_rejects_invalid_button_polls_before_reading_inputs(self):
         for polls in ([(0, 8)], [(-1, 8)], [(2**64, 8)], [(1, 0)], [(1, 256)],

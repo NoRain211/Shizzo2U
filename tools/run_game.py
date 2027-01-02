@@ -116,6 +116,8 @@ def saved_settings():
         options["sharpen"] = saved["sharpen"]
     if saved.get("lighting") in ("original", "per-pixel"):
         options["lighting"] = saved["lighting"]
+    if saved.get("toneMapping") in ("off", "neutral", "filmic"):
+        options["tonemap"] = saved["toneMapping"]
     if saved.get("fps") in (60, 120, 180, 240):
         options["fps"] = saved["fps"]
     if saved.get("textureDump") in ("png", "dds"):
@@ -273,6 +275,8 @@ def settings_env(env, cli, saved, swimsuits=None):
         env["RECOMP_D3D_SHARPEN"] = {"off": "0", "low": "0.3", "medium": "0.6", "high": "1.0"}[options["sharpen"]]
     if "lighting" in options:
         env["RECOMP_D3D_LIGHTING"] = options["lighting"]
+    if "tonemap" in options:
+        env["RECOMP_D3D_TONEMAP"] = options["tonemap"]
     if "fps" in options:
         env["RECOMP_D3D_FPS"] = str(options["fps"])
     if "resolution" in options:
@@ -607,7 +611,7 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         widescreen=None, msaa=None, smaa=None, sharpen=None, ao=None, resolution=None, story_finale=False,
         skip_intro=False, unlock_all=True, surround=None, vrr=None, vulkan=False, d3d12=False,
         free_camera=None, random_cpu_costumes=None, hide_dedication=False,
-        dump_textures=None, lighting=None, fps=None, saved=False, swimsuits=None,
+        dump_textures=None, lighting=None, tonemap=None, fps=None, saved=False, swimsuits=None,
         ui_upscale=None, menu_categories=None, game="doa2u", analog_repeats=(), stop_milestone=None,
         probe=1, input_from_menu=False, gui_errors=False):
     """saved: settings left as None take launcher.json's choices (settings_env).
@@ -623,13 +627,15 @@ def run(seconds, start_polls=(), a_polls=(), isolated=False, buttons_polls=(), a
         raise ValueError("Sharpen must be off, low, medium or high")
     if lighting is not None and lighting not in ("original", "per-pixel"):
         raise ValueError("Lighting must be original or per-pixel")
+    if tonemap is not None and tonemap not in ("off", "neutral", "filmic"):
+        raise ValueError("Tone mapping must be off, neutral or filmic")
     if fps is not None and fps not in (60, 120, 180, 240):
         raise ValueError("FPS must be 60, 120, 180 or 240")
     if resolution is not None and resolution not in (480, 720, 1080, 1440, 2160):
         raise ValueError("Resolution must be 480, 720, 1080, 1440 or 2160")
     cli = dict(widescreen=widescreen, msaa=msaa, smaa=smaa, sharpen=sharpen, ao=ao, resolution=resolution,
                surround=surround, vrr=vrr, free_camera=free_camera, random_cpu_costumes=random_cpu_costumes,
-               dump_textures=dump_textures, lighting=lighting, fps=fps,
+               dump_textures=dump_textures, lighting=lighting, tonemap=tonemap, fps=fps,
                ui_upscale=ui_upscale, menu_categories=menu_categories)
     env = os.environ.copy()
     # Direct3D 12 is a choice of SDL_GPU's driver, set for this child only.
@@ -841,6 +847,8 @@ if __name__ == "__main__":
                         help="Darkens creases and contact areas with screen-space ambient occlusion")
     parser.add_argument("--lighting", choices=("original", "per-pixel"),
                         help="Lights characters and stages per pixel instead of per vertex")
+    parser.add_argument("--tonemap", choices=("off", "neutral", "filmic"),
+                        help="HDR tone mapping on Vulkan, D3D 12 and Metal (neutral keeps midtones, filmic uses AgX)")
     parser.add_argument("--ui-upscale", action=argparse.BooleanOptionalAction, default=None,
                         help="Redraw menus, fonts and the HUD larger with xBRZ")
     parser.add_argument("--menu-categories", action=argparse.BooleanOptionalAction, default=None,
@@ -919,7 +927,7 @@ if __name__ == "__main__":
                              bool(args.d3d12 if args.d3d12 is not None
                                   else args.vulkan is None and saved.get("d3d12")),
                              args.free_camera, args.random_cpu_costumes, args.no_dedication_card,
-                             args.dump_textures, lighting=args.lighting, fps=args.fps, saved=use_saved,
+                             args.dump_textures, lighting=args.lighting, tonemap=args.tonemap, fps=args.fps, saved=use_saved,
                              swimsuits=args.swimsuits, ui_upscale=args.ui_upscale,
                              menu_categories=args.menu_categories, game=game,
                              analog_repeats=args.input_analog_pulse_every, stop_milestone=args.stop_on_milestone,

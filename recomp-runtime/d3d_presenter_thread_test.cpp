@@ -4741,6 +4741,7 @@ static bool testVisibilityRetiredResources()
 
 #ifndef RECOMP_TEST_D3D11
 #include "d3d_presenter_hdr_test.h"
+#include "d3d_presenter_tonemap_test.h"
 #endif
 #include "d3d_presenter_interp_test.h"
 
@@ -4903,6 +4904,10 @@ int main(int argc, char **argv)
         {"boot_program_shaders", [] { return testBootProgramShaders(false); }, false},
         {"boot_program_shaders_msaa", [] { return testBootProgramShaders(true); }, false},
         {"hdr_allowed", [] { return testHdrAllowed(); }, false},
+        {"tonemap_highlights", [] { return testTonemapHighlights(); }, false},
+        {"tonemap_sub_gamma", [] { return testTonemapReverseSubtractAndGamma(); }, false},
+        {"tonemap_live_toggle", [] { return testTonemapLiveToggle(); }, false},
+        {"tonemap_lit_specular", [] { return testTonemapLitSpecular(); }, false},
 #endif
         {"program_lit_sge", [] { return testProgramLitSge(); }, false},
         {"stage_bump", [] { return testStageBump(); }, false},

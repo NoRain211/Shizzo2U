@@ -5,6 +5,7 @@
 #include "d3d_interp.h"
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
+#include "d3d_tonemap.h"
 #include "dsound_api_adapter.h"
 #include "dsound_buffer_adapter.h"
 #include "dsound_stream_adapter.h"
@@ -298,6 +299,7 @@ static void pcSettingChanged(unsigned setting, unsigned choice, void *)
         if (!pcHudLocked) recomp_hold_feedback_set_enabled(hudScopeEnabled(choice, onlineApplied));
         break;
     case RECOMP_PC_LIGHTING: recomp_d3d_presenter_set_per_pixel_lighting(choice == 1u); break;
+    case RECOMP_PC_TONEMAP: recomp_d3d_presenter_set_tonemap(choice); break;
     case RECOMP_PC_FPS: recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choice)); break;
     case RECOMP_PC_FIGHT_HUD: if (!pcHudLocked) recomp_combo_hud_set_choice(choice); break;
     case RECOMP_PC_JUKEBOX_TOAST: recomp_jukebox_toast_set_enabled(choice == 1u); break;
@@ -476,6 +478,9 @@ static void installPcSettings(bool online)
     if (const char *fps_env = std::getenv("RECOMP_D3D_FPS"); fps_env != nullptr && *fps_env != '\0') {
         choices[RECOMP_PC_FPS] = recomp_pc_fps_choice(recomp_interp_parse_fps(fps_env).target_fps);
     }
+    if (const char *tonemap_env = std::getenv("RECOMP_D3D_TONEMAP"); tonemap_env != nullptr && *tonemap_env != '\0') {
+        choices[RECOMP_PC_TONEMAP] = static_cast<std::uint8_t>(recomp_tonemap_parse(tonemap_env));
+    }
     recomp_cpu_costume_set_doa1(choices[RECOMP_PC_CPU_COSTUMES] != 2u);
     if (!online) {
         if (!recomp_cpu_costume_enabled()) choices[RECOMP_PC_CPU_COSTUMES] = 0u;
@@ -515,6 +520,8 @@ static void installPcSettings(bool online)
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
     recomp_pc_settings_set_live(RECOMP_PC_DISPLAY_MODE, true);
     recomp_d3d_presenter_set_fps(recomp_pc_fps_value(choices[RECOMP_PC_FPS]));
+    recomp_d3d_presenter_set_tonemap(choices[RECOMP_PC_TONEMAP]);
+    recomp_pc_settings_set_live(RECOMP_PC_TONEMAP, recomp_d3d_presenter_tonemap_live());
     const RecompButtonConfigHost rebind{recomp_rebind_name, recomp_rebind_label, recomp_rebind_listen,
         recomp_rebind_listening, recomp_rebind_reset, recomp_rebind_save, hostPadName,
         recomp_input_host_keyboard_port, rebindConfirmLabel};

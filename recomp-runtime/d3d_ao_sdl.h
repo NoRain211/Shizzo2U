@@ -291,7 +291,7 @@ bool ensureAo(RecompD3dPresenter *presenter)
     presenter->ao_blur_pipeline = createFullscreenPipeline(presenter, blur, 1u, 1u,
         SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT);
     presenter->ao_apply_pipeline = createFullscreenPipeline(presenter, apply, 1u, 1u,
-        SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, &apply_blend, presenter->msaa);
+        colorTargetFormat(presenter), &apply_blend, presenter->msaa);
     if (presenter->ao_linear_z_pipeline != nullptr && presenter->ao_occlusion_pipeline != nullptr &&
         presenter->ao_blur_pipeline != nullptr && presenter->ao_apply_pipeline != nullptr) {
         const SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;

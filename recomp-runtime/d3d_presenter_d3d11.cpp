@@ -5483,6 +5483,15 @@ bool d3d_backend_quality_live()
     return true;
 }
 
+void d3d_backend_set_tonemap(unsigned)
+{
+}
+
+bool d3d_backend_tonemap_live()
+{
+    return false;
+}
+
 void d3d_backend_set_display_mode(unsigned mode)
 {
     if (mode > 2u) mode = 1u; // out of range: borderless

@@ -24,6 +24,7 @@ struct SegmentDraw {
     const RecompD3dDrawConstants *constants = nullptr;
     const DrawBindings *bindings = nullptr;
     uint8_t stencil_ref = 0u;
+    uint8_t fp16_clamp = 0u;      // Fp16ClampFlag bitmask (pre/post hardware blend clamps)
     uint32_t ps_buffers = 1u;  // uniform buffers its fragment shader declares
     // Its bytes are in packet geometry at these offsets (stagePacketGeometry), not copied again.
     bool packet = false;
@@ -218,15 +219,15 @@ void queueDraw(Segment &segment, const SegmentDraw &draw)
     const bool pixel_lighting = constants.has_pixel_lighting && draw.ps_buffers >= 3u;
     const uint32_t stride = draw.stride, vertex_bytes = draw.vertex_bytes, index_count = draw.index_count;
     const uint32_t vertex_count = stride != 0u ? vertex_bytes / stride : 0u;
-    // Packet geometry sits at its own offsets, so nothing merges into or with it.
-    const uint8_t merge_mode = draw.packet ? 0u : draw.merge_mode;
+    // Packet geometry and FP16 blend-clamped draws stay unmerged so per-draw clamps hold.
+    const uint8_t merge_mode = (draw.packet || draw.fp16_clamp != 0u) ? 0u : draw.merge_mode;
     /* Merge consecutive indexed TRIANGLELIST and TRIANGLESTRIP draws with identical state by
        appending vertices directly and rebasing the new indices into the
        previous draw's span (keeps exact triangle order, big win on HUD/text). */
     if (merge_mode != 0u && stride != 0u && vertex_count * stride == vertex_bytes && !segment.draws.empty()) {
         QueuedDraw &prev = segment.draws.back();
         const bool strip = merge_mode == 2u;
-        if (!prev.packet && prev.merge_mode == merge_mode && prev.pipeline == draw.pipeline &&
+        if (!prev.packet && prev.fp16_clamp == 0u && prev.merge_mode == merge_mode && prev.pipeline == draw.pipeline &&
             prev.replay_pipeline == draw.replay_pipeline && prev.vertex_stride == stride &&
             prev.uniform_offset == uniform_offset && prev.program_offset == program_offset &&
             prev.lighting_offset == lighting_offset && prev.extra_offset == extra_offset &&
@@ -319,6 +320,7 @@ void queueDraw(Segment &segment, const SegmentDraw &draw)
     std::copy(std::begin(bindings.sampler_bias), std::end(bindings.sampler_bias), queued.sampler_bias);
     queued.blend_constants = bindings.blend_constants;
     queued.stencil_ref = draw.stencil_ref;
+    queued.fp16_clamp = draw.fp16_clamp;
     queued.merge_mode = merge_mode;
     queued.viewport = bindings.viewport;
     queued.scissor = bindings.scissor;
@@ -446,6 +448,24 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 if (right <= left || bottom <= top) continue;
                 draw_scissor = {left, top, right - left, bottom - top};
             }
+            if (std::memcmp(&draw_viewport, &viewport, sizeof viewport) != 0) {
+                viewport = draw_viewport;
+                SDL_SetGPUViewport(render, &viewport);
+            }
+            if (std::memcmp(&draw_scissor, &scissor, sizeof scissor) != 0) {
+                scissor = draw_scissor;
+                SDL_SetGPUScissor(render, &scissor);
+            }
+            if (config.color && (draw.fp16_clamp & kFp16ClampPreAlphaOne) != 0u) {
+                if (SDL_GPUGraphicsPipeline *clamp_pipe = fp16ClampPipeline(presenter, 1u, segment)) {
+                    SDL_BindGPUGraphicsPipeline(render, clamp_pipe);
+                    pipeline = clamp_pipe;
+                    const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                    SDL_PushGPUFragmentUniformData(commands, 0u, one, sizeof one);
+                    fragment_core = nullptr;
+                    SDL_DrawGPUPrimitives(render, 3u, 1u, 0u, 0u);
+                }
+            }
             if (next != pipeline) {
                 SDL_BindGPUGraphicsPipeline(render, next);
                 pipeline = next;
@@ -539,18 +559,20 @@ void flushSegment(RecompD3dPresenter *presenter, Segment &segment)
                 stencil = draw.stencil_ref;
                 SDL_SetGPUStencilReference(render, draw.stencil_ref);
             }
-            if (std::memcmp(&draw_viewport, &viewport, sizeof viewport) != 0) {
-                viewport = draw_viewport;
-                SDL_SetGPUViewport(render, &viewport);
-            }
-            if (std::memcmp(&draw_scissor, &scissor, sizeof scissor) != 0) {
-                scissor = draw_scissor;
-                SDL_SetGPUScissor(render, &scissor);
-            }
             // appendAligned keeps index offsets 16-byte aligned, and merges extend the same span.
             const uint32_t draw_index = draw.packet ? draw.index_offset : index_base + draw.index_offset;
             SDL_DrawGPUIndexedPrimitives(render, draw.index_count, 1u,
                 draw_index / static_cast<uint32_t>(sizeof(uint16_t)), 0, 0u);
+            if (config.color && (draw.fp16_clamp & kFp16ClampPostRgbZero) != 0u) {
+                if (SDL_GPUGraphicsPipeline *clamp_pipe = fp16ClampPipeline(presenter, 0u, segment)) {
+                    SDL_BindGPUGraphicsPipeline(render, clamp_pipe);
+                    pipeline = clamp_pipe;
+                    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    SDL_PushGPUFragmentUniformData(commands, 0u, zero, sizeof zero);
+                    fragment_core = nullptr;
+                    SDL_DrawGPUPrimitives(render, 3u, 1u, 0u, 0u);
+                }
+            }
             if (!config.color) ++counts[kAoDraws];
         }
     };

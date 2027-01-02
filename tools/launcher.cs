@@ -557,6 +557,7 @@ class LauncherForm : Form
     static readonly int[] Samples = { 1, 2, 4, 8 };
     static readonly string[] Screens = { "4:3", "16:9", "16:10", "21:9", "32:9" };
     static readonly string[] Sharpens = { "off", "low", "medium", "high" };
+    static readonly string[] ToneMaps = { "off", "neutral", "filmic" };
     static readonly string[] Dumps = { "off", "png", "dds" };
     static readonly string[] DisplayModes = { "windowed", "borderless", "fullscreen" };
     static readonly int[] FpsValues = { 60, 120, 180, 240 };
@@ -586,7 +587,7 @@ class LauncherForm : Form
     const int FooterY = H - 52, FooterH = 52, TaskBarH = 30, TaskBarY = FooterY - TaskBarH - 8;
     const int RowH = 32, RowGap = 2, GameRowH = 42, SectionH = 22, SectionGap = 8;
 
-    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
+    readonly Row gameRow, resolution, displayModeRow, msaa, smaa, sharpen, ao, lighting, toneMapping, screen, renderer, vrr, fps, surround, voiceSetting, voiceChat, textChat, intro, unlock, cpuCostumes, addedCostumes, christie, freeCamera, uiUpscale, mainMenu, swimsuits, startFavorite, dedication, stageSelect, textureDump, keyboardPort, chooseGame, updateRow, checkAtStart, advancedRow;
     readonly Page[] pages;
     // The menu cursor picks a page, the row cursor a visible row on it; focus is on that row, or on the nav rail when not inPage.
     int menu, row, scroll;
@@ -802,6 +803,7 @@ class LauncherForm : Form
             case "msaa": expectedValues = Samples.Cast<object>().ToArray(); break;
             case "sharpen": expectedValues = Sharpens.Cast<object>().ToArray(); break;
             case "lighting": expectedValues = new object[] { "original", "per-pixel" }; break;
+            case "toneMapping": expectedValues = ToneMaps.Cast<object>().ToArray(); break;
             case "vulkan":
             case "randomCpuCostumes": expectedValues = new object[] { false, true, true }; break;
             case "hitVoiceVolume": expectedValues = new object[] { null, "quiet", "normal", "loud" }; break;
@@ -908,6 +910,9 @@ class LauncherForm : Form
         ao = Choice("Ambient Occlusion", "Darkens creases and contact areas; Off leaves the picture as originally rendered", new[] { "Off", "On" }, Game.Bool(settings, "ambientOcclusion", false), 0, true);
         lighting = Choice("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting", new[] { "Original", "Per-pixel" },
             Game.Str(settings, "lighting", "original") == "per-pixel", 0);
+        toneMapping = new Row { Label = "Tone Mapping", Info = "HDR tone mapping on Vulkan, D3D 12 and Metal; Neutral keeps midtones, Filmic uses AgX",
+            Names = new[] { "Off", "Neutral", "Filmic" }, Default = 0,
+            Index = Math.Max(0, Array.IndexOf(ToneMaps, Game.Str(settings, "toneMapping", "off"))) };
         uiUpscale = Choice("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", new[] { "Off", "On" }, Game.Bool(settings, "uiUpscale", true), 1, true);
         advancedRow = new Row { Label = "Advanced", Action = "toggle-advanced", Info = "Show or hide graphics backend (Renderer) and Variable Refresh Rate (VRR)" };
         renderer = new Row { Label = "Renderer", Advanced = true, Info = "Vulkan and D3D 12 render through SDL_GPU; Vulkan can run smoother on AMD handhelds",
@@ -965,7 +970,7 @@ class LauncherForm : Form
                 new Row { Label = "Start Game", Info = "Saves your settings and launches the game (F5 or Start from any page)", Action = "play" },
                 gameRow, chooseGame, importRow } },
             new Page { Name = "Video", HasDefaults = true, Info = "Display, frame rate, anti-aliasing, post-processing, and graphics backend settings",
-                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, uiUpscale, advancedRow, renderer, vrr } },
+                Rows = new[] { resolution, displayModeRow, screen, fps, msaa, smaa, sharpen, ao, lighting, toneMapping, uiUpscale, advancedRow, renderer, vrr } },
             new Page { Name = "Audio", HasDefaults = true, Info = "Surround output, DOA4 hit voices, voice clips and online chat",
                 Rows = new[] { surround, voiceSetting,
                     new Row { Label = "Voice Editor", Info = "Pick each fighter's hit and KO clips and tune how often they play", Action = "voice-editor" },
@@ -984,7 +989,7 @@ class LauncherForm : Form
         var schema = Game.LoadSchema();
         foreach (var pair in new Dictionary<string, Row> {
             { "game", gameRow }, { "game_source", chooseGame }, { "height", resolution }, { "displayMode", displayModeRow }, { "screen", screen }, { "fps", fps },
-            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "ambientOcclusion", ao }, { "lighting", lighting },
+            { "msaa", msaa }, { "smaa", smaa }, { "sharpen", sharpen }, { "ambientOcclusion", ao }, { "lighting", lighting }, { "toneMapping", toneMapping },
             { "uiUpscale", uiUpscale }, { "vulkan", renderer }, { "vrr", vrr }, { "surround", surround },
             { "hitVoiceVolume", voiceSetting }, { "voiceChat", voiceChat }, { "textChat", textChat },
             { "skipIntro", intro }, { "menuCategories", mainMenu }, { "unlockAll", unlock },
@@ -1266,6 +1271,7 @@ class LauncherForm : Form
         merged["sharpen"] = Sharpens[sharpen.Index];
         merged["ambientOcclusion"] = ao.Index == 1;
         merged["lighting"] = lighting.Index == 1 ? "per-pixel" : "original";
+        merged["toneMapping"] = ToneMaps[toneMapping.Index];
         // Recalculate an unchanged ultrawide size on Play only if the game hasn't changed it.
         if (screen.Index != savedScreenIndex || (!merged.ContainsKey("screen") && !merged.ContainsKey("widescreen")) ||
             (forPlay && screen.Index == 3 && Game.ScreenShape(merged) == savedShape))

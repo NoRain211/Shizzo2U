@@ -206,7 +206,7 @@ RecompD3dPresenterError resolveDraw(RecompD3dPresenter *presenter, const RecompD
     state.stride = geometry_line ? static_cast<uint32_t>(sizeof(WideVertex)) : draw.vertex_stride;
     state.primitive = primitive;
     state.cull = geometry_line ? RECOMP_D3D_CULL_NONE : draw.cull_mode;
-    state.color_format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+    state.color_format = colorTargetFormat(presenter);
     state.depth_format = bound.depth != nullptr ? presenter->depth_format : SDL_GPU_TEXTUREFORMAT_INVALID;
     state.samples = bound.samples;
     state.slope_bias = out.scaled_bias ? 0.0f

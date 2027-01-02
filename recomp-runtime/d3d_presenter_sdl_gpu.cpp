@@ -284,6 +284,11 @@ struct ShaderKeyEqual {
     bool operator()(const ShaderKey &a, const ShaderKey &b) const { return std::memcmp(&a, &b, sizeof a) == 0; }
 };
 
+enum Fp16ClampFlag : uint8_t {
+    kFp16ClampPreAlphaOne = 1u,  // MIN(1, dst.a) before INV_DST_ALPHA / DST_ALPHA / SRC_ALPHA_SATURATE
+    kFp16ClampPostRgbZero = 2u,  // MAX(0, dst.rgba) after SUBTRACT / REVERSE_SUBTRACT / negative-prone INV_DST_COLOR
+};
+
 struct QueuedDraw {
     SDL_GPUGraphicsPipeline *pipeline = nullptr;
     uint32_t vertex_offset = 0u;
@@ -305,6 +310,7 @@ struct QueuedDraw {
     SDL_FColor blend_constants{};
     float sampler_bias[4]{};  // Metal applies sampler LOD bias in the shader
     uint8_t stencil_ref = 0u;
+    uint8_t fp16_clamp = 0u;  // Fp16ClampFlag bitmask
     uint8_t merge_mode = 0u;  // 0 none, 1 triangle list, 2 triangle strip
     SDL_GPUViewport viewport{};
     SDL_Rect scissor{};
@@ -321,6 +327,7 @@ struct Segment {
     SDL_GPUTexture *depth = nullptr;
     SDL_GPUTexture *depth_copy = nullptr;  // a second color target: aoDepthCopy
     SDL_GPUTexture *replay_depth = nullptr;  // a depth-only pass after it: aoReplayDepth
+    SDL_GPUSampleCount samples = SDL_GPU_SAMPLECOUNT_1;
     StagingBytes vertex_data;
     StagingBytes index_data;
     std::vector<float> uniform_data;
@@ -459,6 +466,9 @@ struct QualityRequest {
     bool smaa = false;
     float sharpen = 0.0f;
     bool ao = false;
+    bool quality_set = false;
+    uint32_t tonemap = RECOMP_D3D_TONEMAP_OFF;
+    bool tonemap_set = false;
     unsigned generation = 0u;
 };
 
@@ -506,6 +516,7 @@ struct RecompD3dPresenter {
     float scale = 1.0f;
     SDL_GPUSampleCount msaa = SDL_GPU_SAMPLECOUNT_1;
     uint32_t msaa_count = 1u;
+    uint32_t msaa_requested = 1u;
 
     SDL_GPUTexture *main_color = nullptr;    // the guest back buffer (multisampled with MSAA)
     SDL_GPUTexture *main_resolve = nullptr;  // main_color itself without MSAA
@@ -529,6 +540,8 @@ struct RecompD3dPresenter {
     std::vector<PendingDepthClear> pending_depth_clears;
     SDL_GPUTexture *present_texture = nullptr;  // main picture with mips, for a smaller window
     HdrPresent hdr;
+    TonemapPass tonemap;
+    bool hdr_output_active = false;
     SDL_GPUTexture *back_buffer_copy = nullptr;   // GetBackBuffer(0) snapshots
     SDL_GPUTexture *previous_frame = nullptr;     // GetBackBuffer(-1)
     bool copy_mips = false;
@@ -731,6 +744,23 @@ uint32_t mainWidth(const RecompD3dPresenter *presenter)
         presenter->widescreen, presenter->aspect_w, presenter->aspect_h);
 }
 
+bool hdrSceneActive(const RecompD3dPresenter *presenter)
+{
+    return presenter->tonemap.mode != RECOMP_D3D_TONEMAP_OFF && presenter->tonemap.fp16_supported;
+}
+
+SDL_GPUTextureFormat colorTargetFormat(const RecompD3dPresenter *presenter)
+{
+    return hdrSceneActive(presenter) ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+        : SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+}
+
+SDL_GPUTextureFormat postFormat(const RecompD3dPresenter *presenter)
+{
+    return presenter->hdr_output_active ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT
+        : SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+}
+
 uint32_t scaledSize(const RecompD3dPresenter *presenter, uint32_t guest)
 {
     return recompD3dScaledSize(guest, presenter->scale, kMaxTextureSize);
@@ -858,12 +888,13 @@ uint32_t presentMipLevel(uint32_t width, uint32_t height,
 /* The window blit's source: level 0 of the picture, or for a window at least 2x
    smaller, a mip of a main-sized copy (released by applyQuality like gamma_target). */
 SDL_GPUBlitRegion presentSource(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands,
-    SDL_GPUTexture *shown, uint32_t window_width, uint32_t window_height)
+    SDL_GPUTexture *shown, uint32_t window_width, uint32_t window_height, bool source_matches_post = true)
 {
     SDL_GPUBlitRegion source{};
     source.texture = shown;
     source.w = mainWidth(presenter);
     source.h = mainHeight(presenter);
+    if (!source_matches_post) return source;
     const uint32_t mip = presentMipLevel(source.w, source.h, window_width, window_height);
     if (mip == 0u) {
         if (presenter->present_texture != nullptr) {
@@ -874,7 +905,7 @@ SDL_GPUBlitRegion presentSource(RecompD3dPresenter *presenter, SDL_GPUCommandBuf
     }
     if (presenter->present_texture == nullptr) {
         presenter->present_texture = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
-            SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+            postFormat(presenter),
             SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
             source.w, source.h, 1u, mipLevels(source.w, source.h));
     }
@@ -1332,7 +1363,7 @@ SDL_GPUTexture *lookupBackBufferTexture(RecompD3dPresenter *presenter,
            depth-of-field source) averages its footprint like the Xbox did. */
         const uint32_t levels = presenter->copy_mips
             ? mipLevels(mainWidth(presenter), mainHeight(presenter)) : 1u;
-        copy = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+        copy = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, colorTargetFormat(presenter),
             SDL_GPU_TEXTUREUSAGE_SAMPLER | (levels > 1u ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0u),
             mainWidth(presenter), mainHeight(presenter), 1u, levels);
         if (copy == nullptr) return nullptr;
@@ -1791,6 +1822,8 @@ SDL_GPUGraphicsPipeline *createFullscreenPipeline(RecompD3dPresenter *presenter,
 
 /* ---- Recording ------------------------------------------------------------ */
 
+SDL_GPUGraphicsPipeline *fp16ClampPipeline(RecompD3dPresenter *presenter, uint8_t kind, const Segment &segment);
+
 #include "d3d_perf_sdl.h"
 #include "d3d_segment_sdl.h"
 
@@ -2154,6 +2187,7 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     target_state.viewport[5] = 1.0f;
     target_state.scale_x = bound.scale_x;
     target_state.scale_y = bound.scale_y;
+    target_state.hdr_scene = hdrSceneActive(presenter) ? 1.0f : 0.0f;
     if (motionJitters(presenter, draw, layout)) {
         target_state.jitter[0] = presenter->motion_jitter[0];
         target_state.jitter[1] = presenter->motion_jitter[1];
@@ -2171,6 +2205,26 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
     queued.bindings = &resolved.bindings;
     queued.stencil_ref = static_cast<uint8_t>(draw.depth.stencil_ref);
     queued.ps_buffers = resolved.drawn.ps_buffers;
+    if (hdrSceneActive(presenter) && draw.blend.blend_enable && draw.blend.color_write_mask != 0u) {
+        const bool sub = draw.blend.op == RECOMP_D3D_BLEND_OP_SUBTRACT ||
+            draw.blend.op == RECOMP_D3D_BLEND_OP_REVERSE_SUBTRACT;
+        const bool inv_dst_color = draw.blend.src_factor == RECOMP_D3D_BLEND_INV_DST_COLOR ||
+            draw.blend.dst_factor == RECOMP_D3D_BLEND_INV_DST_COLOR;
+        const bool screen_blend = draw.blend.op == RECOMP_D3D_BLEND_OP_ADD &&
+            draw.blend.src_factor == RECOMP_D3D_BLEND_INV_DST_COLOR &&
+            draw.blend.dst_factor == RECOMP_D3D_BLEND_ONE;
+        const bool reads_dst_alpha = draw.blend.src_factor == RECOMP_D3D_BLEND_INV_DST_ALPHA ||
+            draw.blend.dst_factor == RECOMP_D3D_BLEND_INV_DST_ALPHA ||
+            draw.blend.src_factor == RECOMP_D3D_BLEND_DST_ALPHA ||
+            draw.blend.dst_factor == RECOMP_D3D_BLEND_DST_ALPHA ||
+            draw.blend.src_factor == RECOMP_D3D_BLEND_DST_COLOR ||
+            draw.blend.dst_factor == RECOMP_D3D_BLEND_DST_COLOR ||
+            inv_dst_color ||
+            draw.blend.src_factor == RECOMP_D3D_BLEND_SRC_ALPHA_SATURATE ||
+            draw.blend.dst_factor == RECOMP_D3D_BLEND_SRC_ALPHA_SATURATE;
+        if (reads_dst_alpha) queued.fp16_clamp |= kFp16ClampPreAlphaOne;
+        if (sub || (inv_dst_color && !screen_blend)) queued.fp16_clamp |= kFp16ClampPostRgbZero;
+    }
     const RecompD3dPresenterError geometry_error = expandGeometry(draw, layout, constants, queued);
     if (geometry_error != RECOMP_D3D_PRESENTER_OK || queued.index_count == 0u) return geometry_error;
     usePacketGeometry(presenter, lookup, draw, queued);
@@ -2186,16 +2240,19 @@ RecompD3dPresenterError submitDraw(RecompD3dPresenter *presenter, const RecompD3
         count_seg.color = presenter->visibility_active.count;
         count_seg.depth = bound.depth;
         count_seg.depth_copy = nullptr;
+        count_seg.samples = bound.samples;
         SegmentDraw counted = queued;
         counted.pipeline = resolved.count_pipeline;
         counted.replay_pipeline = nullptr;
         counted.replay_fragment = true;
+        counted.fp16_clamp = 0u;
         counted.ps_buffers = resolved.count_ps_buffers;
         queueDraw(count_seg, counted);
     }
     if (resolved.writes_ds && !presenter->count_segment.draws.empty()) {
         flushAllSegments(presenter);
     }
+    presenter->segment.samples = bound.samples;
     queueDraw(presenter->segment, queued);
     if (presenter->segment.depth_copy != nullptr && draw.depth.depth_test_enable && draw.depth.depth_write_enable) {
         presenter->depth_copy_state = DepthCopyState::Dirty;
@@ -2535,12 +2592,12 @@ bool ensurePresentGammaPass(RecompD3dPresenter *presenter)
 bool ensureGammaPass(RecompD3dPresenter *presenter)
 {
     if (presenter->gamma_pipeline != nullptr) return true;
+    const SDL_GPUTextureFormat format = postFormat(presenter);
     presenter->gamma_target = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
-        SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
         mainWidth(presenter), mainHeight(presenter));
     if (presenter->gamma_target != nullptr) {
-        presenter->gamma_pipeline = createFullscreenPipeline(presenter, kGammaShader, 1u, 1u,
-            SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);
+        presenter->gamma_pipeline = createFullscreenPipeline(presenter, kGammaShader, 1u, 1u, format);
     }
     if (presenter->gamma_pipeline == nullptr) {
         std::fprintf(stderr, "recomp d3d presenter: gamma pass unavailable: %s\n", SDL_GetError());
@@ -2584,7 +2641,8 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
             const SDL_GPUTextureSamplerBinding pixels{picture, presenter->point_sampler};
             SDL_BindGPUFragmentSamplers(pass, 0u, &pixels, 1u);
             const RecompOutputPass constants = recomp_output_pass_packed(presenter->packed_gamma_ramp,
-                presenter->gamma_enabled, presenter->sharpen, mainWidth(presenter), mainHeight(presenter));
+                presenter->gamma_enabled, presenter->sharpen, mainWidth(presenter), mainHeight(presenter),
+                0.0f, 0.0f, presenter->hdr_output_active ? presenter->hdr.headroom : 0.0f);
             SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
             SDL_DrawGPUPrimitives(pass, 3u, 1u, 0u, 0u);
             SDL_EndGPURenderPass(pass);
@@ -2594,6 +2652,7 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
     return picture;
 }
 
+#include "d3d_tonemap_sdl.h"
 #include "d3d_ao_sdl.h"
 #include "d3d_hdr_sdl.h"
 #include "d3d_motion_sdl.h"
@@ -2604,7 +2663,7 @@ SDL_GPUTexture *applyGamma(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *
    swapchain to skip the intermediate gamma_target pass and blit. */
 void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, SDL_GPUTexture *shown,
     float aspect, SDL_GPUTexture *swapchain, Uint32 swap_width, Uint32 swap_height,
-    bool apply_output_pass = false)
+    bool apply_output_pass = false, bool shown_is_fp16 = false, bool shown_is_hdr_work = false)
 {
     if (swapchain != nullptr && swap_width != 0u && swap_height != 0u) {
         // The picture keeps the game's aspect, which a netplay session may set apart from the window's.
@@ -2692,9 +2751,45 @@ void showPicture(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *commands, 
             return;
         }
         if (apply_output_pass) shown = applyGamma(presenter, commands, shown);
+        const bool source_matches_post =
+            shown_is_fp16 == (postFormat(presenter) == SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT);
         const SDL_GPUBlitRegion source = presentSource(presenter, commands, shown,
-            static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+            static_cast<uint32_t>(width), static_cast<uint32_t>(height), source_matches_post);
         const bool has_overlay = hdr ? recomp_overlay_imgui_has_content(&overlay) : true;
+        if (hdr && presenter->hdr_output_active) {
+            SDL_GPUTexture *overlay_image = nullptr;
+            if (has_overlay) {
+                overlay_image = hdrImage(presenter, commands, swapchain, swap_width, swap_height, false);
+                if (overlay_image != nullptr) {
+                    SDL_GPUColorTargetInfo clear_overlay{};
+                    clear_overlay.texture = overlay_image;
+                    clear_overlay.load_op = SDL_GPU_LOADOP_CLEAR;
+                    clear_overlay.store_op = SDL_GPU_STOREOP_STORE;
+                    clear_overlay.clear_color = {0.0f, 0.0f, 0.0f, 0.0f};
+                    if (SDL_GPURenderPass *clear_pass = SDL_BeginGPURenderPass(commands, &clear_overlay, 1, nullptr))
+                        SDL_EndGPURenderPass(clear_pass);
+                    SDL_GPUTextureSamplerBinding sdr_scene_binding{};
+                    const SDL_GPUTextureSamplerBinding *scene_ptr = nullptr;
+                    if (recomp_overlay_stage_select_shows_scene()) {
+                        SDL_GPUTexture *sdr_scene = convertToSdrTexture(presenter, commands, shown, main_w, main_h,
+                            shown_is_hdr_work);
+                        if (sdr_scene != nullptr) {
+                            sdr_scene_binding = {sdr_scene, presenter->filter_sampler};
+                            scene_ptr = &sdr_scene_binding;
+                        }
+                    }
+                    recomp_overlay_sdl_gpu_draw(presenter->device, presenter->hdr.window_format, commands,
+                        overlay_image, swap_width, swap_height, source_aspect, &overlay, scene_ptr);
+                }
+            } else {
+                releaseHdrImage(presenter);
+            }
+            const bool is_pq = presenter->hdr.composition == SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084;
+            const uint32_t decode_mode = is_pq ? (shown_is_hdr_work ? 2u : 3u) : (shown_is_hdr_work ? 1u : 0u);
+            hdrPresent(presenter, commands, source.texture, presenter->filter_sampler, source.mip_level,
+                swapchain, x, y, width, height, swap_width, swap_height, decode_mode, overlay_image);
+            return;
+        }
         if (hdr && !has_overlay) {
             releaseHdrImage(presenter);
             // Fast path: decode sRGB and scale to scRGB directly from the game picture.
@@ -2795,15 +2890,28 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
         return RECOMP_D3D_PRESENTER_HOST_FAILURE;
     }
     SDL_GPUTexture *shown = presenter->main_resolve;
-    if (presenter->smaa && presenter->smaa_pipelines[0] == nullptr && !createSmaa(presenter)) {
+    bool shown_is_fp16 = hdrSceneActive(presenter);
+    bool shown_is_hdr_work = false;
+    bool tonemap_ok = true;
+    if (hdrSceneActive(presenter)) {
+        SDL_GPUTexture *mapped = runTonemap(presenter, commands, shown, presenter->hdr_output_active);
+        if (mapped != nullptr) {
+            shown = mapped;
+            shown_is_hdr_work = presenter->hdr_output_active;
+            shown_is_fp16 = presenter->hdr_output_active;
+        } else {
+            tonemap_ok = false;
+        }
+    }
+    if (tonemap_ok && presenter->smaa && presenter->smaa_pipelines[0] == nullptr && !createSmaa(presenter)) {
         presenter->smaa = false;
     }
     bool pending_output_pass = false;
-    if (presenter->smaa) {
+    if (tonemap_ok && presenter->smaa) {
         const bool fuse_gamma = presenter->gamma_enabled && !(presenter->sharpen > 0.0f);
         shown = runSmaa(presenter, commands, shown, fuse_gamma);
         if (!fuse_gamma) pending_output_pass = presenter->gamma_enabled || presenter->sharpen > 0.0f;
-    } else {
+    } else if (tonemap_ok) {
         pending_output_pass = presenter->gamma_enabled || presenter->sharpen > 0.0f;
     }
     const bool take_screenshot = recomp_screenshot_take_request();
@@ -2844,17 +2952,31 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
     const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, presenter->window, &swapchain, &swap_width, &swap_height);
     acquire_timer.stop();
     if (acquired) {
-        showPicture(presenter, commands, shown, present.aspect, swapchain, swap_width, swap_height, pending_output_pass);
+        showPicture(presenter, commands, shown, present.aspect, swapchain, swap_width, swap_height,
+            pending_output_pass, shown_is_fp16, shown_is_hdr_work);
     }
-    if (take_screenshot) saveScreenshot(presenter, shown);
+    SDL_GPUTexture *sdr_shown = shown;
+    bool sdr_ready = !shown_is_fp16;
+    if ((take_screenshot || dump_path != nullptr || presenter->draw_log_active) && shown_is_fp16) {
+        SDL_GPUTexture *converted = convertToSdrTexture(presenter, commandBuffer(presenter), shown,
+            mainWidth(presenter), mainHeight(presenter), shown_is_hdr_work);
+        if (converted != nullptr) {
+            sdr_shown = converted;
+            sdr_ready = true;
+        }
+    }
+    if (take_screenshot) {
+        if (sdr_ready) saveScreenshot(presenter, sdr_shown);
+        else recomp_screenshot_failed("HDR to SDR conversion failed");
+    }
     // Capture what the window shows, at the main target size, as the D3D11 backend does.
-    if (dump_path != nullptr) {
-        dumpTexture(presenter, shown, mainWidth(presenter), mainHeight(presenter), dump_path);
+    if (dump_path != nullptr && sdr_ready) {
+        dumpTexture(presenter, sdr_shown, mainWidth(presenter), mainHeight(presenter), dump_path);
     }
     if (presenter->draw_log_active) {
         char path[1024];
         std::snprintf(path, sizeof path, "%s-%u.bmp", presenter->draw_log_trigger, presenter->present_count + 1u);
-        dumpTexture(presenter, shown, mainWidth(presenter), mainHeight(presenter), path);
+        if (sdr_ready) dumpTexture(presenter, sdr_shown, mainWidth(presenter), mainHeight(presenter), path);
         for (RenderTargetEntry &entry : presenter->render_targets) {
             if (entry.multisampled && !entry.resolved) {
                 resolveTarget(presenter, entry.render, entry.resolve);
@@ -2862,7 +2984,17 @@ RecompD3dPresenterError submitPresent(RecompD3dPresenter *presenter, const Recom
             }
             std::snprintf(path, sizeof path, "%s-%u-rt%08x.bmp", presenter->draw_log_trigger,
                 presenter->present_count + 1u, entry.desc.data);
-            dumpTexture(presenter, entry.resolve, entry.host_width, entry.host_height, path);
+            SDL_GPUTexture *rt_dump = entry.resolve;
+            bool rt_ready = !hdrSceneActive(presenter);
+            if (hdrSceneActive(presenter)) {
+                SDL_GPUTexture *converted = convertToSdrTexture(presenter, commandBuffer(presenter), entry.resolve,
+                    entry.host_width, entry.host_height, false);
+                if (converted != nullptr) {
+                    rt_dump = converted;
+                    rt_ready = true;
+                }
+            }
+            if (rt_ready) dumpTexture(presenter, rt_dump, entry.host_width, entry.host_height, path);
         }
         std::fprintf(stderr, "recomp draw log: end present=%u draws=%u\n",
             presenter->present_count + 1u, presenter->draw_log_index);
@@ -2971,12 +3103,13 @@ void releasePresenter(RecompD3dPresenter *presenter)
         if (sampler != nullptr) SDL_ReleaseGPUSampler(presenter->device, sampler);
     }
     releaseGamma(presenter);
+    releaseTonemap(presenter);
     releaseMsaaCopy(presenter);
     releaseAo(presenter);
     releaseAoDepthSinks(presenter);
     releaseMotion(presenter);
     releaseSmaa(presenter);
-    if (presenter->hdr.pipeline != nullptr) SDL_ReleaseGPUGraphicsPipeline(presenter->device, presenter->hdr.pipeline);
+    releaseHdrPipelines(presenter);
     for (SDL_GPUTexture *texture : {presenter->hdr.image, presenter->present_texture,
             presenter->back_buffer_copy, presenter->previous_frame, presenter->white_texture,
             presenter->white_volume, presenter->main_depth}) {
@@ -3000,13 +3133,14 @@ void releasePresenter(RecompD3dPresenter *presenter)
     presenter->device = nullptr;
 }
 
-SDL_GPUSampleCount supportedSamples(SDL_GPUDevice *device, SDL_GPUTextureFormat depth, uint32_t requested)
+SDL_GPUSampleCount supportedSamples(SDL_GPUDevice *device, SDL_GPUTextureFormat color_format,
+    SDL_GPUTextureFormat depth, uint32_t requested)
 {
     const struct { uint32_t count; SDL_GPUSampleCount samples; } counts[] = {
         {8u, SDL_GPU_SAMPLECOUNT_8}, {4u, SDL_GPU_SAMPLECOUNT_4}, {2u, SDL_GPU_SAMPLECOUNT_2}};
     for (const auto &count : counts) {
         if (count.count <= requested &&
-            SDL_GPUTextureSupportsSampleCount(device, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, count.samples) &&
+            SDL_GPUTextureSupportsSampleCount(device, color_format, count.samples) &&
             SDL_GPUTextureSupportsSampleCount(device, depth, count.samples) &&
             SDL_GPUTextureSupportsSampleCount(device, kCountFormat, count.samples)) {
             return count.samples;
@@ -3143,13 +3277,26 @@ void applyQuality(RecompD3dPresenter *presenter)
     const bool old_smaa = presenter->smaa;
     const float old_sharpen = presenter->sharpen;
     const bool old_ao = presenter->ao;
-    presenter->smaa = want.smaa;
-    presenter->sharpen = want.sharpen;
-    presenter->ao = want.ao;
-    const float scale = std::isfinite(want.scale) ? std::clamp(want.scale, 1.0f, 8.0f) : 1.0f;
-    const SDL_GPUSampleCount msaa = supportedSamples(presenter->device, presenter->depth_format,
-        std::clamp(want.msaa, 1u, 32u));
-    if (scale == presenter->scale && msaa == presenter->msaa) {
+    const uint32_t old_tonemap = presenter->tonemap.mode;
+    const bool old_fp16 = hdrSceneActive(presenter);
+    const uint32_t old_msaa_requested = presenter->msaa_requested;
+    if (want.quality_set) {
+        presenter->smaa = want.smaa;
+        presenter->sharpen = want.sharpen;
+        presenter->ao = want.ao;
+        presenter->msaa_requested = std::clamp(want.msaa, 1u, 32u);
+    }
+    const uint32_t next_tonemap = want.tonemap_set ? want.tonemap : presenter->tonemap.mode;
+    const bool new_fp16 = next_tonemap != RECOMP_D3D_TONEMAP_OFF && presenter->tonemap.fp16_supported;
+    const bool format_changed = new_fp16 != old_fp16;
+    const float scale = want.quality_set && std::isfinite(want.scale)
+        ? std::clamp(want.scale, 1.0f, 8.0f) : presenter->scale;
+    const SDL_GPUTextureFormat next_color_format = new_fp16
+        ? SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT : SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
+    const SDL_GPUSampleCount msaa = supportedSamples(presenter->device, next_color_format,
+        presenter->depth_format, presenter->msaa_requested);
+    if (scale == presenter->scale && msaa == presenter->msaa && !format_changed) {
+        presenter->tonemap.mode = next_tonemap;
         if (!presenter->ao && !presenter->motion.vectors) {
             flushAllSegments(presenter);
             releaseAoDepthSinks(presenter);
@@ -3181,6 +3328,7 @@ void applyQuality(RecompD3dPresenter *presenter)
     presenter->scale = scale;
     presenter->msaa = msaa;
     presenter->msaa_count = sampleCount(msaa);
+    presenter->tonemap.mode = next_tonemap;
     const uint32_t width = mainWidth(presenter), height = mainHeight(presenter);
 
     // The main target.
@@ -3191,16 +3339,39 @@ void applyQuality(RecompD3dPresenter *presenter)
         presenter->scale = old_scale;
         presenter->msaa = old_msaa;
         presenter->msaa_count = sampleCount(old_msaa);
+        presenter->msaa_requested = old_msaa_requested;
         presenter->smaa = old_smaa;
         presenter->sharpen = old_sharpen;
         presenter->ao = old_ao;
+        presenter->tonemap.mode = old_tonemap;
         submitCommands(presenter);
         return;
     }
     presenter->copy_mips = scale != 1.0f;
+    if (format_changed) releaseMsaaCopy(presenter);
     // Collect every replaced target, record all blits in one batch, then wait ONCE.
     std::vector<SDL_GPUTexture *> old_textures;
     blitPicture(presenter, presenter->main_resolve, old_width, old_height, resolve, width, height);
+    if (color != resolve && !seedMsaaTarget(presenter, resolve, color, resolve, false)) {
+        std::fprintf(stderr, "recomp d3d presenter: quality %ux%u msaa=%u seed failed: %s\n",
+            width, height, presenter->msaa_count, SDL_GetError());
+        submitCommands(presenter);
+        SDL_WaitForGPUIdle(presenter->device);
+        if (resolve != nullptr && resolve != color) SDL_ReleaseGPUTexture(presenter->device, resolve);
+        if (color != nullptr) SDL_ReleaseGPUTexture(presenter->device, color);
+        if (depth != nullptr) SDL_ReleaseGPUTexture(presenter->device, depth);
+        presenter->scale = old_scale;
+        presenter->msaa = old_msaa;
+        presenter->msaa_count = sampleCount(old_msaa);
+        presenter->msaa_requested = old_msaa_requested;
+        presenter->smaa = old_smaa;
+        presenter->sharpen = old_sharpen;
+        presenter->ao = old_ao;
+        presenter->tonemap.mode = old_tonemap;
+        presenter->copy_mips = old_scale != 1.0f;
+        if (format_changed) releaseMsaaCopy(presenter);
+        return;
+    }
     if (presenter->main_resolve != nullptr && presenter->main_resolve != presenter->main_color)
         old_textures.push_back(presenter->main_resolve);
     if (presenter->main_color != nullptr) old_textures.push_back(presenter->main_color);
@@ -3213,19 +3384,43 @@ void applyQuality(RecompD3dPresenter *presenter)
     presenter->back_buffer_mips_valid = false;
     presenter->previous_frame_mips_valid = false;
 
-    // Main-sized and scaled render targets, as bindTarget sizes them.
-    for (RenderTargetEntry &entry : presenter->render_targets) {
+    // Main-sized and scaled render targets (and all targets when color format changed).
+    for (auto it = presenter->render_targets.begin(); it != presenter->render_targets.end();) {
+        RenderTargetEntry &entry = *it;
         const bool host_main = entry.desc.width == presenter->config.width &&
             entry.desc.height == presenter->config.height;
-        if (!host_main && !entry.scaled) continue;
-        const uint32_t host_width = host_main ? width : scaledSize(presenter, entry.desc.width);
-        const uint32_t host_height = host_main ? height : scaledSize(presenter, entry.desc.height);
+        if (!format_changed && !host_main && !entry.scaled) { ++it; continue; }
+        const uint32_t host_width = host_main ? width : entry.scaled ? scaledSize(presenter, entry.desc.width) : entry.desc.width;
+        const uint32_t host_height = host_main ? height : entry.scaled ? scaledSize(presenter, entry.desc.height) : entry.desc.height;
         const SDL_GPUSampleCount samples = targetSamples(presenter, host_main, entry.uses_depth);
         SDL_GPUTexture *render, *target_resolve;
-        if (!createColorTarget(presenter, host_width, host_height, samples, render, target_resolve))
+        if (!createColorTarget(presenter, host_width, host_height, samples, render, target_resolve)) {
+            if (format_changed || entry.samples != samples) {
+                // Never keep an old-format or sample-mismatched target after switching.
+                if (entry.resolve != nullptr && entry.resolve != entry.render) old_textures.push_back(entry.resolve);
+                if (entry.render != nullptr) old_textures.push_back(entry.render);
+                presenter->target_bytes -= entry.bytes;
+                it = presenter->render_targets.erase(it);
+                continue;
+            }
+            ++it;
             continue; // keeps its old size
+        }
         blitPicture(presenter, entry.resolve, entry.host_width, entry.host_height, target_resolve,
             host_width, host_height);
+        if (render != target_resolve && !seedMsaaTarget(presenter, target_resolve, render, target_resolve, false)) {
+            if (target_resolve != nullptr && target_resolve != render) old_textures.push_back(target_resolve);
+            if (render != nullptr) old_textures.push_back(render);
+            if (format_changed || entry.samples != samples) {
+                if (entry.resolve != nullptr && entry.resolve != entry.render) old_textures.push_back(entry.resolve);
+                if (entry.render != nullptr) old_textures.push_back(entry.render);
+                presenter->target_bytes -= entry.bytes;
+                it = presenter->render_targets.erase(it);
+                continue;
+            }
+            ++it;
+            continue;
+        }
         if (entry.resolve != nullptr && entry.resolve != entry.render) old_textures.push_back(entry.resolve);
         if (entry.render != nullptr) old_textures.push_back(entry.render);
         entry.render = render;
@@ -3235,6 +3430,7 @@ void applyQuality(RecompD3dPresenter *presenter)
         entry.host_width = host_width;
         entry.host_height = host_height;
         entry.resolved = true;
+        ++it;
     }
     submitCommands(presenter);
     SDL_WaitForGPUIdle(presenter->device);
@@ -3257,21 +3453,28 @@ void applyQuality(RecompD3dPresenter *presenter)
         if (*texture != nullptr) SDL_ReleaseGPUTexture(presenter->device, *texture);
         *texture = nullptr;
     }
+    presenter->last_draw.valid = false;
+    presenter->last_draw.constants_valid = false;
+    presenter->last_draw.resolved.serial = 0u;
+    std::fill(std::begin(presenter->last_pipeline_valid), std::end(presenter->last_pipeline_valid), false);
     releaseAo(presenter);
     releaseAoDepthSinks(presenter);
     releaseMotion(presenter);
     presenter->motion_previous = {};  // its viewport is in the old target's pixels
+    releaseTonemap(presenter);
     releaseGamma(presenter);
     releaseMsaaCopy(presenter);
-    if (presenter->gamma_enabled && !ensureGammaPass(presenter)) presenter->gamma_enabled = false;
     releaseSmaa(presenter);
+    if (format_changed) updateHdr(presenter);
+    if (presenter->gamma_enabled && !ensureGammaPass(presenter)) presenter->gamma_enabled = false;
     for (VisibilityQuery &query : presenter->visibility_free) releaseQuery(presenter, query);
     presenter->visibility_free.clear();
     for (VisibilityQuery &query : presenter->visibility_pending) query.reusable = false;
     presenter->last_bound = {};
     if (scale != old_scale) fitWindow(presenter);
-    std::fprintf(stderr, "recomp d3d presenter: quality target=%ux%u msaa=%u smaa=%d\n",
-        width, height, presenter->msaa_count, presenter->smaa ? 1 : 0);
+    std::fprintf(stderr, "recomp d3d presenter: quality target=%ux%u msaa=%u smaa=%d tonemap=%s\n",
+        width, height, presenter->msaa_count, presenter->smaa ? 1 : 0,
+        recomp_tonemap_mode_name(presenter->tonemap.mode));
 }
 
 RecompD3dPresenterError checkOwner(RecompD3dPresenter *presenter)
@@ -3352,7 +3555,7 @@ unsigned d3d_backend_precompile_boot_shaders(const RecompD3dPresenterConfig *con
         }
     }
     std::atomic<size_t> next{0u};
-    std::atomic<unsigned> compiled{precompileHdr(targets)};
+    std::atomic<unsigned> compiled{precompileHdr(targets) + precompileTonemap(targets)};
     const unsigned hw = std::thread::hardware_concurrency();
     const size_t workers = jobs.size() < (hw ? hw : 1u) ? jobs.size() : (hw ? hw : 1u);
     const auto run = [&]() {
@@ -3479,11 +3682,27 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         created->depth_format = prefer_d24 ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT
                                            : SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
     }
+    created->tonemap.fp16_supported = SDL_GPUTextureSupportsFormat(created->device,
+        SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+        SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+    created->tonemap.mode = recomp_tonemap_env_mode();
+    {
+        std::lock_guard<std::mutex> lock(pending_quality_lock);
+        if (pending_quality_set && pending_quality_request.tonemap_set) {
+            created->tonemap.mode = pending_quality_request.tonemap;
+            pending_quality_request.tonemap_set = false;
+            if (!pending_quality_request.quality_set) {
+                pending_quality_request = {};
+                pending_quality_set = false;
+            }
+        }
+    }
     std::fprintf(stderr, "recomp d3d presenter: depth format %s\n",
         created->depth_format == SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT ? "d24s8" : "d32s8");
     if (const char *msaa = std::getenv("RECOMP_D3D_MSAA")) {
-        created->msaa = supportedSamples(created->device, created->depth_format,
-            static_cast<uint32_t>(std::clamp(std::atoi(msaa), 1, 32)));
+        created->msaa_requested = static_cast<uint32_t>(std::clamp(std::atoi(msaa), 1, 32));
+        created->msaa = supportedSamples(created->device, colorTargetFormat(created),
+            created->depth_format, created->msaa_requested);
         created->msaa_count = sampleCount(created->msaa);
     }
     created->copy_mips = created->scale != 1.0f;
@@ -3528,14 +3747,19 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         created->vrr ? "on" : created->vrr_requested ? "at refresh ceiling" : "unsupported");
     if (!createResources(created)) return fail("presenter resources");
     startHdr(created);
+    if (hdrSceneActive(created)) {
+        std::fprintf(stderr, "recomp d3d presenter: tone mapping %s (fp16)\n",
+            recomp_tonemap_mode_name(created->tonemap.mode));
+    }
     std::fprintf(stderr, "recomp d3d presenter: %s target=%ux%u msaa=%u window=%ux%u\n",
         SDL_GetGPUDeviceDriver(created->device), main_width, main_height, created->msaa_count,
         fit.width, fit.height);
     try {
         created->precompile = std::thread([created, scale = created->scale, msaa = created->msaa_count,
+                color_format = colorTargetFormat(created),
                 depth_copy = (created->ao || created->motion.vectors) && created->msaa_count > 1u] {
             precompileDrawShaders(created, scale != 1.0f && !created->native_depth_bias, msaa, depth_copy);
-            precompilePipelines(created, scale, msaa);
+            precompilePipelines(created, scale, msaa, color_format);
         });
     } catch (const std::system_error &) {
         // Shaders then compile on first use.
@@ -3545,6 +3769,7 @@ RecompD3dPresenterError d3d_backend_create(const RecompD3dPresenterConfig *confi
         if (pending_quality_set) {
             created->quality_request = pending_quality_request;
             created->quality_applied = 0u;
+            pending_quality_request = {};
             pending_quality_set = false;
         }
         active_presenter = created;
@@ -3718,6 +3943,7 @@ void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpe
         active_presenter->quality_request.smaa = smaa;
         active_presenter->quality_request.sharpen = sharpen;
         active_presenter->quality_request.ao = ao;
+        active_presenter->quality_request.quality_set = true;
         ++active_presenter->quality_request.generation;
     } else {
         pending_quality_request.scale = scale;
@@ -3725,6 +3951,7 @@ void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpe
         pending_quality_request.smaa = smaa;
         pending_quality_request.sharpen = sharpen;
         pending_quality_request.ao = ao;
+        pending_quality_request.quality_set = true;
         ++pending_quality_request.generation;
         pending_quality_set = true;
     }
@@ -3733,6 +3960,30 @@ void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpe
 }
 
 bool d3d_backend_quality_live()
+{
+    return true;
+}
+
+void d3d_backend_set_tonemap(unsigned mode)
+{
+    const uint32_t chosen = mode <= RECOMP_D3D_TONEMAP_FILMIC ? mode : RECOMP_D3D_TONEMAP_OFF;
+    std::lock_guard<std::mutex> lock(pending_quality_lock);
+    if (active_presenter != nullptr) {
+        std::lock_guard<std::mutex> plock(active_presenter->quality_lock);
+        active_presenter->quality_request.tonemap = chosen;
+        active_presenter->quality_request.tonemap_set = true;
+        ++active_presenter->quality_request.generation;
+    } else {
+        pending_quality_request.tonemap = chosen;
+        pending_quality_request.tonemap_set = true;
+        ++pending_quality_request.generation;
+        pending_quality_set = true;
+    }
+    std::fprintf(stderr, "recomp d3d presenter: tone mapping %s requested\n",
+        recomp_tonemap_mode_name(chosen));
+}
+
+bool d3d_backend_tonemap_live()
 {
     return true;
 }

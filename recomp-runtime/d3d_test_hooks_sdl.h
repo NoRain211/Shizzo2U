@@ -42,7 +42,17 @@ uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *presenter)
 
 bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter)
 {
-    return presenter->hdr.allowed;
+    return presenter != nullptr && presenter->hdr.allowed;
+}
+
+bool d3d_backend_hdr_output_allowed(const RecompD3dPresenter *presenter)
+{
+    return presenter != nullptr && hdrSceneActive(presenter) && presenter->hdr.output_allowed;
+}
+
+bool d3d_backend_fp16_active(const RecompD3dPresenter *presenter)
+{
+    return hdrSceneActive(presenter);
 }
 
 bool d3d_backend_motion_probe(RecompD3dPresenter *presenter, uint32_t x, uint32_t y, float vector[2])

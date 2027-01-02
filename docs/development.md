@@ -135,7 +135,14 @@ they stay as the game drew them, and it is off by default. **Lighting:
 Per-pixel** (`--lighting per-pixel`, `RECOMP_D3D_LIGHTING=per-pixel`) evaluates
 the game's fixed-function lights for each pixel instead of each vertex, so
 point lights and highlights fall between vertices; it changes the authentic
-look and is off by default. The launcher, PC SETTINGS and `run_game.py` stop
+look and is off by default. **Tone Mapping**
+(`--tonemap off|neutral|filmic`, `RECOMP_D3D_TONEMAP=off|neutral|filmic`)
+enables FP16 internal rendering and HDR tone mapping on SDL_GPU (Vulkan,
+Direct3D 12 and Metal), off by default: **Neutral** keeps authentic midtones
+and rolls off bright highlights, while **Filmic** uses an AgX curve. On HDR
+displays, SDL_GPU outputs true HDR (scRGB or HDR10 PQ); set
+`RECOMP_D3D_HDR_OUTPUT=0` to force SDR output or `RECOMP_D3D_HDR_HEADROOM=<n>`
+to override the reported headroom. The launcher, PC SETTINGS and `run_game.py` stop
 MSAA at 8x, the most NVIDIA and AMD GPUs offer. Set on the runner itself,
 `RECOMP_D3D_MSAA=16` or `32` still asks Direct3D 11 for more on a GPU that has
 it, until a graphics row changes in PC SETTINGS. A count the GPU lacks falls

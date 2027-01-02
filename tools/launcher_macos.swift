@@ -20,6 +20,7 @@ let heights = [480, 720, 1080, 1440, 2160]
 let samples = [1, 2, 4, 8]
 let screens = ["4:3", "16:9", "16:10", "21:9", "32:9"]
 let sharpens = ["off", "low", "medium", "high"]
+let toneMaps = ["off", "neutral", "filmic"]
 let dumps = ["off", "png", "dds"]
 let displayModes = ["windowed", "borderless", "fullscreen"]
 let fpsValues = [60, 120, 180, 240]
@@ -241,6 +242,7 @@ func expectedSchemaChoices(_ key: String) -> [(SchemaValue, [String: SchemaValue
     case "msaa": return samples.map { (.int($0), [:]) }
     case "sharpen": return sharpens.map { (.string($0), [:]) }
     case "lighting": return [(.string("original"), [:]), (.string("per-pixel"), [:])]
+    case "toneMapping": return toneMaps.map { (.string($0), [:]) }
     case "hitVoiceVolume": return [(.null, ["hitVoices": .bool(false)]), (.string("quiet"), ["hitVoices": .bool(true)]),
                                    (.string("normal"), ["hitVoices": .bool(true)]), (.string("loud"), ["hitVoices": .bool(true)])]
     case "randomCpuCostumes": return [(.bool(false), ["cpuDoa1Costumes": .bool(true)]), (.bool(true), ["cpuDoa1Costumes": .bool(true)]),
@@ -450,6 +452,8 @@ final class LauncherView: NSView {
                  ["Off", "On"], boolSetting("ambientOcclusion", false) ? 1 : 0, defaultIndex: 0, isToggle: true)
     let lighting = Row("Lighting", "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting",
                        ["Original", "Per-pixel"], stringSetting("lighting", "original") == "per-pixel" ? 1 : 0, defaultIndex: 0)
+    let toneMapping = Row("Tone Mapping", "HDR tone mapping on Vulkan, D3D 12 and Metal; Neutral keeps midtones, Filmic uses AgX",
+                          ["Off", "Neutral", "Filmic"], toneMaps.firstIndex(of: stringSetting("toneMapping", "off")) ?? 0, defaultIndex: 0)
     let uiUpscale = Row("UI Upscaling", "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art", ["Off", "On"],
                         boolSetting("uiUpscale", true) ? 1 : 0, defaultIndex: 1, isToggle: true)
     let vrr = Row("VRR", "For G-SYNC and FreeSync displays; fixed-refresh displays will tear when enabled",
@@ -516,7 +520,7 @@ final class LauncherView: NSView {
         Page(name: "Game", info: "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs",
              rows: [playRow, gameRow, chooseGame, importDiscRow], hasDefaults: false),
         Page(name: "Video", info: "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings",
-             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting, uiUpscale, vrr], hasDefaults: true),
+             rows: [resolution, displayMode, screen, fps, msaa, smaa, sharpen, ao, lighting, toneMapping, uiUpscale, vrr], hasDefaults: true),
         Page(name: "Audio", info: "Surround output, DOA4 hit voice volume and online chat",
              rows: [surround, hitVoices, voiceChat, textChat], hasDefaults: true),
         Page(name: "Gameplay", info: gameplayHint,
@@ -625,7 +629,7 @@ final class LauncherView: NSView {
         }
         let schemaRows: [String: Row] = [
             "game": gameRow, "game_source": chooseGame, "height": resolution, "displayMode": displayMode, "screen": screen, "fps": fps,
-            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "ambientOcclusion": ao, "lighting": lighting,
+            "msaa": msaa, "smaa": smaa, "sharpen": sharpen, "ambientOcclusion": ao, "lighting": lighting, "toneMapping": toneMapping,
             "uiUpscale": uiUpscale, "vrr": vrr, "surround": surround, "hitVoiceVolume": hitVoices,
             "voiceChat": voiceChat, "textChat": textChat,
             "skipIntro": intro, "menuCategories": mainMenu, "unlockAll": unlock, "randomCpuCostumes": cpuCostumes,
@@ -719,6 +723,7 @@ final class LauncherView: NSView {
             "sharpen": sharpens[sharpen.index],
             "ambientOcclusion": ao.index == 1,
             "lighting": lighting.index == 1 ? "per-pixel" : "original",
+            "toneMapping": toneMaps[toneMapping.index],
             "uiUpscale": uiUpscale.index == 1,
             "menuCategories": mainMenu.index == 0,
             "vrr": vrr.index == 1,

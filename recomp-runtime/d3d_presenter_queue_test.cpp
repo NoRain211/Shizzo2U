@@ -173,6 +173,8 @@ RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter)
 unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *) { return 0u; }
 void d3d_backend_join_precompile(RecompD3dPresenter *) {}
 bool d3d_backend_hdr_allowed(const RecompD3dPresenter *) { return false; }
+bool d3d_backend_hdr_output_allowed(const RecompD3dPresenter *) { return false; }
+bool d3d_backend_fp16_active(const RecompD3dPresenter *) { return false; }
 void d3d_backend_wait_upscales(RecompD3dPresenter *) {}
 uint32_t d3d_backend_texture_scale(const RecompD3dPresenter *, uint32_t) { return 0u; }
 uint64_t d3d_backend_upscale_jobs(const RecompD3dPresenter *) { return 0u; }
@@ -190,6 +192,8 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter)
 }
 void d3d_backend_set_quality(float, uint32_t, bool, float, bool) {}
 bool d3d_backend_quality_live() { return false; }
+void d3d_backend_set_tonemap(unsigned) {}
+bool d3d_backend_tonemap_live() { return false; }
 void d3d_backend_set_display_mode(unsigned) {}
 void d3d_backend_report_draw_textures() {}
 RecompD3dPresenterError d3d_backend_pump(RecompD3dPresenter *presenter)

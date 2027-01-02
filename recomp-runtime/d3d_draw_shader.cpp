@@ -93,7 +93,12 @@ constexpr char kDrawShaderPrologue[] =
     "Texture2D bump_map : register(t2);\n"
     "SamplerState bump_sampler : register(s2);\n"
     /* A 2D draw samples only inside its own piece of the texture sheet. */
-    "float2 clamp_uv(float2 uv) { return uv_clamp.z >= uv_clamp.x ? clamp(uv, uv_clamp.xy, uv_clamp.zw) : uv; }\n";
+    "float2 clamp_uv(float2 uv) { return uv_clamp.z >= uv_clamp.x ? clamp(uv, uv_clamp.xy, uv_clamp.zw) : uv; }\n"
+    /* taa_jitter.w enables unclamped >1.0 scene values on FP16 targets while keeping
+       alpha in [0, 1] and capping runaway values; fog_color.w clamps RGB back to [0, 1]
+       for blend modes that can go negative above 1.0. */
+    "float3 hdr_clamp3(float3 v) { return taa_jitter.w > 0.5f ? clamp(v, 0.0f, 8.0f) : saturate(v); }\n"
+    "float4 hdr_clamp4(float4 v) { return taa_jitter.w > 0.5f ? float4(clamp(v.rgb, 0.0f, 8.0f), saturate(v.a)) : saturate(v); }\n";
 
 /* Builds the draw shader for one decoded vertex layout. Only the components
    the layout actually carries appear in VSIn, so the input layout and the
@@ -190,17 +195,20 @@ int buildDrawShaderSource(
         "        if (directional_flags.x > 0.5f) diffuse.rgb = input.color.rgb;\n"
         "        float4 base = guest_texture.Sample(guest_sampler, input.texcoord);\n"
         "%s"
+        "        if (taa_jitter.w > 0.5f) base.a = saturate(base.a);\n"
         "        base.a = reflection_flags.w > 7.5f ? diffuse.a : base.a * diffuse.a;\n"
         "        float4 env = alpha_mask.Sample(mask_sampler, %s);\n"
         "%s"
+        "        if (taa_jitter.w > 0.5f) env.a = saturate(env.a);\n"
         /* w: bit 0 premultiplied blend, bit 1 stage-2 pass-through (no diffuse),
            bit 2 color-only blend (stage-1 alpha keeps CURRENT),
            bit 3 stage-0 alpha from diffuse alone. */
         "        shaded = (fmod(reflection_flags.w, 2.0f) > 0.5f\n"
-        "            ? saturate(env + base * (1.0f - env.a)) : lerp(base, env, env.a));\n"
+        "            ? hdr_clamp4(env + base * (1.0f - env.a)) : lerp(base, env, env.a));\n"
         "        if (fmod(reflection_flags.w, 8.0f) > 3.5f) shaded.a = base.a;\n"
         "        if (reflection_stage2_flags.x > 0.5f) {\n"
         "            float4 third = bump_map.Sample(bump_sampler, %s);\n"
+        "            if (taa_jitter.w > 0.5f) third.a = saturate(third.a);\n"
         "            shaded = lerp(shaded, third, third.a);\n"
         "        }\n"
         "        shaded *= fmod(reflection_flags.w, 4.0f) > 1.5f ? 1.0f : diffuse;\n"
@@ -213,6 +221,7 @@ int buildDrawShaderSource(
         "            ? guest_volume.Sample(guest_sampler, float3(input.texcoord, %s))\n"
         "            : guest_texture.Sample(guest_sampler, clamp_uv(input.texcoord * texture_flags.xy));\n"
         "%s"
+        "        if (taa_jitter.w > 0.5f) sampled.a = saturate(sampled.a);\n"
         "        if (lighting_flags.y > 0.5f) sampled.rgb = 1.0f;\n"
         "        shaded %s sampled;\n"
         "        if (directional_flags.w > 0.5f) {\n"
@@ -225,10 +234,10 @@ int buildDrawShaderSource(
         "        shaded.a = blend_flags.w > 2.5f ? input.color.a\n"
             "            : blend_flags.w > 1.5f ? sampled.a\n"
             "            : blend_flags.w > 0.5f ? blend_flags.z : shaded.a * blend_flags.z;\n"
-        "        if (blend_flags.y > 5.5f) shaded.rgb = saturate(4.0f * shaded.rgb * texture_factor.rgb);\n"
+        "        if (blend_flags.y > 5.5f) shaded.rgb = hdr_clamp3(4.0f * shaded.rgb * texture_factor.rgb);\n"
         "        else if (blend_flags.y > 4.5f) shaded.rgb *= texture_factor.rgb;\n"
         "        else if (blend_flags.y > 3.5f) shaded.a *= texture_factor.a;\n"
-        "        else if (blend_flags.y > 2.5f) shaded.rgb = saturate(2.0f * shaded.rgb * texture_factor.rgb);\n"
+        "        else if (blend_flags.y > 2.5f) shaded.rgb = hdr_clamp3(2.0f * shaded.rgb * texture_factor.rgb);\n"
         "        else if (blend_flags.y > 1.5f) shaded *= texture_factor;\n"
         "    }\n"
         /* Projected ADD stages (0x257ee0) precede the final combiner's specular. */
@@ -239,6 +248,7 @@ int buildDrawShaderSource(
            multiplies at transformed UV0. */
         "    if (reflection_flags.z > 0.5f) {\n"
         "        float mask = alpha_mask.SampleBias(mask_sampler, %s, reflection_flags.w).a;\n"
+        "        if (taa_jitter.w > 0.5f) mask = saturate(mask);\n"
         "%s"
         "        if (reflection_flags.z < 2.5f || reflection_flags.z > 3.5f) shaded.a *= mask;\n"
         "    }\n"
@@ -247,6 +257,10 @@ int buildDrawShaderSource(
         /* NV2A compares rounded 8-bit alpha. Function values follow
            RecompD3dCompareFunc, from NEVER (0) to ALWAYS (7). */
         "%s"
+        "    if (taa_jitter.w > 0.5f) {\n"
+        "        shaded.a = saturate(shaded.a);\n"
+        "        shaded.rgb = fog_color.w > 0.5f ? saturate(shaded.rgb) : clamp(shaded.rgb, 0.0f, 8.0f);\n"
+        "    }\n"
         "    return shaded;\n"
         "}\n",
         kDrawShaderPrologue,
@@ -414,14 +428,16 @@ int buildDrawShaderSource(
               "        float4 t1 = guest_texture.Sample(guest_sampler, input.texcoord1 * texture_flags.xy);\n"
               "        float4 t2 = guest_texture.Sample(guest_sampler, input.texcoord2 * texture_flags.xy);\n"
               "        float4 t3 = guest_texture.Sample(guest_sampler, input.texcoord3 * texture_flags.xy);\n"
-              "        shaded = saturate(filter_flags.z *\n"
-              "            (saturate(filter_flags.y * (filter_constants[0] * t0 + filter_constants[1] * t1))\n"
-              "           + saturate(filter_flags.y * (filter_constants[2] * t2 + filter_constants[3] * t3))));\n"
+              "        if (taa_jitter.w > 0.5f) { t0.a = saturate(t0.a); t1.a = saturate(t1.a); t2.a = saturate(t2.a); t3.a = saturate(t3.a); }\n"
+              "        shaded = hdr_clamp4(filter_flags.z *\n"
+              "            (hdr_clamp4(filter_flags.y * (filter_constants[0] * t0 + filter_constants[1] * t1))\n"
+              "           + hdr_clamp4(filter_flags.y * (filter_constants[2] * t2 + filter_constants[3] * t3))));\n"
               "    } else\n"
             : layout.texcoord_count == 2u
             ? "    if (texture_flags.w > 0.5f) {\n"
               "        float3 rgb = guest_texture.Sample(guest_sampler, input.texcoord1 * texture_flags.xy).rgb;\n"
               "        float alpha = alpha_mask.Sample(mask_sampler, input.texcoord * lighting_flags.zw).a;\n"
+              "        if (taa_jitter.w > 0.5f) alpha = saturate(alpha);\n"
               "        shaded = input.color * float4(rgb, alpha);\n"
               "    } else\n"
             : has_texcoord
@@ -451,7 +467,7 @@ int buildDrawShaderSource(
               "                        t0 += (2 - abs(x)) * (2 - abs(y)) / (16.0f * n.x * n.y) *\n"
               "                            guest_texture.SampleLevel(guest_sampler, uv + (float2(x, y) +\n"
               "                                (float2(i, j) + 0.5f) / float2(n) - 0.5f) * filter_texel.xy, mip);\n"
-              "        shaded = saturate(2.0f * (t0 - filter_constants[0]) - 1.0f);\n"
+              "        shaded = hdr_clamp4(2.0f * (t0 - filter_constants[0]) - 1.0f);\n"
               "    } else\n" : "",
         has_texgen ? "input.volume_coord" : "0.0f",
         alpha_discard ? "        if (filter_flags.w > 0.5f && sampled.a == 0.0f) discard;\n" : "",
@@ -469,7 +485,7 @@ int buildDrawShaderSource(
               "            if (slot < 0.5f) t = guest_texture.Sample(guest_sampler, uv);\n"
               "            else if (slot < 1.5f) t = alpha_mask.Sample(mask_sampler, uv);\n"
               "            else t = bump_map.Sample(bump_sampler, uv);\n"
-              "            shaded.rgb = saturate(shaded.rgb + t.rgb);\n"
+              "            shaded.rgb = hdr_clamp3(shaded.rgb + t.rgb);\n"
               "        }\n"
               "    }\n"
             : "",
@@ -571,8 +587,8 @@ bool recomp_d3d_draw_shader_source(
         lighting += pipeline.per_pixel_lighting ? "        if (raster_bias.w < 0.5f || n_len <= 0) {\n" : "        {\n";
         lighting += "            float3 rgb, spec;\n"
             "            fixed_lights(n, world_pos, rgb, spec);\n"
-            "            output.color.rgb=saturate(rgb);\n"
-            "            output.lit_specular=saturate(spec);\n"
+            "            output.color.rgb=hdr_clamp3(rgb);\n"
+            "            output.lit_specular=hdr_clamp3(spec);\n"
             "        }\n"
             "    }\n";
         /* Per-pixel lighting (raster_bias.w) reruns these lights on the
@@ -620,8 +636,8 @@ bool recomp_d3d_draw_shader_source(
                 "\n    if (raster_bias.w > 0.5f && directional_flags.x > 0.5f && input.pixel_normal.w > 0) {\n"
                 "        float3 rgb, spec;\n"
                 "        fixed_lights(normalize(input.pixel_normal.xyz) * input.pixel_normal.w, input.pixel_world, rgb, spec);\n"
-                "        input.color.rgb = saturate(rgb);\n"
-                "        input.lit_specular = saturate(spec);\n"
+                "        input.color.rgb = hdr_clamp3(rgb);\n"
+                "        input.lit_specular = hdr_clamp3(spec);\n"
                 "    }\n");
         }
     }
@@ -662,19 +678,21 @@ bool recomp_d3d_draw_shader_source(
             "            float2(dot(bump_matrix[0].xz, n), dot(bump_matrix[0].yw, n))) * texture_flags.xy);\n"
             "        float4 t3 = alpha_mask.Sample(mask_sampler, input.program_t23.zw +\n"
             "            float2(dot(bump_matrix[1].xz, n), dot(bump_matrix[1].yw, n)));\n"
+            "        if (taa_jitter.w > 0.5f) { t1.a = saturate(t1.a); t3.a = saturate(t3.a); }\n"
             "        float4 v0 = saturate(input.color), v1 = saturate(input.program_d1);\n"
             "        float s = saturate(dot(v0.rgb * 2.0f - 1.0f, t3.rgb * 2.0f - 1.0f));\n"
             "        s *= s; s *= s; s *= s;\n"
-            "        float3 r0 = clamp(s + v1.rgb * t1.a - 1.0f, -1.0f, 1.0f);\n"
-            "        r0 = clamp(max(r0, 0.0f) + t3.a * t1.rgb, -1.0f, 1.0f);\n"
+            "        float3 r0 = clamp(s + v1.rgb * t1.a - 1.0f, -1.0f, taa_jitter.w > 0.5f ? 8.0f : 1.0f);\n"
+            "        r0 = hdr_clamp3(max(r0, 0.0f) + t3.a * t1.rgb);\n"
             "        float f = bump_fog.z > 0.5f ? saturate(bump_fog.x + bump_fog.y * input.program_fog) : 1.0f;\n"
-            "        shaded = float4(lerp(fog_color.rgb, saturate(r0), f), t3.a * v0.a);\n"
+            "        shaded = float4(lerp(fog_color.rgb, r0, f), t3.a * v0.a);\n"
             "    } else if (bump_fog.w > 0.5f) {\n"
             "        float2 n = bump_map.Sample(bump_sampler, input.texcoord).rg;\n"
             "        float4 t2 = guest_texture.Sample(guest_sampler, (input.program_t23.xy +\n"
             "            float2(dot(bump_matrix[0].xz, n), dot(bump_matrix[0].yw, n))) * texture_flags.xy);\n"
             "        float4 t3 = alpha_mask.Sample(mask_sampler, input.program_t23.zw +\n"
             "            float2(dot(bump_matrix[1].xz, n), dot(bump_matrix[1].yw, n)));\n"
+            "        if (taa_jitter.w > 0.5f) t3.a = saturate(t3.a);\n"
             "        float k = t3.a * t3.a; k *= k;\n"
             "        float4 v0 = saturate(input.color);\n"
             "        float f = bump_fog.z > 0.5f ? saturate(bump_fog.x + bump_fog.y * input.program_fog) : 1.0f;\n"
@@ -1058,6 +1076,19 @@ bool recomp_d3d_draw_constants(
             jitter[1] = -2.0f * target.jitter[1] / height;
             jitter[2] = 1.0f;
         }
+    }
+    if (target.hdr_scene > 0.5f) {
+        core[163] = 1.0f;
+        const bool unsafe_blend = draw.blend.blend_enable &&
+            (draw.blend.op == RECOMP_D3D_BLEND_OP_SUBTRACT ||
+             draw.blend.op == RECOMP_D3D_BLEND_OP_REVERSE_SUBTRACT ||
+             draw.blend.src_factor == RECOMP_D3D_BLEND_INV_SRC_COLOR ||
+             draw.blend.dst_factor == RECOMP_D3D_BLEND_INV_SRC_COLOR ||
+             draw.blend.src_factor == RECOMP_D3D_BLEND_INV_DST_COLOR ||
+             draw.blend.dst_factor == RECOMP_D3D_BLEND_INV_DST_COLOR ||
+             draw.blend.src_factor == RECOMP_D3D_BLEND_DST_COLOR ||
+             draw.blend.dst_factor == RECOMP_D3D_BLEND_SRC_COLOR);
+        if (unsafe_blend) core[139] = 1.0f;
     }
     return true;
 }

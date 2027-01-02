@@ -83,11 +83,12 @@ bool createColorTarget(RecompD3dPresenter *presenter, uint32_t width, uint32_t h
     SDL_GPUSampleCount samples, SDL_GPUTexture *&render, SDL_GPUTexture *&resolve, float clear_alpha = 0.0f)
 {
     const bool multisampled = samples != SDL_GPU_SAMPLECOUNT_1;
-    render = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+    const SDL_GPUTextureFormat format = colorTargetFormat(presenter);
+    render = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, format,
         SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | (multisampled ? 0u : SDL_GPU_TEXTUREUSAGE_SAMPLER),
         width, height, 1u, 1u, samples, clear_alpha);
     resolve = !multisampled ? render : createTexture(presenter, SDL_GPU_TEXTURETYPE_2D,
-        SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
         width, height);
     if (render != nullptr && resolve != nullptr) return true;
     releaseColorTarget(presenter, render, resolve);
@@ -146,7 +147,7 @@ void releaseMsaaCopy(RecompD3dPresenter *presenter)
    resolve texture so a subsequent LOADOP_LOAD segment preserves old pixels.
    False, writing neither, when the copy pass is unavailable. */
 bool seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
-    SDL_GPUTexture *render, SDL_GPUTexture *resolve)
+    SDL_GPUTexture *render, SDL_GPUTexture *resolve, bool resolve_also = true)
 {
     if (presenter->msaa_copy_samples != presenter->msaa) releaseMsaaCopy(presenter);
     if (presenter->msaa_copy_failed) return false;
@@ -157,7 +158,7 @@ bool seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
             RECOMP_FULLSCREEN_TRIANGLE_VS
             "float4 ps_main(float4 p : SV_Position) : SV_Target { return src_tex.Load(int3(int2(p.xy), 0)); }\n";
         presenter->msaa_copy_pipeline = createFullscreenPipeline(presenter, kMsaaCopy, 1u, 0u,
-            SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, nullptr, presenter->msaa);
+            colorTargetFormat(presenter), nullptr, presenter->msaa);
         presenter->msaa_copy_samples = presenter->msaa;
         if (presenter->msaa_copy_pipeline == nullptr) {
             presenter->msaa_copy_failed = true;
@@ -168,9 +169,9 @@ bool seedMsaaTarget(RecompD3dPresenter *presenter, SDL_GPUTexture *source,
     if (commands == nullptr) return false;
     SDL_GPUColorTargetInfo color{};
     color.texture = render;
-    color.resolve_texture = resolve;
+    color.resolve_texture = resolve_also ? resolve : nullptr;
     color.load_op = SDL_GPU_LOADOP_DONT_CARE;
-    color.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    color.store_op = resolve_also ? SDL_GPU_STOREOP_RESOLVE_AND_STORE : SDL_GPU_STOREOP_STORE;
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &color, 1u, nullptr);
     if (pass == nullptr) return false;
     SDL_BindGPUGraphicsPipeline(pass, presenter->msaa_copy_pipeline);

@@ -3,6 +3,7 @@
 #include "d3d8_adapter.h"
 #include "d3d_presenter.h"
 #include "d3d_presenter_backend.h"
+#include "d3d_tonemap.h"
 #include "d3d_vblank.h"
 #include "doa1u_rollback_config.h"
 #include "doa1u_sdk_config.h"
@@ -516,6 +517,10 @@ int main(int argc, char **argv)
     recomp_netplay_stats_set_enabled(choices[RECOMP_PC_NETPLAY_STATS] == 1u);
     // The renderer may not have a window yet; it keeps the mode until it has one.
     recomp_d3d_presenter_set_display_mode(choices[RECOMP_PC_DISPLAY_MODE]);
+    if (const char *tonemap_env = std::getenv("RECOMP_D3D_TONEMAP"); tonemap_env != nullptr && *tonemap_env != '\0') {
+        choices[RECOMP_PC_TONEMAP] = static_cast<std::uint8_t>(recomp_tonemap_parse(tonemap_env));
+    }
+    recomp_d3d_presenter_set_tonemap(choices[RECOMP_PC_TONEMAP]);
     recomp_input_adapter_reset();
     recomp_input_host_set_pad_rebind_predicate(
         [] { return recomp_game_in_active_fight() && !recomp_quit_prompt_open(); });

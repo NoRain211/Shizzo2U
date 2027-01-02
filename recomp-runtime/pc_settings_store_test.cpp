@@ -65,7 +65,7 @@ int main()
         c[RECOMP_PC_SPARRING_DUMMY] == 0u && c[RECOMP_PC_STAGE_SELECT] == 0u &&
         c[RECOMP_PC_VERSUS_CPU] == 0u && c[RECOMP_PC_DUMMY_PLAYBACK] == 0u &&
         c[RECOMP_PC_CHAT_VOLUME] == 4u && c[RECOMP_PC_MICROPHONE] == 0u &&
-        c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u);
+        c[RECOMP_PC_SOCD] == 0u && c[RECOMP_PC_STICK_DEADZONE] == 0u && c[RECOMP_PC_TONEMAP] == 0u);
 
     // A launcher's file, with keys the page does not own.
     write(path, "{\"height\":2160,\"msaa\":32,\"smaa\":false,\"sharpen\":\"medium\",\"lighting\":\"per-pixel\",\"widescreen\":true,\"screen\":\"2560:1080\","
@@ -452,9 +452,17 @@ int main()
         expect("deadzone round trip", read(path).find("\"stickDeadzone\":" + std::to_string(DEADZONES[i])) != std::string::npos &&
             recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_STICK_DEADZONE] == i);
     }
-    write(path, "{\"socd\":\"bogus\",\"stickDeadzone\":12}");
+    write(path, "{\"socd\":\"bogus\",\"stickDeadzone\":12,\"toneMapping\":\"bogus\"}");
     expect("unknown socd and deadzone", recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_SOCD] == 0u &&
-        again[RECOMP_PC_STICK_DEADZONE] == 0u);
+        again[RECOMP_PC_STICK_DEADZONE] == 0u && again[RECOMP_PC_TONEMAP] == 0u);
+    static const char *const TONEMAPS[] = {"off", "neutral", "filmic"};
+    for (std::uint8_t i = 0u; i < 3u; ++i) {
+        c[RECOMP_PC_TONEMAP] = i;
+        recomp_pc_settings_write(path, store, c);
+        expect("tonemap round trip",
+            read(path).find(std::string("\"toneMapping\":\"") + TONEMAPS[i] + "\"") != std::string::npos &&
+            recomp_pc_settings_read(path, store, again) && again[RECOMP_PC_TONEMAP] == i);
+    }
     std::filesystem::remove_all(folder);
     return fails == 0 ? 0 : 1;
 }

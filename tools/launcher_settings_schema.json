@@ -153,6 +153,20 @@
       {"value": "per-pixel", "label": "Per-pixel"}
     ]
   },
+  "toneMapping": {
+    "page": "Video",
+    "label": "Tone Mapping",
+    "description": "HDR tone mapping on Vulkan, D3D 12 and Metal; Neutral keeps midtones, Filmic uses AgX",
+    "type": "enum",
+    "default": "off",
+    "platforms": ["windows", "macos", "linux"],
+    "doa1u": true,
+    "choices": [
+      {"value": "off", "label": "Off"},
+      {"value": "neutral", "label": "Neutral"},
+      {"value": "filmic", "label": "Filmic"}
+    ]
+  },
   "uiUpscale": {
     "page": "Video",
     "label": "UI Upscaling",

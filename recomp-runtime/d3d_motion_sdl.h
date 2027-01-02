@@ -51,7 +51,7 @@ bool ensureMotion(RecompD3dPresenter *presenter)
     presenter->motion_pipeline = createFullscreenPipeline(presenter, motion, 1u, 1u,
         SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT);
     presenter->motion_debug_pipeline = createFullscreenPipeline(presenter, debug, 1u, 1u,
-        SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, &debug_blend, presenter->msaa);
+        colorTargetFormat(presenter), &debug_blend, presenter->msaa);
     if (presenter->motion_pipeline != nullptr && presenter->motion_debug_pipeline != nullptr) {
         presenter->motion_texture = createTexture(presenter, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
             SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, width, height);

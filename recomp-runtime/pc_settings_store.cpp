@@ -202,6 +202,8 @@ void choose(const Entries &entries, const RecompPcSettingsStore &store, std::uin
     choices[RECOMP_PC_STICK_DEADZONE] = 0u;
     for (std::uint8_t i = 1u; i < std::size(RECOMP_PC_DEADZONES); ++i)
         if (deadzone == RECOMP_PC_DEADZONES[i]) choices[RECOMP_PC_STICK_DEADZONE] = i;
+    const std::string tonemap = text(entries, "toneMapping", "off");
+    choices[RECOMP_PC_TONEMAP] = tonemap == "neutral" ? 1u : tonemap == "filmic" ? 2u : 0u;
 }
 
 void put(Entries *entries, const char *key, std::string value)
@@ -333,6 +335,8 @@ bool recomp_pc_settings_write(const std::string &path, const RecompPcSettingsSto
     put(&entries, "socd", std::string("\"") + SOCDS[choices[RECOMP_PC_SOCD] % std::size(SOCDS)] + "\"");
     put(&entries, "stickDeadzone",
         std::to_string(RECOMP_PC_DEADZONES[choices[RECOMP_PC_STICK_DEADZONE] % std::size(RECOMP_PC_DEADZONES)]));
+    static const char *const TONEMAPS[3] = {"off", "neutral", "filmic"};
+    put(&entries, "toneMapping", std::string("\"") + TONEMAPS[choices[RECOMP_PC_TONEMAP] % 3u] + "\"");
     std::string out = "{";
     for (std::size_t i = 0u; i < entries.size(); ++i)
         out += (i == 0u ? "\"" : ",\"") + entries[i].first + "\":" + entries[i].second;

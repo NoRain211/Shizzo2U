@@ -485,6 +485,13 @@ void recomp_d3d_presenter_set_display_mode(unsigned mode);
    (per-pixel); any thread. */
 void recomp_d3d_presenter_set_per_pixel_lighting(bool enabled);
 
+/* PC Settings Tone Mapping: 0 = Off, 1 = Neutral, 2 = Filmic (AgX). Starts from
+   RECOMP_D3D_TONEMAP. Applies after the next presented frame on SDL_GPU
+   renderers (Vulkan, Direct3D 12, Metal); any thread. */
+void recomp_d3d_presenter_set_tonemap(unsigned mode);
+/* Whether this renderer applies HDR tone mapping live. */
+bool recomp_d3d_presenter_tonemap_live(void);
+
 /* PC Settings Frame Rate: presenter-side semantic frame interpolation
    (60 = off, 120 = 2x, 180 = 3x, 240 = 4x; 0 restores RECOMP_D3D_FPS).
    Applies at the next presented frame; any thread. */

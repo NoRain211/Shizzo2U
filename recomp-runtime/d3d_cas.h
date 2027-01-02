@@ -15,14 +15,35 @@
 
 /* HLSL for float4 outputPixel(float4 position) and applyGammaRamp(float4 c).
    Needs cbuffer RECOMP_OUTPUT_PASS_FIELDS laid out as RecompOutputPass. */
-#define RECOMP_OUTPUT_PASS_FIELDS "uint4 ramp[64]; float4 output_pass; float4 output_origin;"
+#define RECOMP_OUTPUT_PASS_FIELDS "uint4 ramp[64]; float4 output_pass; float4 output_origin; float4 output_hdr;"
 #define RECOMP_GAMMA_RAMP_HLSL \
     "float rampValue(uint index, uint shift) {\n" \
     " return float((ramp[index >> 2][index & 3u] >> shift) & 255u) / 255.0; }\n" \
+    "float rampSample(float x, uint shift) {\n" \
+    " float pos = saturate(x) * 255.0;\n" \
+    " uint lo = (uint)floor(pos);\n" \
+    " uint hi = min(lo + 1u, 255u);\n" \
+    " return lerp(rampValue(lo, shift), rampValue(hi, shift), pos - (float)lo); }\n" \
+    "float3 rampSrgbToLinear(float3 c) {\n" \
+    " c = max(c, 0.0);\n" \
+    " return lerp(c / 12.92, pow(max((c + 0.055) / 1.055, 1.0e-6), 2.4), step(0.04045, c)); }\n" \
+    "float3 rampLinearToSrgb(float3 c) {\n" \
+    " c = saturate(c);\n" \
+    " return lerp(12.92 * c, 1.055 * lerp(float3(0.0, 0.0, 0.0), pow(max(c, 1.0e-12), 1.0 / 2.4), step(1.0e-12, c)) - 0.055, step(0.0031308, c)); }\n" \
     "float4 applyGammaRamp(float4 c) {\n" \
     " if (output_pass.y != 0.0) {\n" \
-    "  uint3 index = (uint3)(saturate(c.rgb) * 255 + 0.5);\n" \
-    "  c.rgb = float3(rampValue(index.r, 0u), rampValue(index.g, 8u), rampValue(index.b, 16u));\n" \
+    "  if (output_hdr.x > 1.0) {\n" \
+    "   float h = output_hdr.x;\n" \
+    "   float3 lin = lerp(float3(0.0, 0.0, 0.0), pow(max(c.rgb, 1.0e-12), 2.2), step(1.0e-12, c.rgb)) * h;\n" \
+    "   float3 sdr = rampLinearToSrgb(lin);\n" \
+    "   float3 mapped_sdr = rampSrgbToLinear(float3(rampSample(sdr.r, 0u), rampSample(sdr.g, 8u), rampSample(sdr.b, 16u)));\n" \
+    "   float3 white_gain = rampSrgbToLinear(float3(rampValue(255u, 0u), rampValue(255u, 8u), rampValue(255u, 16u)));\n" \
+    "   float3 lin_out = lerp(mapped_sdr, lin * white_gain, step(1.0, lin));\n" \
+    "   float3 norm = saturate(lin_out / h);\n" \
+    "   c.rgb = lerp(float3(0.0, 0.0, 0.0), pow(max(norm, 1.0e-12), 1.0 / 2.2), step(1.0e-12, norm));\n" \
+    "  } else {\n" \
+    "   c.rgb = float3(rampSample(c.r, 0u), rampSample(c.g, 8u), rampSample(c.b, 16u));\n" \
+    "  }\n" \
     " }\n" \
     " return c; }\n"
 #define RECOMP_OUTPUT_PASS_HLSL \
@@ -57,6 +78,7 @@ struct RecompOutputPass {
     uint32_t ramp[256];
     float pass[4];
     float origin[4];
+    float hdr[4];
 };
 
 /* CAS's peak weight for a sharpness from 0 to 1 (CasSetup); 0 turns it off. */
@@ -80,7 +102,8 @@ inline void recomp_pack_gamma_ramp(const float (&ramp)[256][4], uint32_t out[256
 }
 
 inline RecompOutputPass recomp_output_pass_packed(const uint32_t (&packed_ramp)[256], bool gamma,
-    float sharpness, uint32_t width, uint32_t height, float origin_x = 0.0f, float origin_y = 0.0f)
+    float sharpness, uint32_t width, uint32_t height, float origin_x = 0.0f, float origin_y = 0.0f,
+    float hdr_headroom = 0.0f)
 {
     RecompOutputPass constants{};
     std::memcpy(constants.ramp, packed_ramp, sizeof constants.ramp);
@@ -90,6 +113,7 @@ inline RecompOutputPass recomp_output_pass_packed(const uint32_t (&packed_ramp)[
     constants.pass[3] = static_cast<float>(height) - 1.0f;
     constants.origin[0] = origin_x;
     constants.origin[1] = origin_y;
+    constants.hdr[0] = hdr_headroom;
     return constants;
 }
 

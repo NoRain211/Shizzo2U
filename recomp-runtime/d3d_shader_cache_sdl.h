@@ -405,9 +405,9 @@ SDL_GPUGraphicsPipeline *createPipeline(SDL_GPUDevice *device, const PipelineKey
    (<hash of these bytes>.pipeline): the shaders by key instead of pointer, and
    the backend and settings it was built for, since another resolution, sample
    count or depth format draws with different ones. Written and read as bytes. */
-constexpr uint32_t kPipelineRecordVersion = 1u;  // bump when a key field's meaning changes
+constexpr uint32_t kPipelineRecordVersion = 2u;  // bump when a key field's meaning changes
 struct PipelineRecord {
-    uint32_t version, shader_format, msaa, depth_format;
+    uint32_t version, shader_format, msaa, color_format, depth_format;
     float scale;
     ShaderKey shader;
     PipelineKey key;  // vertex and fragment are null
@@ -424,12 +424,14 @@ const RecompD3dBootProgram *bootProgram(const RecompD3dPresenter *presenter, con
     return nullptr;
 }
 
-void fillPipelineSettings(const RecompD3dPresenter *presenter, float scale, uint32_t msaa, PipelineRecord &record)
+void fillPipelineSettings(const RecompD3dPresenter *presenter, float scale, uint32_t msaa,
+    SDL_GPUTextureFormat color_format, PipelineRecord &record)
 {
     std::memset(static_cast<void *>(&record), 0, sizeof record);  // hashed as bytes, padding included
     record.version = kPipelineRecordVersion;
     record.shader_format = presenter->shader_format;
     record.msaa = msaa;
+    record.color_format = color_format;
     record.depth_format = presenter->depth_format;
     record.scale = scale;
 }
@@ -441,7 +443,7 @@ void savePipeline(const RecompD3dPresenter *presenter, const ShaderKey &shader, 
     if (!recompD3dShaderCacheEnabled() || (shader.program_count != 0u && bootProgram(presenter, shader) == nullptr))
         return;
     PipelineRecord record;
-    fillPipelineSettings(presenter, presenter->scale, presenter->msaa_count, record);
+    fillPipelineSettings(presenter, presenter->scale, presenter->msaa_count, colorTargetFormat(presenter), record);
     std::memcpy(static_cast<void *>(&record.shader), &shader, sizeof shader);
     std::memcpy(static_cast<void *>(&record.key), &key, sizeof key);
     record.key.vertex = record.key.fragment = nullptr;
@@ -454,11 +456,12 @@ void savePipeline(const RecompD3dPresenter *presenter, const ShaderKey &shader, 
    SDL_CreateGPUGraphicsPipeline. In the pinned SDL 3.4 the Vulkan backend locks
    the layout tables it shares, and the Direct3D 12 and Metal ones share nothing
    but the device, which is free-threaded; recheck when SDL's version moves. */
-void precompilePipelines(RecompD3dPresenter *presenter, float scale, uint32_t msaa)
+void precompilePipelines(RecompD3dPresenter *presenter, float scale, uint32_t msaa,
+    SDL_GPUTextureFormat color_format)
 {
     const auto start = std::chrono::steady_clock::now();
     PipelineRecord settings;
-    fillPipelineSettings(presenter, scale, msaa, settings);
+    fillPipelineSettings(presenter, scale, msaa, color_format, settings);
     unsigned built = 0u;
     for (const std::string &name : recompD3dShaderCacheList("pipeline")) {
         if (presenter->precompile_stop.load()) return;

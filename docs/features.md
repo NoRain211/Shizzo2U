@@ -83,14 +83,25 @@ so and DOA2 Ultimate still builds.
   effects draw.
 - **Per-pixel lighting (opt-in):** **Lighting: Per-pixel** smooths fighter and
   stage lighting; **Original** keeps Xbox vertex lighting.
+- **HDR tone mapping (opt-in, Vulkan / D3D 12 / Metal):** **Tone Mapping**
+  (`Off`, `Neutral`, `Filmic`) renders the scene into FP16 targets so specular
+  and additive highlights keep headroom instead of clipping hard to white.
+  **Neutral** preserves authentic midtones with a smooth highlight shoulder
+  (pure SDR white rolls off slightly so bright highlights stay distinct, while
+  HDR displays leave SDR white untouched); **Filmic** applies an AgX-inspired
+  curve with smooth highlight desaturation. On an HDR display, Vulkan, Direct3D
+  12 and Metal output true HDR (scRGB or HDR10 PQ) while compositing the UI
+  overlay in linear light at SDR white (`RECOMP_D3D_HDR_OUTPUT=0` keeps SDR
+  output).
 - **Sharper 2D art (xBRZ):** Both renderers asynchronously upscale 32-bit 2D
   UI textures (menus, fonts, HUD) 4x with xBRZ on first sight (a piece shows at
   its original size for a few frames while it scales). Vulkan also upscales
   8-bit alpha art. Turn off **Video > UI Upscaling** in the launcher to keep the
   original art (`RECOMP_UI_UPSCALE=0` when starting the runner by hand).
-- **Windows HDR (Vulkan):** On a Windows HDR display, Vulkan presents through
-  an scRGB swapchain at the window's SDR white level so it composes like
-  Direct3D 11 and 12. Set `RECOMP_D3D_HDR=0` to disable.
+- **Windows HDR (Vulkan, Tone Mapping Off):** On a Windows HDR display with
+  tone mapping off, Vulkan presents through an scRGB swapchain at the window's
+  SDR white level so it composes like Direct3D 11 and 12. Set
+  `RECOMP_D3D_HDR=0` to disable.
 
 ### Frame pacing, VRR and high-FPS interpolation
 
@@ -587,7 +598,7 @@ saved `private/launcher.json` settings.
   or Dimensions disc imports its soundtrack and supported extras, and choosing
   or dropping a DOAX2 disc imports its swimsuits and accessories), **Video**
   (Resolution, Display Mode, Aspect Ratio, Frame Rate, MSAA, SMAA, Sharpening,
-  Ambient Occlusion, Lighting, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
+  Ambient Occlusion, Lighting, Tone Mapping, UI Upscaling, VRR), **Audio** (Output, Hit Voices,
   Voice Chat, Text Chat), **Gameplay**
   (Intro Movies, Main Menu, Unlocks, CPU Costumes, Added Costumes, Christie,
   Dedication Card, Stage Select, Free Camera, Swimsuits, Start In Favorite, Texture Dump, Keyboard Player,
@@ -631,6 +642,7 @@ profile).
 | | Sharpening | Off, Low, Medium, High | Immediately |
 | | Ambient Occlusion | Off, On | Immediately |
 | | Lighting | Original, Per-pixel | Immediately |
+| | Tone Mapping | Off, Neutral, Filmic | Immediately (Vulkan, D3D 12, Metal) |
 | **Audio** | Audio Output | Stereo, 5.1 Surround | Next launch |
 | | Music / S.E. / Voice Volume | 0–100 (synced with game profile) | Immediately |
 | | Hit Voices | Off, Quiet, Normal, Loud | Immediately |
@@ -961,6 +973,7 @@ the runner with a diagnostic line in `private/play-logs`.
 | Direct3D 12 (Windows) | Available in launcher; presenter tests pass on NVIDIA, not yet played through |
 | macOS (Metal) & Linux / Steam Deck (Vulkan) | Boot, menus and attract demo render at 60 fps with MSAA and SMAA ([building](building.md)) |
 | Vulkan HDR (Windows) | Working on one NVIDIA GPU with HDR on; HDR off, live HDR toggle, multi-monitor moves, AMD/Intel and Linux HDR not yet tested |
+| HDR tone mapping & HDR output (SDL_GPU) | Presenter and shader tests pass on Linux Vulkan (Lavapipe); physical HDR displays, Direct3D 12 and Metal not yet verified on hardware |
 | CAS sharpening, Ambient Occlusion, Per-pixel lighting | Presenter tests pass across D3D11/Vulkan (and D3D12 for CAS/AO); CAS and AO spotted in runs, not yet played through or tried on Metal |
 | High-FPS interpolation (120 / 180 / 240 fps) | Verified in unit and GPU presenter tests on D3D11 and Vulkan; not yet verified in live playthroughs |
 | Audio (3D HRTF, I3DL2 reverb, 5.1) & movies | Working |

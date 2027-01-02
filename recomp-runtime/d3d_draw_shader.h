@@ -102,6 +102,8 @@ struct RecompD3dDrawTargetState {
     float scale_x, scale_y;
     /* Sub-pixel jitter in host pixels for a 3D scene draw (d3d_motion.h), or zero. */
     float jitter[2];
+    /* Non-zero when rendering into FP16 HDR targets (SDL_GPU tone mapping). */
+    float hdr_scene;
 };
 
 /* The 2D texcoord clamp box a 2D draw stays inside, or off. */

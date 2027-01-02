@@ -32,7 +32,7 @@ bool createSmaa(RecompD3dPresenter *presenter)
     d3d_backend_smaa_source(width, height, source, defines);
     static const char *const passes[3] = {"edges", "weights", "blend"};
     const SDL_GPUTextureFormat formats[3] = {SDL_GPU_TEXTUREFORMAT_R8G8_UNORM,
-        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM};
+        SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, postFormat(presenter)};
     /* Edges keep the pixels they find an edge in, as stencil 1; weights then
        shades only those. With no stencil format both run unmasked. */
     presenter->smaa_stencil_format = SDL_GPU_TEXTUREFORMAT_INVALID;
@@ -141,7 +141,8 @@ SDL_GPUTexture *runSmaa(RecompD3dPresenter *presenter, SDL_GPUCommandBuffer *com
         SDL_BindGPUFragmentSamplers(render, 0u, bindings, 5u);
         if (pass == 2u) {
             const RecompOutputPass constants = recomp_output_pass_packed(presenter->packed_gamma_ramp,
-                apply_gamma, 0.0f, mainWidth(presenter), mainHeight(presenter));
+                apply_gamma, 0.0f, mainWidth(presenter), mainHeight(presenter), 0.0f, 0.0f,
+                presenter->hdr_output_active ? presenter->hdr.headroom : 0.0f);
             SDL_PushGPUFragmentUniformData(commands, 0u, &constants, sizeof constants);
         }
         SDL_DrawGPUPrimitives(render, 3u, 1u, 0u, 0u);

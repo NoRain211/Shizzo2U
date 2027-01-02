@@ -28,8 +28,12 @@ RecompD3dPresenterError d3d_backend_destroy(RecompD3dPresenter **presenter);
 unsigned d3d_backend_draw_shader_count(RecompD3dPresenter *presenter);
 /* For tests: waits for the boot precompile to finish, where destroy would stop it. */
 void d3d_backend_join_precompile(RecompD3dPresenter *presenter);
-/* SDL_GPU only, for tests: whether the presenter may switch the window to scRGB. */
+/* SDL_GPU only, for tests: whether legacy scRGB present is allowed for this driver. */
 bool d3d_backend_hdr_allowed(const RecompD3dPresenter *presenter);
+/* SDL_GPU only, for tests: whether true HDR output is allowed for this presenter. */
+bool d3d_backend_hdr_output_allowed(const RecompD3dPresenter *presenter);
+/* SDL_GPU only, for tests: whether FP16 HDR scene targets are active. */
+bool d3d_backend_fp16_active(const RecompD3dPresenter *presenter);
 /* For tests: waits until the 2D art queued for xBRZ is drawn; the next draw of
    each piece then swaps its larger copy in. */
 void d3d_backend_wait_upscales(RecompD3dPresenter *presenter);
@@ -82,6 +86,9 @@ void d3d_backend_discard_present(RecompD3dPresenter *presenter);
 /* recomp_d3d_presenter_set_quality, from any thread. */
 void d3d_backend_set_quality(float scale, uint32_t msaa, bool smaa, float sharpen, bool ao);
 bool d3d_backend_quality_live();
+/* recomp_d3d_presenter_set_tonemap, from any thread. */
+void d3d_backend_set_tonemap(unsigned mode);
+bool d3d_backend_tonemap_live();
 /* recomp_d3d_presenter_set_display_mode, from any thread. */
 void d3d_backend_set_display_mode(unsigned mode);
 void d3d_backend_report_draw_textures();

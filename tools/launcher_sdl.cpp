@@ -50,10 +50,12 @@ const int kHeights[] = {480, 720, 1080, 1440, 2160};
 const int kSamples[] = {1, 2, 4, 8};
 const char *const kScreens[] = {"4:3", "16:9", "16:10", "21:9", "32:9"};
 const char *const kSharpens[] = {"off", "low", "medium", "high"};
+const char *const kToneMaps[] = {"off", "neutral", "filmic"};
 const char *const kDumps[] = {"off", "png", "dds"};
 const char *const kDisplayModes[] = {"windowed", "borderless", "fullscreen"};
 const int kFpsValues[] = {60, 120, 180, 240};
 const char *const kSharpenLabels[] = {"Off", "Low", "Medium", "High"};
+const char *const kToneMapLabels[] = {"Off", "Neutral", "Filmic"};
 const char *const kDumpLabels[] = {"Off", "PNG", "DDS"};
 const char *const kDisplayLabels[] = {"Windowed", "Borderless", "Fullscreen"};
 const char *const kHitVoiceLabels[] = {"Off", "Quiet", "Normal", "Loud"};
@@ -73,7 +75,7 @@ const char *const kGames[] = {"doa2u", "doa1u"};
 const char *const kGameLabels[] = {"DOA2 Ultimate", "DOA1 Ultimate"};
 
 enum Item {
-    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, WIDESCREEN, FPS, VRR,
+    RESOLUTION, DISPLAY_MODE, MSAA, SMAA, SHARPEN, AO, LIGHTING, TONEMAP, UI_UPSCALE, WIDESCREEN, FPS, VRR,
     SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT,
     SKIP_INTRO, MAIN_MENU, UNLOCKS, CPU_COSTUMES, ADDED_COSTUMES, CHRISTIE, FREE_CAMERA, SWIMSUITS, START_FAVORITE,
     DEDICATION, STAGE_SELECT, TEXTURE_DUMP, KEYBOARD_PORT, KEY_BINDINGS,
@@ -92,6 +94,7 @@ Row kRows[] = {
     {"Sharpening", static_cast<int>(std::size(kSharpens)), false, nullptr, "Sharpens the picture with AMD FidelityFX CAS after anti-aliasing"},
     {"Ambient Occlusion", 2, true, nullptr, "Darkens creases and contact areas; Off leaves the picture as originally rendered"},
     {"Lighting", 2, false, nullptr, "Per-pixel smooths fighter and stage lighting; Original is Xbox vertex lighting"},
+    {"Tone Mapping", static_cast<int>(std::size(kToneMaps)), false, nullptr, "HDR tone mapping on Vulkan, D3D 12 and Metal; Neutral keeps midtones, Filmic uses AgX"},
     {"UI Upscaling", 2, true, nullptr, "Redraws menus, fonts and the HUD smoother with xBRZ; Off keeps the original art"},
     {"Aspect Ratio", static_cast<int>(std::size(kScreens)), false, nullptr, "Widescreen widens the game's camera; 16:9 menus keep their original proportions"},
     {"Frame Rate", static_cast<int>(std::size(kFpsValues)), false, nullptr, "120-240 fps interpolates smoothly; 60 keeps original pacing, netplay-safe"},
@@ -130,7 +133,7 @@ static_assert(std::size(kRows) == ITEM_COUNT, "kRows needs one row per Item");
 // The rows' keys in tools/launcher_settings_schema.json, and the choice labels it supplies.
 const std::pair<Item, const char *> kSchemaKeys[] = {
     {GAME, "game"}, {CHOOSE_ISO, "game_source"}, {RESOLUTION, "height"}, {DISPLAY_MODE, "displayMode"}, {WIDESCREEN, "screen"}, {FPS, "fps"},
-    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {AO, "ambientOcclusion"}, {LIGHTING, "lighting"},
+    {MSAA, "msaa"}, {SMAA, "smaa"}, {SHARPEN, "sharpen"}, {AO, "ambientOcclusion"}, {LIGHTING, "lighting"}, {TONEMAP, "toneMapping"},
     {UI_UPSCALE, "uiUpscale"}, {VRR, "vrr"}, {SURROUND, "surround"}, {HIT_VOICES, "hitVoiceVolume"},
     {VOICE_CHAT, "voiceChat"}, {TEXT_CHAT, "textChat"},
     {SKIP_INTRO, "skipIntro"}, {MAIN_MENU, "menuCategories"}, {UNLOCKS, "unlockAll"},
@@ -144,7 +147,7 @@ struct Page { const char *name, *info; bool has_defaults; std::vector<int> rows;
 const Page kPages[] = {
     {"Game", "Starts the game, builds it from your Disc 2 ISO, or imports optional DOA discs", false, {PLAY, GAME, CHOOSE_ISO, IMPORT_DISC}},
     {"Video", "Display, frame rate, anti-aliasing, post-processing, and aspect ratio settings", true,
-        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, UI_UPSCALE, VRR}},
+        {RESOLUTION, DISPLAY_MODE, WIDESCREEN, FPS, MSAA, SMAA, SHARPEN, AO, LIGHTING, TONEMAP, UI_UPSCALE, VRR}},
     {"Audio", "Surround output, DOA4 hit voice volume and online chat", true,
         {SURROUND, HIT_VOICES, VOICE_CHAT, TEXT_CHAT}},
     {"Gameplay", kGameplayHint, true,
@@ -167,6 +170,7 @@ struct Settings {
     std::string sharpen = "off"; // "off", "low", "medium" or "high"
     bool ao = false;
     bool per_pixel_lighting = false; // "lighting": "per-pixel" or "original"
+    std::string tone_mapping = "off"; // "off", "neutral" or "filmic"
     bool ui_upscale = true;
     bool menu_categories = true;
     std::string screen = "16:9"; // "4:3", "16:9", "16:10", "32:9" or a 21:9 "W:H"
@@ -599,6 +603,7 @@ Settings loadSettings(const std::string &path, SettingEntries *out_entries = nul
     settings.sharpen = entryStr(entries, "sharpen", "off");
     settings.ao = entryBool(entries, "ambientOcclusion", false);
     settings.per_pixel_lighting = entryStr(entries, "lighting", "original") == "per-pixel";
+    settings.tone_mapping = entryStr(entries, "toneMapping", "off");
     settings.ui_upscale = entryBool(entries, "uiUpscale", true);
     settings.menu_categories = entryBool(entries, "menuCategories", true);
     // Settings saved before 16:10 hold only a widescreen flag.
@@ -678,6 +683,7 @@ bool saveSettings(const std::string &path, const Settings &settings,
     put("sharpen", std::string("\"") + settings.sharpen + "\"");
     put("ambientOcclusion", settings.ao ? "true" : "false");
     put("lighting", settings.per_pixel_lighting ? "\"per-pixel\"" : "\"original\"");
+    put("toneMapping", std::string("\"") + settings.tone_mapping + "\"");
     put("uiUpscale", settings.ui_upscale ? "true" : "false");
     put("menuCategories", settings.menu_categories ? "true" : "false");
     put("widescreen", settings.screen != "4:3" ? "true" : "false");
@@ -1158,6 +1164,7 @@ struct Launcher {
         case SHARPEN: return kSharpenLabels[value];
         case AO: return value ? "On" : "Off";
         case LIGHTING: return value ? "Per-pixel" : "Original";
+        case TONEMAP: return kToneMapLabels[value];
         case WIDESCREEN: return kScreens[value];
         case FPS: return std::to_string(kFpsValues[value]) + " fps";
         case SURROUND: return value ? "5.1" : "Stereo";
@@ -3448,6 +3455,9 @@ bool expectedSchemaChoices(Item item, std::vector<SchemaChoiceSpec> &out)
         out.push_back({SchemaValue::makeString("original"), {}});
         out.push_back({SchemaValue::makeString("per-pixel"), {}});
         return true;
+    case TONEMAP:
+        for (const char *v : kToneMaps) out.push_back({SchemaValue::makeString(v), {}});
+        return true;
     case HIT_VOICES:
         out.push_back({SchemaValue::makeNull(), {{"hitVoices", SchemaValue::makeBool(false)}}});
         out.push_back({SchemaValue::makeString("quiet"), {{"hitVoices", SchemaValue::makeBool(true)}}});
@@ -3713,6 +3723,7 @@ int main(int argc, char **argv)
     launcher.defaults[SHARPEN] = 0;
     launcher.defaults[AO] = 0;
     launcher.defaults[LIGHTING] = 0;
+    launcher.defaults[TONEMAP] = 0;
     launcher.defaults[UI_UPSCALE] = 1;
     launcher.defaults[MAIN_MENU] = 0; // grouped
     launcher.defaults[WIDESCREEN] = 1; // 16:9
@@ -3746,6 +3757,8 @@ int main(int argc, char **argv)
     launcher.choice[UI_UPSCALE] = settings.ui_upscale ? 1 : 0;
     launcher.choice[MAIN_MENU] = settings.menu_categories ? 0 : 1;
     launcher.choice[LIGHTING] = settings.per_pixel_lighting ? 1 : 0;
+    for (int i = 0; i < static_cast<int>(std::size(kToneMaps)); ++i)
+        if (settings.tone_mapping == kToneMaps[i]) launcher.choice[TONEMAP] = i;
     for (int i = 0; i < static_cast<int>(std::size(kSharpens)); ++i)
         if (settings.sharpen == kSharpens[i]) launcher.choice[SHARPEN] = i;
     launcher.choice[AO] = settings.ao ? 1 : 0;
@@ -3953,6 +3966,7 @@ int main(int argc, char **argv)
         settings.sharpen = kSharpens[launcher.choice[SHARPEN]];
         settings.ao = launcher.choice[AO] != 0;
         settings.per_pixel_lighting = launcher.choice[LIGHTING] != 0;
+        settings.tone_mapping = kToneMaps[launcher.choice[TONEMAP]];
         settings.ui_upscale = launcher.choice[UI_UPSCALE] != 0;
         settings.menu_categories = launcher.choice[MAIN_MENU] == 0;
         settings.screen = kScreens[launcher.choice[WIDESCREEN]];

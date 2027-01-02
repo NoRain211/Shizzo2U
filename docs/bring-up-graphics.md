@@ -80,7 +80,32 @@ main target's draws also write their depth to an `R32_FLOAT` (`R16_FLOAT`
 silhouette edges then see the samples' average depth.
 `RECOMP_D3D_LIGHTING=per-pixel` (PC SETTINGS **Lighting**) reruns the
 fixed-function lights in the pixel shader on the interpolated normal and world
-position; vertex programs keep their own lighting. On a scaled target a
+position; vertex programs keep their own lighting.
+`RECOMP_D3D_TONEMAP=neutral` or `filmic` (launcher and PC SETTINGS **Tone
+Mapping**, SDL_GPU only: Vulkan, Direct3D 12, Metal) enables an FP16
+(`R16G16B16A16_FLOAT`) internal color pipeline (`d3d_tonemap.h`,
+`d3d_tonemap_sdl.h`), off by default. When active, draw shaders unclamp
+fixed-function and per-pixel lighting, specular, additive blends,
+`MODULATE2X`/`MODULATE4X`, bright-pass and water shading up to `[0, 8]` via
+existing uniform slots (zero extra shader permutations) and saturate sampled
+alpha so accumulated FP16 target alpha never leaks past `[0, 1]`. For
+subtractive, multiplicative (`SRC_COLOR`/`DST_COLOR`) and inverse-color blends
+with a non-zero color write mask, shader outputs clamp to `[0, 1]` and inline
+`MAX(0)` / alpha-only `MIN(1)` hardware blend passes (`kFp16ClampShader` in
+`d3d_tonemap_sdl.h`) keep FP16 targets non-negative after
+`SUBTRACT`/`REVERSE_SUBTRACT` and non-screen `INV_DST_COLOR` (note: an unusual
+`ONE/INV_DST_COLOR` pairing over `dst > 1` still clamps to 0 rather than
+`src`), and keep destination alpha in `[0, 1]` before `INV_DST_ALPHA`,
+`DST_ALPHA` and `SRC_ALPHA_SATURATE` without clipping unrelated HDR highlights.
+A pre-SMAA tone mapping pass compresses highlights into display range:
+**Neutral** is exact linear identity below `0.76 * headroom` (preserving
+midtones; on SDR, white 1.0 rolls off gently to ~0.88 linear / 241/255 sRGB so
+>1.0 highlights separate, while HDR displays with headroom >= 1.32 leave SDR
+white 1.0 untouched); **Filmic** is an AgX-inspired curve combining AgX
+inset/outset primary rotation with a gentle shadow toe and C1 hyperbolic
+shoulder. Screenshots, frame dumps, draw logs and the Wide Hero Stage Select
+live preview read back SDR-tonemapped opaque pixels. Direct3D 11 leaves tone
+mapping off. On a scaled target a
 slope-scaled depth bias is exact per guest pixel: the pixel shader writes
 `SV_Depth`, per sample with MSAA, which turns off early-Z for those draws.
 `RECOMP_D3D_NATIVE_DEPTH_BIAS=1`, in either presenter, instead gives the
@@ -283,21 +308,34 @@ running; a reset during a game session is untested, and a recovery between
 `PersistDisplay` and its `CopyRects` restore leaves the saved front buffer
 empty. The SDL_GPU presenter still stops on a lost device.
 
-On a window with HDR on, the SDL_GPU presenter's Vulkan driver presents
-through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain (`d3d_hdr_sdl.h`); the
-other drivers, and Vulkan on an SDR window, keep the `SDR` one. The gate is
-the driver and the window's HDR state, not the OS, so a Linux Vulkan window
-that reports HDR switches too (untested). The picture,
+On a window with HDR on and tone mapping **Off**, the SDL_GPU presenter's
+Vulkan driver presents through an `HDR_EXTENDED_LINEAR` (scRGB) swapchain
+(`d3d_hdr_sdl.h`); the other drivers, and Vulkan on an SDR window, keep the
+`SDR` one. The gate is the driver and the window's HDR state, not the OS, so a
+Linux Vulkan window that reports HDR switches too (untested). The picture,
 overlay and every earlier pass still draw to an 8-bit image
 (`HdrPresent::image`, at the swapchain's size); a last pass decodes it from
 sRGB and multiplies by the window's SDR white level
 (`SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT`, as SDL's own renderer scales SDR
 content), so the window shows SDR content at the user's SDR brightness.
 Screenshots and frame dumps read the game's picture before this pass.
+When tone mapping is **Neutral** or **Filmic** (and neither `RECOMP_D3D_HDR=0`
+nor `RECOMP_D3D_HDR_OUTPUT=0` is set), SDL_GPU negotiates a true HDR swapchain
+on any HDR-capable window across Vulkan, Direct3D 12 and Metal, preferring
+`HDR_EXTENDED_LINEAR` (scRGB) and falling back to `HDR10_ST2084` (BT.2020 PQ).
+The tone mapping pass reads `SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT` (or
+`RECOMP_D3D_HDR_HEADROOM` when set), compresses highlights up to the display's
+headroom and encodes into a `[0, 1]` perceptual HDR working space
+(`(L / H)^(1 / 2.2)`) in `R16G16B16A16_FLOAT` so SMAA, CAS sharpening and
+interpolated gamma ramps (with continuous linear scaling above 1.0 for screen
+fades) run without highlight clipping or haloing. The final HDR present pass decodes back to linear light, composites the ImGui
+overlay (drawn into the transparent 8-bit `HdrPresent::image` and
+un-premultiplied) in exact linear light at SDR paper white in the same pass,
+and outputs scRGB or BT.2020 PQ.
 `SDL_EVENT_WINDOW_HDR_STATE_CHANGED` and `SDL_EVENT_WINDOW_DISPLAY_CHANGED`
 re-read the state after the next present, so HDR toggled, the SDR brightness
 slider and a move to another display follow; `RECOMP_D3D_HDR=0` keeps the SDR
-swapchain. Why: measured with Windows Graphics Capture (the compositor's fp16
+swapchain. Why (Vulkan SDR-on-HDR workaround): measured with Windows Graphics Capture (the compositor's fp16
 scRGB for the window), NVIDIA's Vulkan SDR swapchain was composed unlike a
 Direct3D 11 or 12 window showing the same pixels, and not the same way twice:
 a flat sRGB 0.5 came out as scRGB 0.40 in one run against 0.96 for Direct3D 12,
@@ -305,14 +343,20 @@ and the game's fight scene came out with a mean of 0.17 to 0.51 in the green cha
 against 0.43, with a brightest value of 1.9 in one run and 12.5 in another. `PrintWindow` also reads such a window differently (up
 to about 1.7x brighter than Direct3D 11). The scRGB swapchain composed
 the same as Direct3D 11 and 12 in every run (flat grays and the game's fight
-scene within 1%). Limits: only an HDR-on display with an NVIDIA driver was
-tried; the HDR-off, AMD and Linux or macOS paths are unchanged code but unseen.
+scene within 1%). Limits: the legacy Vulkan SDR-on-HDR path was tried only on
+an HDR-on display with an NVIDIA driver; the FP16 tone mapping pipeline,
+subtractive-blend clamp, gamma fades, live switching and HDR policy gating
+passed GPU and shader tests on Linux Vulkan (Lavapipe), while physical HDR
+displays (including Wayland HDR10 where SDL defaults SDR white to 1.0 / 80
+nits, and SMAA's fixed edge threshold at high HDR headroom), Direct3D 12 and
+Metal remain untested on hardware.
 `PrintWindow` of a window on the scRGB swapchain reads about 1.8x brighter than
 Direct3D 11's, because it treats scRGB 1.0 as SDR white; compare windows with
 Graphics Capture, not `PrintWindow`. The overlay always draws on the 8-bit
 image, whichever swapchain shows it, and its pipeline is made again when that
-image's format changes (an SDR swapchain on another display may use another). The output is SDR content at SDR white, not HDR: there
-is no extra range.
+image's format changes (an SDR swapchain on another display may use another).
+With tone mapping **Off**, the output is SDR content at SDR white, not HDR:
+there is no extra range.
 
 The device has 5849's embedded 24-byte surface headers and owner/binding
 references. Getters add references, Release preserves retained surfaces,
