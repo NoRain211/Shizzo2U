@@ -245,6 +245,12 @@ RecompFunction recomp_tag_stage_lookup_manual(uint32_t address)
     return NULL;
 }
 
+RecompFunction recomp_survival_stage_lookup_manual(uint32_t address)
+{
+    (void)address;
+    return NULL;
+}
+
 RecompFunction recomp_stage_select_lookup_manual(uint32_t address)
 {
     (void)address;

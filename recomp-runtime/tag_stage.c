@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "tag_stage.h"
+#include "survival_stage.h"
 #include "kernel_abi.h"
 #include "xbox_memory_layout.h"
 
@@ -77,7 +78,8 @@ static bool original_tag_stage(void)
 
 static bool four_fighters(void)
 {
-    return byte_at(TAG_MATCH) || byte_at(BATTLE_MODE) == 8u;
+    const uint8_t mode = byte_at(BATTLE_MODE);
+    return byte_at(TAG_MATCH) || mode == 8u || mode == 6u;
 }
 
 /* Matches stage_area_allows_fall (0x101d60): slope/stair areas whose follow
@@ -384,11 +386,13 @@ static void shift_fighters(void)
          !*recomp_memory_u32(TAG_ACTOR_ALT) &&
          !(byte_at(TAG_POSE + 0x10u) & 7u))) {
         sub_00102DC0();
+        if (byte_at(BATTLE_MODE) == 6u) recomp_survival_stage_on_tier_shift();
         return;
     }
     const Position before = position(FIGHTER_POSITION);
     const uint16_t yaw = *recomp_memory_u16(FIGHTER_YAW);
     sub_00102DC0();
+    if (byte_at(BATTLE_MODE) == 6u) recomp_survival_stage_on_tier_shift();
     const Position after = position(FIGHTER_POSITION);
     const uint16_t turn = (uint16_t)(*recomp_memory_u16(FIGHTER_YAW) - yaw);
     if (turn == 0u && before.x == after.x && before.y == after.y && before.z == after.z) return;

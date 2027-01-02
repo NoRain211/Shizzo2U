@@ -1065,7 +1065,9 @@ int main(int argc, char **argv)
         return 1;
     }
     xbe = &parsed;
-    guestRam = recomp_guest_window_allocate(RECOMP_XBOX_RAM_SIZE + XBOX_STAGE_SCRATCH_SIZE, &guestRamWriteWatch);
+    guestRam = recomp_guest_window_allocate(
+        RECOMP_XBOX_RAM_SIZE + XBOX_STAGE_SCRATCH_SIZE + XBOX_SURVIVAL_ITEMS_SIZE,
+        &guestRamWriteWatch);
     if (guestRam == nullptr) {
         std::cerr << "recomp runner: guest RAM allocation at 0x" << std::hex << XBOX_RAM_HOST_BASE << " failed\n";
         return 1;
@@ -1096,10 +1098,11 @@ static void bootGuest()
         std::cerr << "recomp runner: save recovery failed; guest not started\n";
         std::exit(2);
     }
-    static RecompMemoryRegion regions[2];
+    static RecompMemoryRegion regions[3];
     regions[0] = {0u, RECOMP_XBOX_RAM_SIZE, guestRam};
     regions[1] = {XBOX_STAGE_SCRATCH_BASE, XBOX_STAGE_SCRATCH_SIZE, guestRam + XBOX_STAGE_SCRATCH_BASE};
-    recomp_runtime_init(regions, 2u, nullptr, 0u, nullptr, 0u);
+    regions[2] = {XBOX_SURVIVAL_ITEMS_BASE, XBOX_SURVIVAL_ITEMS_SIZE, guestRam + XBOX_SURVIVAL_ITEMS_BASE};
+    recomp_runtime_init(regions, 3u, nullptr, 0u, nullptr, 0u);
     recomp_runtime_set_lookup(recomp_program_lookup);
     if (!recomp_netplay_session_read_env()) {
         std::cerr << "recomp runner: RECOMP_ROLLBACK must be loopback, with decimal frame counts and "

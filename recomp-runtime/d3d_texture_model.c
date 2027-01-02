@@ -207,7 +207,7 @@ bool recomp_d3d_texture_resolve_cpu_address(
     if (cpu_address == NULL || locked_address == 0u) {
         return false;
     }
-    if (locked_address < XBOX_RAM_SIZE || xbox_stage_scratch(locked_address)) {
+    if (locked_address < XBOX_RAM_SIZE || xbox_extra_stage_ram(locked_address)) {
         *cpu_address = locked_address;
         return true;
     }
@@ -244,7 +244,7 @@ bool recomp_d3d_texture_describe(
     desc.depth = (descriptor_byte & 0x40u) != 0u;
     /* 5849 Register (0x347fa0) retains 28 bits. Preserve the runner's
        extra XPR bank addresses, keeping normal and mod RAM aliases at 27 bits. */
-    desc.data = xbox_stage_scratch(data) ? data : data & (RECOMP_XBOX_RAM_SIZE - 1u);
+    desc.data = xbox_extra_stage_ram(data) ? data : data & (RECOMP_XBOX_RAM_SIZE - 1u);
 
     if (size_dword != 0u) {
         desc.linear = true;

@@ -665,6 +665,8 @@ add_executable(recomp_stage_select_atlas_test stage_select_atlas.cpp stage_selec
 add_test(NAME recomp-runtime-stage-select-atlas COMMAND recomp_stage_select_atlas_test)
 add_executable(recomp_tag_stage_test tag_stage.c tag_stage_test.c)
 add_test(NAME recomp-runtime-tag-stage COMMAND recomp_tag_stage_test)
+add_executable(recomp_survival_stage_test survival_stage.c survival_stage_test.c)
+add_test(NAME recomp-runtime-survival-stage COMMAND recomp_survival_stage_test)
 add_executable(recomp_stage_variant_hud_test stage_variant_hud.c overlay_hud.c stage_variant_hud_test.c)
 add_test(NAME recomp-runtime-stage-variant-hud COMMAND recomp_stage_variant_hud_test)
 add_executable(recomp_select_memory_test select_memory.cpp costume_select.cpp overlay_text.c
@@ -790,6 +792,7 @@ if(NOT MSVC)
     target_link_libraries(recomp_pc_settings_test PRIVATE m)
     target_link_libraries(recomp_ko_replay_test PRIVATE m)
     target_link_libraries(recomp_tag_stage_test PRIVATE m)
+    target_link_libraries(recomp_survival_stage_test PRIVATE m)
     target_link_libraries(recomp_menu_quit_test PRIVATE m)
     target_link_libraries(recomp_menu_categories_test PRIVATE m)
     target_link_libraries(recomp_fight_menu_test PRIVATE m)
@@ -1749,7 +1752,7 @@ if(RECOMP_PROGRAM_DIR)
     # Both Windows renderers link these once-compiled DOA2U-specific runner objects.
     add_library(recomp_runner_objects OBJECT runner.cpp program_manual.c
         ${RECOMP_GAME_DECOMP_SOURCES} game_render_state.c game_render_draw.c
-        xvoice_menu_doa2u.c stage_select.c stage_variant_hud.c tag_stage.c
+        xvoice_menu_doa2u.c stage_select.c stage_variant_hud.c survival_stage.c tag_stage.c
         synctest_modules_doa2u.c cpu_costume.c big_xpr.c combo_hud.c frame_data.c frame_data_view.c
         costume_inject.c accessory_fall.c costume_accessory.c costume_asset.c suit_refit.c costume_picture.cpp costume_menu.c costume_select.cpp costume_pose.c costume_teams.c suit_recipe.c suit_joints.c body_joints.c suit_hands.c suit_legs.c suit_skirt.c suit_chain.c
         game_hud_text.c extra_costumes.c costume_unlocks.c fighter_props.c multi_cloth.c multi_cloth_load.c multi_cloth_solve.c

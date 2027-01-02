@@ -201,7 +201,15 @@ so Tag and Team Battle rematches on two-tier stages (`0/3`, `1/26`, `8/33`,
 lower tier (which also misplaced Bass+Tina's tag intro on Crimson `13`).
 The pending step, draw result, Tag/Team cursors and pool copy sit in the
 reserved kernel page (`0x03ff0c18..0x03ff0c3f`), so rollback restores them.
-Survival always uses stage 9 and Story keeps its ladder.
+Online Survival stays on retail stage 9 to preserve lobby protocol and
+spectator compatibility; Story keeps its ladder. Offline Single and Tag
+Survival open Stage Select (`0x136280` -> scene 4), keep Stage 2's item pack
+(models, textures, SFX bank 7 and PRNG table) resident in a dedicated 4 MiB
+host region (`XBOX_SURVIVAL_ITEMS_BASE`, `0x08600000`) so two-tier stages
+retain both retail stage slots, run item init/update/results preview
+(`0x268de0`) on every arena, query `stage_floor_height_at` (`0x146e90`) for
+item landing and pickup heights, and preserve `g_initial_stage` on fixed Play
+Again (`survival_stage.c`, `stage_select.c`, `tag_stage.c`).
 
 Running non-tag stages in Tag and Team Battle also hits seven engine limits
 that `tag_stage.c` handles:

@@ -35,6 +35,7 @@ static uint8_t time_attack_pool[0x16];             /* at 0x692ba4 */
 static uint8_t rotation_index;                     /* at 0x8783b5 */
 static uint8_t ROTATION[21] = {0, 8, 9, 10, 12, 15, 19, 21, 24, 31, 41, 48, 49, 50, 51, 52, 53, 57, 54, 55, 56};
 static uint8_t tag_index, team_index, battle_mode, battle_players, opponent_index, new_course, initial_stage;
+static uint8_t stage_slot, stage_ids[2], rematch_flag;
 static uint32_t selected_mode;                     /* at 0xdf57b4 */
 static uint8_t selected_mode_pad[0x190];             /* stage select state block at 0xdf5698 */
 static uint8_t online_timer_on;                      /* at 0xdf5ce3 */
@@ -86,6 +87,10 @@ uint8_t *recomp_memory(uint32_t address, size_t width)
     if (address >= 0x692ba4u && address + width <= 0x692ba4u + sizeof time_attack_pool)
         return &time_attack_pool[address - 0x692ba4u];
     if (address == 0x8783a8u && width == 1u) return &battle_players;
+    if (address == 0x8783a9u && width == 1u) return &stage_slot;
+    if (address >= 0x87cfa4u && address + width <= 0x87cfa4u + sizeof stage_ids)
+        return &stage_ids[address - 0x87cfa4u];
+    if (address == 0x87d48du && width == 1u) return &rematch_flag;
     if (address == 0x87d3ecu && width == 1u) return &tag_index;
     if (address == 0x87d48cu && width == 1u) return &team_index;
     if (address == 0x87cfa0u && width == 1u) return &battle_mode;
@@ -833,7 +838,37 @@ static int test_mode_rotations(void)
     stage_tag_match = new_course = 1u;
     call_cdecl(0xcced0u, 0u, 0u);
     if (fill_count) failed = "Survival changed";
-    stage_tag_match = battle_mode = 0u;
+    /* Offline Survival keeps Stage Select's pick on first entry, restores
+       g_initial_stage on fixed Play Again, and redraws from all 22 stages on
+       Random Play Again. Online Survival delegates directly to retail 0xc7c80. */
+    stage_tag_match = 0u;
+    battle_players = 0u;
+    stage_slot = 0u;
+    stage_ids[0] = 12u;
+    stage_ids[1] = 13u;
+    rematch_flag = 0u;
+    stage_selection_random = 0u;
+    initial_stage = 12u;
+    if (failed == NULL && call_cdecl(0xc7c80u, 0u, 0u) != 12u) failed = "Survival first pick";
+    stage_slot = 1u; /* dropped to lower tier 13 during run */
+    rematch_flag = 1u;
+    if (failed == NULL && call_cdecl(0xc7c80u, 0u, 0u) != 12u) failed = "Survival fixed Play Again";
+    stage_selection_random = 1u;
+    drawn_value = 21u;
+    if (failed == NULL && call_cdecl(0xc7c80u, 0u, 0u) != 63u) failed = "Survival random Play Again Miyama";
+    drawn_value = 4u;
+    if (failed == NULL && call_cdecl(0xc7c80u, 0u, 0u) != 12u) failed = "Survival random Play Again";
+    selected_mode = 0x12u;
+    online_select_flag = 1u;
+    rematch_flag = 0u;
+    stage_selection_random = 0u;
+    rotation_index = 2u; /* retail mock returns ROTATION[rotation_index++] */
+    if (failed == NULL && (call_cdecl(0xc7c80u, 0u, 0u) != ROTATION[2] || rotation_index != 3u))
+        failed = "Online Survival delegates to retail";
+    selected_mode = 0u;
+    online_select_flag = 0u;
+    stage_slot = 0u;
+    battle_mode = 0u;
     if (failed != NULL) fprintf(stderr, "FAIL stage select: %s\n", failed);
     return failed == NULL;
 }
